@@ -1420,6 +1420,11 @@ let windOn = false, windRaf = 0, windField = null, windParts = [];
 const windCv = document.createElement('canvas'); windCv.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;';
 map.getCanvasContainer().append(windCv);
 const WCELL = 28;
+function screenAt(lng, lat, elev) { // a place at a given height (m) to screen px, or null if behind the camera
+  const t = map.transform, c = maplibregl.MercatorCoordinate.fromLngLat([lng, lat]), m = t.pixelMatrix, x = c.x * t.worldSize, y = c.y * t.worldSize;
+  const X = m[0] * x + m[4] * y + m[8] * elev + m[12], Y = m[1] * x + m[5] * y + m[9] * elev + m[13], W = m[3] * x + m[7] * y + m[11] * elev + m[15];
+  return W > 1e-6 ? [X / W, Y / W] : null;
+}
 function buildWindField() {
   windFieldDirty = false;
   const w = map.getCanvas().clientWidth, h = map.getCanvas().clientHeight, dpr = devicePixelRatio || 1;
@@ -1431,8 +1436,12 @@ function buildWindField() {
     const fade = sstep(0, 1, gridFade(ll.lat, ll.lng)); if (fade <= 0.01) continue;
     let u = 0, v = 0; for (const [p, wt] of gridW(ll.lat, ll.lng)) { u += WINDU[p] * wt; v += WINDV[p] * wt; }
     const sp = Math.hypot(u, v); if (sp < 1) continue;
-    const kx = Math.cos(ll.lat * D2R), d = 0.01, q = map.project([ll.lng + (u / sp) * d / kx, ll.lat + (v / sp) * d]);
-    const dx = q.x - x, dy = q.y - y, dl = Math.hypot(dx, dy) || 1, o = j * gx + i;
+    // The wind's direction on screen: this point and one ~200 m downwind, both projected at this point's ground height
+    // (projecting the downwind point onto its own ground, a ridge or valley there could flip the arrow on a tilted
+    // view), skipped if either lands behind the camera.
+    const kx = Math.cos(ll.lat * D2R), d = 0.002, el = map.terrain ? map.terrain.getElevationForLngLatZoom(ll, map.transform.tileZoom) ?? 0 : 0;
+    const a = screenAt(ll.lng, ll.lat, el), q = screenAt(ll.lng + (u / sp) * d / kx, ll.lat + (v / sp) * d, el); if (!a || !q) continue;
+    const dx = q[0] - a[0], dy = q[1] - a[1], dl = Math.hypot(dx, dy), o = j * gx + i; if (dl < 1e-6) continue;
     FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp; FA[o] = fade;
   }
   windField = { gx, gy, FX, FY, FS, FA, w, h };
