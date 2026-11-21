@@ -28,6 +28,9 @@
   #best .bh { font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; display: flex; justify-content: space-between; }
   #best .x { font: 400 20px Inter, sans-serif; line-height: 10px; color: #aab9cd; padding: 0 2px 4px 12px; cursor: pointer; }
   #best .x:hover { color: #fff; }
+  #best.tab { width: auto; padding: 8px 12px; }
+  #best.tab .bh { color: #cfd8e6; }
+  #best.tab:hover .bh { color: #fff; }
   #best .bn { font: 600 20px Inter, sans-serif; letter-spacing: 2px; margin-top: 6px; line-height: 1.2; }
   #best .bs { font: 500 10px Inter, sans-serif; letter-spacing: 1.5px; color: #8e9db2; margin-top: 3px; }
   #best .bi { font: 400 11px Inter, sans-serif; letter-spacing: 0.4px; color: #aab9cd; margin-top: 8px; line-height: 1.5; max-height: 90px; overflow: auto; }
@@ -1261,7 +1264,7 @@ let bestShown = null, SEL = null;
 const dayTag = () => `${document.getElementById('wd').textContent.slice(0, 3)} ${document.getElementById('md').textContent}`;
 function card(r, plan, s, head, foot) {
   const stat = (label, value, c) => `<div class="st"><span>${label}</span><b style="color:${c}">${value}</b></div>`;
-  let h = `<div class="bh"><span>${head}</span>${SEL ? '<span class="x" title="Close (Esc)">×</span>' : ''}</div>
+  let h = `<div class="bh"><span>${head}</span><span class="x" title="${SEL ? 'Close (Esc)' : 'Hide'}">×</span></div>
     <div class="bn">${plan && !plan.fits ? `${TENT(20, '#f1dfb8')} ` : ''}${r.name.toUpperCase()}</div><div class="bs">${SEL ? `${KIND_LABEL[r.kind] ?? 'ROUTE'} · ` : ''}${r.src}${plan?.closed ? ' · <span style="color:#ff9d90">VIA WINTER GATE</span>' : ''}${r.glacier ? ' · <span style="color:#9fd3ff">GLACIER TRAVEL (+1 HR)</span>' : ''}</div>`;
   if (SEL && r.info) h += `<div class="bi">${r.info}</div>`;
   if (s) {
@@ -1308,8 +1311,16 @@ function bestRun() {
   bestShown = best ? { ...best, n } : null;
   showCard();
 }
+// Today's Best Run can be hidden (×) down to a small tab that brings it back; remembered. A selected run always shows.
+let BEST_HIDDEN = (() => { try { return localStorage.getItem('ski-map-best-hidden') === '1'; } catch { return false; } })();
+const hideBest = (v) => { BEST_HIDDEN = v; try { localStorage.setItem('ski-map-best-hidden', v ? '1' : ''); } catch { /* fine */ } showCard(); };
 function showCard() {
   panel.classList.toggle('sel', !!SEL);
+  panel.classList.toggle('tab', !SEL && BEST_HIDDEN);
+  if (!SEL && BEST_HIDDEN) {
+    if (!QDAY) { panel.style.display = 'none'; return; }
+    panel.innerHTML = `<div class="bh"><span>TODAY'S BEST RUN ▸</span></div>`; panel.style.display = 'block'; return;
+  }
   if (SEL) {
     const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day);
     const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
@@ -1318,12 +1329,12 @@ function showCard() {
     const { r, plan, s, n } = bestShown;
     panel.innerHTML = card(r, plan, s, `TODAY'S BEST RUN · ${dayTag()}`, `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)} · ${n} RUNS FIT THE DAY · CLICK TO FLY IT`);
   } else if (QDAY) {
-    panel.innerHTML = `<div class="bh"><span>TODAY'S BEST RUN</span></div><div class="bn" style="font-size:15px">No run fits a 4 AM – 8 PM day this date</div>`;
+    panel.innerHTML = `<div class="bh"><span>TODAY'S BEST RUN</span><span class="x" title="Hide">×</span></div><div class="bn" style="font-size:15px">No run fits a 4 AM – 8 PM day this date</div>`;
   } else { panel.style.display = 'none'; return; }
   panel.style.display = 'block';
-  panel.querySelector('.x')?.addEventListener('click', (e) => { e.stopPropagation(); clearRun(); });
+  panel.querySelector('.x')?.addEventListener('click', (e) => { e.stopPropagation(); if (SEL) clearRun(); else hideBest(true); });
 }
-panel.onclick = () => { const r = SEL ?? bestShown?.r; if (r) selectRun(r); };
+panel.onclick = () => { if (!SEL && BEST_HIDDEN) { hideBest(false); return; } const r = SEL ?? bestShown?.r; if (r) selectRun(r); };
 
 // ---------- A selected run: its card, the line, slope-angle shading and recent satellite imagery (snow cover), and a
 // fly-by: the camera comes in facing the slope, then pans down the run while slowly swinging round. Any drag, scroll
