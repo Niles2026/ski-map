@@ -1331,7 +1331,7 @@ function selectRun(r) {
   const smooth = (d) => { let x = 0, y = 0; for (let k = -4; k <= 4; k++) { const q = at(d + k * total * 0.025); x += q[0]; y += q[1]; } return [x / 9, y / 9]; };
   // The run skied: a dot (where you are) with a bright, fading streak behind it. During the fly-by it moves with the
   // camera; after it, it runs top to bottom over and over while the run is selected.
-  const atok = runAnim = {}, AT = clamp(total / 250, 2.5, 8) * 1000, tail = Math.min(total * 0.2, 1500); let a0 = performance.now(), last = 0, wasFly = false;
+  const atok = runAnim = {}, AT = clamp(total / 80, 6, 20) * 1000, tail = Math.min(total * 0.2, 1500); let a0 = performance.now(), last = 0, wasFly = false;
   const astep = (now) => {
     if (runAnim !== atok) { setData('selAnim', EMPTY); setData('selDot', EMPTY); return; }
     if (now - last > 30) {
@@ -1358,12 +1358,12 @@ function selectRun(r) {
   const tok = tour = {};
   map.setTerrain({ ...TERRAIN, exaggeration: 1.1 }); // true-ish proportions close in (1.4 is for the overview)
   // Tours, traverses and long lines (a circumnavigation): the camera follows the dot along the route at a steady pace
-  // (~1.5 km a second, 15–60 s in all). Calm on purpose: it tracks a smoothed line (~1 km wide, so switchbacks don't
+  // (~0.5 km a second, 20 s – 2 min in all). Calm on purpose: it tracks a smoothed line (~1 km wide, so switchbacks don't
   // swing it) and turns slowly toward the general way ahead (~2.5 km on); the dot moves within a steady view.
   if (r.kind !== 'down' || total > 4000) {
     const near = (d, w) => { let x = 0, y = 0; for (let k = -4; k <= 4; k++) { const q = at(d + k * w / 4); x += q[0]; y += q[1]; } return [x / 9, y / 9]; };
     const w = Math.min(total * 0.06, 1200), heading = (d) => { const a = near(d, w), b = near(d + 2500, w); return (Math.atan2((b[0] - a[0]) * Math.cos(a[1] * D2R), b[1] - a[1]) / D2R + 360) % 360; };
-    const FZ = 12.3, FP = 58, T = clamp(total / 1500, 15, 60) * 1000;
+    const FZ = 12.3, FP = 58, T = clamp(total / 500, 20, 120) * 1000; // ~0.5 km of route a second
     let hd = heading(0);
     map.flyTo({ center: near(0, w), zoom: FZ, pitch: FP, bearing: hd, duration: 2600, essential: true });
     map.once('moveend', () => {
@@ -1385,7 +1385,7 @@ function selectRun(r) {
   map.flyTo({ center: smooth(0), zoom, pitch: 62, bearing: b0, duration: 2600, essential: true });
   map.once('moveend', () => {
     if (tour !== tok) return;
-    const T = clamp(total / 110, 10, 26) * 1000, t0 = performance.now();
+    const T = clamp(total / 40, 15, 60) * 1000, t0 = performance.now(); // ~40 m of run a second
     const step = (now) => {
       if (tour !== tok) return;
       const t = Math.min(1, (now - t0) / T), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
