@@ -545,24 +545,38 @@ try {
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   for (let i = 0; i < n; i++) {
     const w = new Worker(url);
-    w.onmessage = (m) => { const p = pending.get(m.data.id); if (p) { pending.delete(m.data.id); p(m.data.buf); } };
+    w.onmessage = (m) => { const p = pending.get(m.data.id); if (p) { pending.delete(m.data.id); p(m.data.buf); } w.busy = false; pump(); };
     POOL.push(w);
   }
 } catch (e) { console.warn('painting on the main thread:', e); }
 function poolState() { for (const w of POOL) w.postMessage({ state: { Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, HAS } }); }
-function runJob(job) {
+// The foreground first: jobs wait in a queue and each free worker takes the most detailed tile waiting (the highest
+// zoom: in a tilted view those are the ones nearest you), newest first among equals. A tile panned away from before
+// its turn (MapLibre cancels its request) is dropped unpainted.
+const QUEUE = [];
+function pump() {
+  for (const w of POOL) {
+    if (w.busy) continue;
+    for (let i = QUEUE.length - 1; i >= 0; i--) if (QUEUE[i].signal?.aborted) { QUEUE[i].reject(new DOMException('aborted', 'AbortError')); QUEUE.splice(i, 1); }
+    if (!QUEUE.length) return;
+    let bi = 0; for (let i = 1; i < QUEUE.length; i++) { const a = QUEUE[i], b = QUEUE[bi]; if (a.job.c.z > b.job.c.z || (a.job.c.z === b.job.c.z && a.seq > b.seq)) bi = i; }
+    const q = QUEUE.splice(bi, 1)[0];
+    w.busy = true; pending.set(q.seq, q.resolve); w.postMessage({ id: q.seq, job: q.job });
+  }
+}
+function runJob(job, signal) {
   if (!POOL.length) return encode(job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : job.kind === 'cloud' ? cloudCore(job) : paintCore(job), job.N, job.kind === 'grade' ? 'jpeg' : 'png');
-  return new Promise((res) => { const id = ++jobSeq; pending.set(id, res); POOL[id % POOL.length].postMessage({ id, job }); });
+  return new Promise((resolve, reject) => { QUEUE.push({ seq: ++jobSeq, job, signal, resolve, reject }); pump(); });
 }
 // Paint a graded tile (image bytes).
-function paint(c, E, N, z, snowArea) {
+function paint(c, E, N, z, snowArea, signal) {
   let snow = null;
   if (snowArea) {
     const fits = {}; for (const [k, f] of snowFits) if (k.startsWith(`${snowArea.zs}/`)) { const [, x, y] = k.split('/').map(Number); if (Math.abs(x - snowArea.ax) <= 1 && Math.abs(y - snowArea.ay) <= 1) fits[k] = f; }
     const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= snowArea.fit;
     snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
   }
-  return runJob({ kind: 'grade', c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES });
+  return runJob({ kind: 'grade', c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES }, signal);
 }
 const tileOf = (url, scheme) => { const [z, x, y] = url.slice(scheme.length + 3).split(/[?.]/)[0].split('/').map(Number); return { z, x, y }; };
 const gone = (ac) => { if (ac?.signal?.aborted) throw new DOMException('aborted', 'AbortError'); };
@@ -628,7 +642,7 @@ maplibregl.addProtocol('dem', async (p, ac) => {
 maplibregl.addProtocol('ski', async (p, ac) => {
   const c = tileOf(p.url, 'ski'), { E, N, z } = await elevation(c); gone(ac);
   const s = SHOW_SNOW ? await Promise.race([snowFor(c), sleep(1500).then(() => null)]) : null; gone(ac);
-  return { data: await paint(c, E, N, z, s) };
+  return { data: await paint(c, E, N, z, s, ac?.signal) };
 });
 // slope:// slope-angle shading. Close in (zoom 13 and up) from USGS 3DEP at full detail (1 m lidar where it's been
 // flown; ~1.5 m pixels at zoom 15), else from the terrain tiles.
@@ -677,14 +691,14 @@ maplibregl.addProtocol('slope', async (p, ac) => {
   t ??= await elevation(c); gone(ac);
   // Differences over ~5 m either side (the terrain tiles step pixel to pixel; lidar is smooth).
   const px = WORLD * Math.cos(tile2lat(c.y + 0.5, c.z) * D2R) / (t.N * 2 ** c.z), step = Math.max(1, Math.round(5 / px));
-  return { data: await runJob({ kind: 'slope', c, E: t.E, N: t.N, step }) };
+  return { data: await runJob({ kind: 'slope', c, E: t.E, N: t.N, step }, ac?.signal) };
 });
 // cloud:// the low cloud deck (see cloudCore).
 maplibregl.addProtocol('cloud', async (p, ac) => {
   const c = tileOf(p.url, 'cloud');
   if (!INC) return { data: await encode(new Uint8ClampedArray(256 * 256 * 4), 256, 'png') };
   const t = await elevation(c); gone(ac);
-  return { data: await runJob({ kind: 'cloud', c, E: t.E, N: t.N }) };
+  return { data: await runJob({ kind: 'cloud', c, E: t.E, N: t.N }, ac?.signal) };
 });
 // avy:// avalanche danger by aspect and elevation (see avyCore).
 maplibregl.addProtocol('avy', async (p, ac) => {
@@ -700,7 +714,7 @@ maplibregl.addProtocol('avy', async (p, ac) => {
   const N = 256;
   if (!zones.length) return { data: await encode(new Uint8ClampedArray(N * N * 4), N, 'png') };
   const t = await elevation(c); gone(ac);
-  return { data: await runJob({ kind: 'avy', c, E: t.E, N: t.N, zones, cols: DANGER_COL.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16))) }) };
+  return { data: await runJob({ kind: 'avy', c, E: t.E, N: t.N, zones, cols: DANGER_COL.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16))) }, ac?.signal) };
 });
 // water:// lakes and rivers from the USGS National Hydrography (its cached map), in the map's water colour: the
 // terrain alone misses lakes whose surface isn't dead flat in the data (Baker Lake, Lake Chelan). Lake names printed
@@ -800,7 +814,7 @@ const startZoom = Math.min(Math.log2(innerWidth * 360 / (7.9 * 512)), Math.log2(
 const dash = () => ({});
 const hov = (a, b) => ['case', ['boolean', ['feature-state', 'hover'], false], a, b];
 const map = new maplibregl.Map({
-  container: 'map', attributionControl: false, center: [-120.85, 47.3], zoom: startZoom, pitch: 40, maxPitch: 78, minZoom: 5.5, maxZoom: 17,
+  container: 'map', attributionControl: false, center: [-120.85, 47.3], zoom: startZoom, pitch: 40, maxPitch: 70, // (steeper puts mostly far-off horizon on screen: lots to load for little to see) minZoom: 5.5, maxZoom: 17,
   style: {
     version: 8,
     sources: {
@@ -864,7 +878,14 @@ const TERRAIN = { source: 'dem', exaggeration: 1.4 };
 // cut short (a drag, a scroll): the camera then sits under the mountain. Unfreeze once moving stops.
 map.on('moveend', () => setTimeout(() => { if (map._elevationFreeze && !map.isMoving()) { map._elevationFreeze = false; map.triggerRepaint(); } }, 0));
 let ready = false;
-map.on('load', () => { ready = true; map.setTerrain(TERRAIN); drawContext(); avyRefresh(); drawPeaks(); });
+map.on('load', () => { ready = true; map.setTerrain(TERRAIN); drawContext(); avyRefresh(); drawPeaks(); haze(); });
+// Atmospheric haze in 3D: clear near you, a blue-grey veil thickening toward the horizon, which melts into a dark sky
+// (the distant, coarse tiles fade out instead of popping in at the edge).
+function haze() {
+  try {
+    map.setSky({ 'sky-color': '#0b1220', 'horizon-color': '#3a4a62', 'fog-color': '#2a3648', 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.7, 'fog-ground-blend': 0.25, 'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 6, 0.8, 12, 0.3] });
+  } catch (e) { console.warn('no haze:', e); }
+}
 const src = (id) => { try { return map.getSource(id); } catch { return null; } };
 const setData = (id, data) => src(id)?.setData(data);
 const setLine = (id, coords) => setData(id, coords ? lines([coords]) : EMPTY);
