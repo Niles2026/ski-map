@@ -47,6 +47,52 @@
   // old ±150 m switch: benchmarking against OpenSnow showed the switch called borderline storms all rain.
   const snowFrac = (F, i, L, z) => { const fl = F.fl[i] ?? (L ? L[0][0] + L[0][1] / 0.0065 : null); return fl == null ? 0 : clamp((z - (fl - 550)) / 500, 0, 1); };
 
+  // ---------- The snow surface, aged. Hour by hour over the 5 days before iEnd, at height z (m), optionally on a slope
+  // facing az (degrees: the way it faces) of `slope` degrees at lat/lon (for the sun on it):
+  //  - new snow piles on at its own density (1000/SLR kg/m³); 3 cm or more buries a crust and starts a new layer;
+  //  - the layer settles toward ~350 kg/m³, faster when warmer (a day at −5 °C takes fresh 80 kg/m³ snow to ~110);
+  //  - wind of 30+ km/h moves the loose snow (packs it; scours windward, loads lee faces);
+  //  - warmth (air above freezing, or the sun on that slope on a clear day) makes it moist; moist snow that refreezes is
+  //    a melt-freeze crust; rain wets it (and crusts it when it freezes).
+  // Returns the layer since the last crust (or 5 days): its depth (in), density, hours since it last snowed (≥0.5 cm),
+  // whether a crust is on top, moist now, hours of wind on it and where from, and whether the sun/warmth softens the
+  // slope during the day of iEnd (9 am–3 pm).
+  function sunPos(t, lat, lon) { // 'YYYY-MM-DDTHH:00' Pacific clock time → { alt, az } (degrees)
+    const mo = +t.slice(5, 7), off = mo >= 4 && mo <= 10 ? -7 : -8; // (DST roughly)
+    const d = new Date(t.slice(0, 10) + 'T12:00:00Z'), doy = Math.round((d - Date.UTC(d.getUTCFullYear(), 0, 0)) / 864e5);
+    const dec = 23.44 * Math.sin(2 * Math.PI * (284 + doy) / 365) * D2R, ph = lat * D2R;
+    const H = ((+t.slice(11, 13) + 0.5) + (lon - off * 15) / 15 - 12) * 15 * D2R;
+    const sa = Math.sin(ph) * Math.sin(dec) + Math.cos(ph) * Math.cos(dec) * Math.cos(H), alt = Math.asin(clamp(sa, -1, 1));
+    const az = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(ph) - Math.tan(dec) * Math.cos(ph)) / D2R + 180;
+    return { alt: alt / D2R, az };
+  }
+  function ageSnow(F, iEnd, z, opt = {}) {
+    const { az = null, slope = 30, lat = 47.5, lon = -121.5, dayStart = iEnd - 11 } = opt;
+    const sl = slope * D2R, n = az == null ? null : [Math.sin(sl) * Math.sin(az * D2R), Math.sin(sl) * Math.cos(az * D2R), Math.cos(sl)];
+    let water = 0, rho = 100, ageH = 999, crust = false, moist = 0, windH = 0, wu = 0, wv = 0, softens = false;
+    for (let i = Math.max(0, iEnd - 120); i <= Math.max(iEnd, dayStart + 15); i++) {
+      if (F.P[i] === undefined) break;
+      const L = levels(F, i); if (!L) continue;
+      const P = F.P[i] ?? 0, T = tempAt(L, z), f = P > 0.05 ? snowFrac(F, i, L, z) : 0, s = P * f, r = P - s;
+      let heat = T; // warmth on the surface, °C-like: the air, plus the sun on this slope through the cloud
+      if (n) { const sp = sunPos(F.time[i], lat, lon); if (sp.alt > 2) { const ca = Math.cos(sp.alt * D2R), cosI = n[0] * ca * Math.sin(sp.az * D2R) + n[1] * ca * Math.cos(sp.az * D2R) + n[2] * Math.sin(sp.alt * D2R); heat += 9 * Math.max(0, cosI) * (1 - (F.cloud[i] ?? 60) / 100); } }
+      if (i > iEnd) { if (i >= dayStart + 9 && heat > 0.5 && water > 0) softens = true; continue; } // (later in the day: only whether it softens)
+      if (s > 0.05) {
+        const k = kuchera(L, z), cm = s * k / 10;
+        if (crust && cm >= 3) { crust = false; water = 0; windH = 0; wu = wv = 0; } // a new layer on the buried crust
+        rho = water + s > 0 ? (rho * water + (1000 / k) * s) / (water + s) : 1000 / k; water += s;
+        if (cm >= 0.5) ageH = 0; else ageH++;
+      } else ageH++;
+      if (water <= 0) continue;
+      rho += (350 - rho) * 0.006 * Math.exp(0.12 * Math.min(T, 0));               // settling
+      const w = windAt(F, i, z); if (w) { const sp = Math.hypot(w[0], w[1]); if (sp >= 30 && rho < 220) { windH++; wu += w[0]; wv += w[1]; rho = Math.min(350, rho + 4); } }
+      if (r > 0.3) moist = 6;                                                       // rain on it
+      if (heat > 0.5) { moist = Math.min(6, moist + 1); rho = Math.min(450, rho + 3); if (i >= dayStart + 9 && i <= dayStart + 15) softens = true; }
+      else if (moist > 0 && heat < -1) { crust = true; moist = 0; }                 // refroze: a crust
+    }
+    return { az, recentIn: water / Math.max(rho, 50) * 100 / 2.54, rho, ageH, crust, moist: moist > 0, windH, windFrom: windH ? (Math.atan2(wu, wv) / D2R + 360) % 360 : null, softens };
+  }
+
   // One location, one elevation band (lo–hi, m), one day (i0: that day's midnight in the hourly series).
   function scoreDay(F, i0, lo, hi, sunS) {
     const mid = (lo + hi) / 2;
@@ -81,8 +127,11 @@
     }
     stormCm = Math.max(stormCm, depth);
     // Density: 12:1 (8%) or drier is full marks, 9:1 (11%) about half, 6:1 (17%) cement.
-    // Snow that counts: the last 24 h, plus half of what fell earlier in the storm (settled some, but it's there).
-    const fresh = depth + 0.5 * Math.max(0, stormCm - depth);
+    // Snow that counts: the last 24 h, plus the older snow still loose on top (aged: ageSnow), counted by how loose it
+    // still is (light and recent nearly in full, dense or crusted hardly) - so a cold dry day doesn't wipe it out.
+    const ag = ageSnow(F, i0 + 11, mid);
+    const older = Math.max(0, ag.recentIn * 2.54 - depth);
+    const fresh = depth + 0.7 * older * clamp((260 - ag.rho) / 150, 0.1, 1) * (ag.crust ? 0.25 : 1);
     const score = (1 - Math.exp(-fresh / 22)) * clamp((slr - 5) / 7, 0.3, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
       * (rain > 4 ? 0.25 : rain > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1)
       * (daySnowLine > mid && cloud < 50 ? 1 - 0.08 - 0.17 * sunS : 1); // above freezing and clear: warms the snow, more so with a high sun
@@ -92,6 +141,7 @@
       score, depthIn: depth / 2.54, stormIn: stormCm / 2.54, slr: Math.round(slr), dens: Math.round(100 / slr), rsu, rain, pGood,
       windFrom: (Math.atan2(wu, wv) / D2R + 360) % 360, // averaged as "from" vectors, so this is where it blew from
       windKmh, cloud, dayP, daySnowLine, anyWind: Math.hypot(wu, wv) > 0.05,
+      aged: ag, // the surface layer, aged (flat: no sun)
     };
   }
 
@@ -116,14 +166,33 @@
     return q;
   }
 
-  // What the snow will be like (b from scoreDay plus sunS, at elevation z in m): key for an icon, and a label.
-  function snowType(b, z) {
-    if (b.rain > 3) return { key: 'rain', label: 'RAIN-SOAKED, CRUST AFTER' };
+  // What the snow will be like (b from scoreDay plus sunS, at elevation z in m): key for an icon, and a label. With st
+  // (ageSnow for that slope's aspect), the aged surface decides once there's little new snow: preserved or settled
+  // powder, wind-affected, melt-freeze crust or corn, or firm old snow.
+  function snowType(b, z, st) {
+    if (b.rain > 3 && b.rain > b.depthIn * 25.4 / Math.max(b.slr, 1)) return { key: 'rain', label: 'RAIN-SOAKED, CRUST AFTER' }; // more of it fell as rain than as snow
     if (b.depthIn >= 4) {
       if (b.windKmh >= 35) return { key: 'wind', label: 'WIND-AFFECTED NEW SNOW' };
       if (b.slr >= 12) return { key: 'powder', label: 'POWDER' };
       if (b.slr >= 9) return { key: 'medium', label: 'MEDIUM-DENSITY NEW SNOW' };
       return { key: 'heavy', label: 'HEAVY, WET NEW SNOW' };
+    }
+    if (st) {
+      const days = st.ageH < 999 ? Math.max(1, Math.round(st.ageH / 24)) : null, old = days ? `, ${days} DAY${days > 1 ? 'S' : ''} OLD` : '';
+      if (st.crust) return st.softens ? { key: 'corn', label: 'MELT-FREEZE CRUST, SOFTENS MIDDAY' } : { key: 'crust', label: 'MELT-FREEZE CRUST' };
+      if (st.windH >= 4 && st.recentIn >= 1) {
+        const d = st.windFrom == null || st.az == null ? 90 : angDiff(st.az, st.windFrom);
+        return d < 60 ? { key: 'wind', label: 'WIND-SCOURED, PACKED' } : d > 120 ? { key: 'wind', label: 'WIND-LOADED (SLAB)' } : { key: 'wind', label: 'WIND-AFFECTED' };
+      }
+      if (st.recentIn >= 2) {
+        if ((st.moist || st.softens) && st.rho >= 170) return { key: 'heavy', label: 'WET, HEAVY SNOW' };
+        if (st.softens) return { key: 'crust', label: 'POWDER, SUN/WARMTH DAMPENS IT MIDDAY' };
+        if (st.rho < 125) return { key: 'powder', label: `COLD POWDER${old}` };
+        if (st.rho < 200) return { key: 'settled', label: `SETTLED POWDER${old}` };
+        return { key: 'settled', label: `SETTLED, DENSER SNOW${old}` };
+      }
+      if (st.softens && b.cloud < 50) return (b.sunS ?? 0) > 0.4 ? { key: 'corn', label: 'CORN (SOFTENS MIDDAY)' } : { key: 'crust', label: 'SUN-SOFTENED, CRUST LATER' };
+      return { key: 'firm', label: 'FIRM, OLD SNOW' };
     }
     const warm = b.daySnowLine > z; // above freezing at the run by day
     if (b.stormIn >= 4) return warm ? { key: 'crust', label: 'STORM SNOW WARMING: CRUST LATER' } : { key: 'settled', label: 'SETTLED POWDER' };
@@ -188,5 +257,5 @@
     r.q = r.visKm < 0.3 ? 0 : r.visKm < 1.5 ? 1 : r.shadow >= 0.55 ? 3 : r.shadow >= 0.25 ? 2 : 1.5; // 0 worst … 3 best
     return r;
   }
-  globalThis.SkiModel = { D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor, cloudAt, lightHour, lightDay };
+  globalThis.SkiModel = { D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor, cloudAt, lightHour, lightDay, ageSnow, sunPos };
 })();

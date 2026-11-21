@@ -1164,7 +1164,9 @@ function card(r, plan, s, head, foot) {
   if (s) {
     const Wr = gridW(s.lat, s.lon), p = Wr.length ? Wr.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : 0; // the point that counts most there
     const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1, sun = sunOf(day, s.lat);
-    const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null, ty = b ? snowType(b, s.zmid) : { key: 'firm', label: 'UNKNOWN' };
+    const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null;
+    const st = b ? SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0 }) : null; // the surface on this run's aspect, aged
+    const ty = b ? snowType(b, s.zmid, st) : { key: 'firm', label: 'UNKNOWN' };
     const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid) : null;
     const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
     const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
@@ -1413,7 +1415,9 @@ map.on('click', async (ev) => {
         + (sl < 22 ? ' <span style="color:#8e9db2">(gentler than 22°: not shaded)</span>' : sl > 45 ? ' <span style="color:#8e9db2">(steeper than 45°: not shaded)</span>' : '');
       const inch = (v) => (v < 1 ? 'trace' : `${Math.round(v)}"`);
       const rsu = b.rsu < -1.5 ? ' · right-side-up' : b.rsu > 1.5 ? ' · upside-down' : '';
-      body += `${lbl} (${Math.round(q * 100)})<br>${inch(b.depthIn)} in 24 hr · ${inch(b.stormIn)} storm total · SLR ${b.slr}:1 (${b.dens}%)${rsu}<br>`
+      const st = SkiModel.ageSnow(F, i0 + 11, e, { az, slope: clamp(sl, 5, 50), lat, lon: lng, dayStart: i0 }), ty = SkiModel.snowType(b, e, st);
+      body += `${lbl} (${Math.round(q * 100)}) · <b>${ty.label}</b><br>${inch(b.depthIn)} in 24 hr · ${inch(b.stormIn)} storm total · SLR ${b.slr}:1 (${b.dens}%)${rsu}`
+        + `${st.recentIn >= 1 ? ` · ${inch(st.recentIn)} loose on top (${Math.round(st.rho)} kg/m³)` : ''}<br>`
         + `${b.rain > 0.2 ? `rain ${b.rain.toFixed(1)} mm · ` : ''}wind from ${comp(b.windFrom)} ${Math.round(b.windKmh * 0.621)} mph · cloud ${Math.round(b.cloud)}%`
         + `${b.daySnowLine > 0 ? ` · snow line ${Math.round((b.daySnowLine) / FT / 100) * 100} ft by day` : ''}<br>`
         + (Lt ? lightHTML(Lt) : '')
