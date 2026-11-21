@@ -340,7 +340,14 @@ function demoForecast() {
   return AREAS.map((A, ai) => ({ hourly: { time, ...Object.fromEntries(Object.entries(hr).map(([k, v]) => [k, v.map((x) => x * (k === 'precipitation' ? 1 - ai * 0.07 : 1))])) } }));
 }
 // One run, one band, one day. Snow level from the 850 hPa temperature (freezing level ≈ 1450 m + T850 / 6.2 °C per km, snow 300 m below).
-function scoreRun(h, sfx, i0, lo, hi) {
+// How much the sun can do to the snow that day: its noon height at that date and latitude. Near the winter solstice
+// at 47°N it's only ~19–21° up and barely touches the snow (0); ~35° (late Feb) is half; ~50° (April) and up is full.
+function sunOf(iso, lat) {
+  const d = new Date(iso + 'T12:00:00Z'), doy = Math.round((d - Date.UTC(d.getUTCFullYear(), 0, 0)) / 864e5);
+  const alt = 90 - lat + 23.44 * Math.sin(2 * Math.PI * (284 + doy) / 365);
+  return { alt, s: clamp((alt - 21) / 28, 0, 1) };
+}
+function scoreRun(h, sfx, i0, lo, hi, sunS) {
   const mid = (lo + hi) / 2, v = (k, i) => h[k + sfx]?.[i];
   const snowHrs = []; let water = 0, rain = 0, wu = 0, wv = 0, ws = 0;
   for (let i = i0 - 10; i < i0 + 14; i++) {
@@ -375,7 +382,7 @@ function scoreRun(h, sfx, i0, lo, hi) {
   // Snow that counts: the last 24 h, plus half of what fell earlier in the storm (it has settled some, but it's there).
   const fresh = depth + 0.5 * Math.max(0, stormCm - depth);
   const score = (1 - Math.exp(-fresh / 22)) * clamp((slr - 5) / 7, 0.3, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
-    * (rain > 4 ? 0.25 : rain > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1) * (daySnowLine > mid && cloud < 50 ? 0.75 : 1);
+    * (rain > 4 ? 0.25 : rain > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1) * (daySnowLine > mid && cloud < 50 ? 1 - 0.08 - 0.17 * sunS : 1); // above freezing and clear: warms the snow, more so with a high sun
   return { score, depth, slr, rsu, rain, wu, wv, windKmh, cloud, dayP, daySnowLine, stormCm: Math.max(stormCm, depth) };
 }
 const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
@@ -386,16 +393,16 @@ function analyse(fc) {
   const days = [];
   for (let d = 0; d < NDAYS; d++) {
     const per = AREAS.map((A, ai) => {
-      const h = fc[ai].hourly, i0 = h.time.indexOf(`${day0}T00:00`) + 24 * d;
+      const h = fc[ai].hourly, i0 = h.time.indexOf(`${day0}T00:00`) + 24 * d, sun = sunOf(addDays(day0, d), A.lat);
       const bands = A.bands.map(([lo, hi], bi) => {
-        const rs = runs.map((sfx) => scoreRun(h, sfx, i0, lo * FT, hi * FT));
+        const rs = runs.map((sfx) => scoreRun(h, sfx, i0, lo * FT, hi * FT, sun.s));
         const mean = (f) => rs.reduce((s, r) => s + f(r), 0) / rs.length;
         const sc = mean((r) => r.score), depthIn = median(rs.map((r) => r.depth)) / 2.54;
         const slr = median(rs.map((r) => r.slr));
         return { bi, lo, hi, score: sc + bi * 1e-4, depthIn, slr: Math.round(slr), dens: Math.round(100 / slr), stormIn: median(rs.map((r) => r.stormCm)) / 2.54, rsu: median(rs.map((r) => r.rsu)),
           rain: median(rs.map((r) => r.rain)), pGood: rs.filter((r) => r.score >= 0.45 && (r.depth >= 10 || r.stormCm >= 15)).length / rs.length,
           windFrom: (Math.atan2(mean((r) => r.wu), mean((r) => r.wv)) / D2R + 360) % 360, windKmh: mean((r) => r.windKmh),
-          cloud: mean((r) => r.cloud), dayP: mean((r) => r.dayP), daySnowLine: mean((r) => r.daySnowLine), anyWind: mean((r) => Math.hypot(r.wu, r.wv)) > 0.05 };
+          sunS: sun.s, sunAlt: sun.alt, cloud: mean((r) => r.cloud), dayP: mean((r) => r.dayP), daySnowLine: mean((r) => r.daySnowLine), anyWind: mean((r) => Math.hypot(r.wu, r.wv)) > 0.05 };
       });
       const best = bands.reduce((a, b) => (b.score > a.score ? b : a));
       return { A, ai, bands, ...pick(A, bands, best), q: grade(bands) };
@@ -409,7 +416,7 @@ function analyse(fc) {
   return days;
 }
 function pick(A, bands, best) {
-  const b = best, lee = (b.windFrom + 180) % 360, windy = b.anyWind && b.windKmh >= 25, sunny = b.cloud < 50;
+  const b = best, lee = (b.windFrom + 180) % 360, windy = b.anyWind && b.windKmh >= 25, sunny = b.cloud < 50 && b.sunS > 0.25; // clear AND a sun high enough to matter
   const good = b.score >= 0.4 && (b.depthIn >= 4 || b.stormIn >= 6);
   const r = { score: b.score, rating: good ? 'good' : 'least', pGood: b.pGood, depthIn: b.depthIn, stormIn: b.stormIn, slr: b.slr, dens: b.dens, rsu: b.rsu, windFrom: b.windFrom, windKmh: b.windKmh, sunny };
   if (good) {
@@ -418,7 +425,7 @@ function pick(A, bands, best) {
     else if (!windy && sunny) { c = 0; hw = 75; why = 'shaded from the sun'; }
     else if (!windy) { hw = 110; why = 'little wind: most aspects'; }
     const stormy = b.dayP > 4;
-    return { ...r, band: b, c, hw, slope: stormy ? [20, 32] : [25, 40], note: stormy ? 'storm skiing: keep it low-angle' : why };
+    return { ...r, band: b, c, hw, slope: stormy ? [20, 32] : [22, 45], note: stormy ? 'storm skiing: keep it low-angle' : why };
   }
   // Least bad.
   const top = bands[bands.length - 1];
@@ -436,7 +443,7 @@ function grade(bands) {
   for (const b of bands) for (let s = 0; s < 8; s++) {
     const az = s * 45; let m = 1;
     if (b.anyWind && b.windKmh >= 20) { const d = angDiff(az, b.windFrom); m *= d < 50 ? 0.55 : d > 120 ? 1.15 : 1; }
-    if (b.cloud < 50) { const d = angDiff(az, 180); m *= d < 60 ? 0.65 : d > 120 ? 1.1 : 1; }
+    if (b.cloud < 50) { const d = angDiff(az, 180), s = b.sunS ?? 1; m *= d < 60 ? 1 - 0.35 * s : d > 120 ? 1 + 0.1 * s : 1; }
     if (b.rain > 3) m *= 0.5;
     q.push(clamp(b.score * m, 0, 1));
   }
@@ -554,7 +561,7 @@ function render(cam) {
   gl.uniform3f(U('col'), ...(r.rating === 'good' ? GREEN : AMBER));
   gl.uniform2f(U('fav'), Math.sin(r.c * D2R), Math.cos(r.c * D2R));
   gl.uniform2f(U('cosw'), r.hw >= 175 ? -2 : Math.cos(r.hw * D2R), r.hw >= 175 ? -3 : Math.cos(Math.min(179.9, r.hw + 25) * D2R));
-  gl.uniform2f(U('band'), r.band.lo * FT, r.band.hi * FT); gl.uniform2f(U('slope'), Math.min(r.slope[0], 22), Math.max(r.slope[1], 40));
+  gl.uniform2f(U('band'), r.band.lo * FT, r.band.hi * FT); gl.uniform2f(U('slope'), Math.min(r.slope[0], 22), Math.max(r.slope[1], 45));
   gl.uniform1fv(U('q'), new Float32Array(r.q ?? new Array(24).fill(0)));
   gl.uniform4f(U('edges'), A.bands[0][0] * FT, A.bands[1][0] * FT, A.bands[2][0] * FT, A.bands[2][1] * FT);
   gl.uniform2f(U('wOff'), cam.x - mercX(A.lon) * WORLD, cam.y - mercY(A.lat) * WORLD); gl.uniform2f(U('wDir'), Math.sin(to), -Math.cos(to));
@@ -708,7 +715,7 @@ function drawRoutes(cam, al) {
     const [x, y] = P[hi], why = [];
     const nearCrest = cls.slice(Math.max(0, hi - 3), hi + 4).some((c) => c === 2);
     if (nearCrest || F.windKmh >= 15) why.push([CORAL, F.windKmh >= 15 ? `WIND-SCOURED: ${comp(F.windFrom)} ${Math.round(F.windKmh * 0.621)} MPH ACROSS THE CREST` : 'EXPOSED CREST: WIND-PACKED, RIMED']);
-    if (F.sunny) why.push([AMBER, 'LOW SUN ON THE SOUTH FACES: CRUST BY AFTERNOON']);
+    if (F.sunny) why.push([AMBER, 'SUN ON THE SOUTH FACES: CRUST BY AFTERNOON']);
     if (el[hi] > F.band.hi * FT) why.push([[0.75, 0.82, 0.92], `ABOVE TODAY'S BEST BAND (${ftLabel(F.band.lo)}–${ftLabel(F.band.hi)} FT)`]);
     if (!why.length) continue;
     o2.fillStyle = 'rgba(245,248,252,0.95)'; o2.beginPath(); o2.moveTo(x, y - 7 * K); o2.lineTo(x + 6 * K, y + 4 * K); o2.lineTo(x - 6 * K, y + 4 * K); o2.closePath(); o2.fill();
