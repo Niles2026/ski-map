@@ -902,6 +902,7 @@ const map = new maplibregl.Map({
       avy: { type: 'geojson', data: EMPTY },
       borders: { type: 'geojson', data: lines(CTX.borders.map(co)) },
       roads: { type: 'geojson', data: EMPTY }, closed: { type: 'geojson', data: EMPTY }, gates: { type: 'geojson', data: EMPTY }, spots: { type: 'geojson', data: EMPTY },
+      stations: { type: 'geojson', data: EMPTY }, stationArrows: { type: 'geojson', data: EMPTY },
       drive: { type: 'geojson', data: EMPTY }, driveClosed: { type: 'geojson', data: EMPTY },
       routes: { type: 'geojson', data: lines(ROUTES.map((r) => co(r.pts)), (i) => ({ kind: ROUTES[i].kind })) },
       sel: { type: 'geojson', data: EMPTY },
@@ -943,6 +944,9 @@ const map = new maplibregl.Map({
       { id: 'sel-dot-halo', type: 'circle', source: 'selDot', paint: { 'circle-radius': 16, 'circle-color': '#fff4dc', 'circle-opacity': 0.22, 'circle-blur': 0.8, 'circle-pitch-alignment': 'viewport' } },
       { id: 'sel-dot', type: 'circle', source: 'selDot', paint: { 'circle-radius': 6, 'circle-color': '#ffffff', 'circle-stroke-color': '#f1dfb8', 'circle-stroke-width': 2.5, 'circle-pitch-alignment': 'viewport' } },
       { id: 'r-hit', type: 'line', source: 'routes', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 14, 'line-opacity': 0 } },
+      // Weather stations: an arrow the way the wind blows (longer the harder), a dot coloured by wind speed (grey: no wind sensor).
+      { id: 'st-arrow', type: 'line', source: 'stationArrows', layout: { 'line-cap': 'round' }, paint: { 'line-color': ['get', 'col'], 'line-width': 2.4, 'line-opacity': 0.95 } },
+      { id: 'st-dot', type: 'circle', source: 'stations', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 3, 12, 5.5], 'circle-color': ['get', 'col'], 'circle-stroke-color': '#070a10', 'circle-stroke-width': 1.5 } },
       { id: 'gates', type: 'circle', source: 'gates', paint: { 'circle-radius': 4.5, 'circle-color': '#ff6b5a', 'circle-stroke-color': '#ff6b5a', 'circle-stroke-width': 2 } },
       { id: 'spots', type: 'circle', source: 'spots', paint: { 'circle-radius': 5, 'circle-color': '#070a10', 'circle-stroke-width': 2, 'circle-stroke-color': ['get', 'col'] } },
     ],
@@ -1084,6 +1088,43 @@ wsdotLive();
   btn.onclick = () => { open(!btn.classList.contains('open')); drawPeaks(); };
   try { if (localStorage.getItem('ski-map-key')) open(true); } catch { /* closed */ }
 }
+// ---------- Weather stations: NWAC's network (ridgetops, ski areas, passes; ~210 stations, ~65 with wind) through
+// Snowobs, the service NWAC's own station map uses, with the key that page uses (NWAC's, not ours: if it stops
+// working the layer just stays empty). Latest readings, every 15 min; hover a station for them.
+const SNOWOBS = 'https://api.snowobs.com/wx/v1/station/data', SNOWOBS_KEY = '71ad26d7aaf410e39efe91bd414d32e1db5d';
+const STATIONS = { list: [], at: 0 };
+const windCol = (mph) => (mph == null ? '#8e9db2' : mph < 10 ? '#9fd8ff' : mph < 20 ? '#4deb85' : mph < 30 ? '#ffb048' : mph < 45 ? '#ff6b5a' : '#d228ff');
+async function loadStations() {
+  try {
+    const j = await (await fetch(`${SNOWOBS}/current/?token=${SNOWOBS_KEY}&calc_diff=true&units=default`)).json();
+    STATIONS.list = (j.STATION ?? []).map((s) => ({ id: s.stid, name: s.name, lat: +s.latitude, lon: +s.longitude, ft: +s.elevation, partner: s.meta?.weather_station_partner, o: s.observations?.[0] ?? {} }))
+      .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon));
+    STATIONS.at = Date.now(); drawStations();
+  } catch (e) { console.warn('stations', e); }
+}
+function drawStations() {
+  const pts = [], arrows = [];
+  for (const s of STATIONS.list) {
+    const mph = s.o.wind_speed ?? null, col = windCol(mph);
+    pts.push({ lat: s.lat, lon: s.lon, props: { id: s.id, col } });
+    if (mph != null && s.o.wind_direction != null && mph >= 1) { // toward where it blows
+      const to = (s.o.wind_direction + 180) * D2R, L = 0.004 + Math.min(mph, 60) * 0.0006, kx = Math.cos(s.lat * D2R);
+      arrows.push({ type: 'Feature', properties: { col }, geometry: { type: 'LineString', coordinates: [[s.lon, s.lat], [s.lon + Math.sin(to) * L / kx, s.lat + Math.cos(to) * L]] } });
+    }
+  }
+  setData('stations', points(pts)); setData('stationArrows', { type: 'FeatureCollection', features: arrows });
+}
+map.on('mouseenter', 'st-dot', (e) => {
+  const s = STATIONS.list.find((x) => String(x.id) === String(e.features[0].properties.id)); if (!s) return; pointer(true);
+  const o = s.o, ago = o.date_time ? Math.max(0, Math.round((Date.now() - Date.parse(o.date_time)) / 60000)) : null;
+  const parts = [o.wind_speed != null ? `wind ${o.wind_direction != null ? `from ${comp(o.wind_direction)} ` : ''}${Math.round(o.wind_speed)} mph${o.wind_gust != null ? `, gusts ${Math.round(o.wind_gust)}` : ''}` : '',
+    o.air_temp != null ? `${Math.round(o.air_temp)}°F` : '', o.snow_depth != null ? `snow depth ${Math.round(o.snow_depth)}"` : '',
+    o.snow_depth_24h != null && o.snow_depth_24h !== 0 ? `${o.snow_depth_24h > 0 ? '+' : ''}${Math.round(o.snow_depth_24h)}" in 24 hr` : ''].filter(Boolean);
+  tip.setLngLat([s.lon, s.lat]).setHTML(`<b>${s.name.toUpperCase()}</b> · ${Math.round(s.ft).toLocaleString('en-US')} FT<br>${parts.join(' · ') || 'no current readings'}`
+    + `<br><span style="color:#8e9db2">NWAC${s.partner ? ` · ${s.partner}` : ''}${ago != null ? ` · ${ago < 120 ? `${ago} min` : `${Math.round(ago / 60)} hr`} ago` : ''}</span>`).addTo(map);
+});
+map.on('mouseleave', 'st-dot', () => { pointer(false); tip.remove(); });
+map.on('load', () => { loadStations(); setInterval(loadStations, 15 * 60e3); });
 { // the legend says where closures come from, and offers to switch to live WSDOT status
   const el = document.getElementById('passmode'); let code = null; try { code = localStorage.getItem('wsdot-code'); } catch { /* none */ }
   el.innerHTML = code ? 'LIVE FROM WSDOT · <a id="wsdotset">CHANGE CODE</a>' : 'USUAL SEASONAL DATES · <a id="wsdotset">USE LIVE WSDOT STATUS</a>';
@@ -1647,6 +1688,7 @@ const LAYERS = [ // key, label, on, set
   ['routes', 'SKI ROUTES', true, (v) => { SHOW_ROUTES = v; visible(['r-tour', 'r-up', 'r-down', 'r-hit'], v); drawPeaks(); }],
   ['peaks', 'PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
   ['roads', 'ROADS TO TRAILHEADS', true, (v) => visible(['roads', 'closed', 'gates', 'spots', 'drive', 'drive-closed'], v)],
+  ['stations', 'WEATHER STATIONS (NWAC)', true, (v) => visible(['st-dot', 'st-arrow'], v)],
   ['water', 'WATER', true, (v) => { SHOW_WATER = v; visible(['water'], v); refreshTiles(); }],
   ['lights', 'CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['borders', 'STATE LINES', true, (v) => visible(['borders'], v)],
