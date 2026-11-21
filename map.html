@@ -15,7 +15,7 @@
   #days button small { display: block; font-weight: 400; color: #6f7d90; letter-spacing: 1px; margin-top: 2px; }
   #days button.on { color: #fff; border-color: #8e9db2; background: #1a2230; }
   #days button:hover { border-color: #56657a; }
-  #status { position: absolute; left: 50%; top: 20px; transform: translateX(-50%); z-index: 1000; font: 500 12px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 14px; display: none; }
+  #status { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 1000; font: 500 12px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 14px; display: none; }
   #legend { position: absolute; left: 28px; bottom: 26px; z-index: 1000; color: #cfd8e6; font: 500 11px Inter, sans-serif; letter-spacing: 2px; pointer-events: none; text-shadow: 0 1px 8px #000; }
   #legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin: 0 8px -2px 0; }
   #legend div { margin-top: 6px; }
@@ -29,6 +29,10 @@
   .leaflet-control-attribution { background: #070a10cc !important; color: #6f7d90 !important; font: 10px Inter, sans-serif; }
   .leaflet-control-attribution a { color: #8e9db2 !important; }
   .leaflet-control-zoom a { background: #0e141e !important; color: #cfd8e6 !important; border-color: #1c2533 !important; }
+  .leaflet-control-layers { background: #0e141ee6 !important; color: #cfd8e6; border: 1px solid #1c2533 !important; font: 500 11px Inter, sans-serif; letter-spacing: 1.5px; }
+  /* Overlays drawn over the dark relief: lights and water glow (screen blend), snow a white glaze. */
+  .lights { mix-blend-mode: screen; filter: contrast(3.2) brightness(0.85) sepia(0.4) saturate(1.6); } /* its dark-blue land goes black */
+  .snow { mix-blend-mode: screen; }
 </style>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="model.js"></script>
@@ -149,6 +153,7 @@ const tile2lat = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) 
 const tile2lon = (x, z) => x / 2 ** z * 360 - 180;
 const SUN = (() => { const az = 315 * D2R, alt = 35 * D2R; return [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)]; })();
 const GREEN = [0.30, 0.92, 0.52], AMBER = [1.0, 0.69, 0.28];
+let SHOW_WATER = true;
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const Terrain = L.GridLayer.extend({
   createTile(c, done) {
@@ -180,6 +185,11 @@ const Terrain = L.GridLayer.extend({
               R += ((AMBER[0] + (GREEN[0] - AMBER[0]) * gq) * sh - R) * a; Gc += ((AMBER[1] + (GREEN[1] - AMBER[1]) * gq) * sh - Gc) * a; B += ((AMBER[2] + (GREEN[2] - AMBER[2]) * gq) * sh - B) * a;
             }
           }
+          // Water: the sea (at or below 0 m) and lakes (the elevation data fills them dead flat).
+          if (SHOW_WATER) {
+            const k2 = Math.min(255, k + 2), r2 = Math.min(255, r + 2), k0 = Math.max(0, k - 2), r0 = Math.max(0, r - 2);
+            if (e <= 0.5 || (E[r * 256 + k2] === e && E[r * 256 + k0] === e && E[r2 * 256 + k] === e && E[r0 * 256 + k] === e)) { R = 0.05; Gc = 0.13; B = 0.24; }
+          }
           const o = (r * 256 + k) * 4; px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255;
         }
       }
@@ -194,19 +204,71 @@ map.zoomControl.setPosition('topright');
 const terrain = new Terrain({ maxNativeZoom: 15, maxZoom: 17, minZoom: 7, keepBuffer: 4,
   attribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
 
+// ---------- Overlays: snow on the ground today (NOAA NOHRSC SNODAS analysis, 1 km), water (USGS hydrography),
+// city lights (NASA VIIRS Black Marble). Toggle them top right.
+const merc = (x, y, z) => { const n = 2 ** z, s = WORLD / n; return [x * s - WORLD / 2, WORLD / 2 - (y + 1) * s, (x + 1) * s - WORLD / 2, WORLD / 2 - y * s]; };
+// NOAA paints depth classes in colours; read them back to inches via its legend, then draw our own glaze: nothing
+// under 2", whiter and more opaque with depth (2" faint, ~100" full).
+const SNOW = 'https://mapservices.weather.noaa.gov/raster/rest/services/snow/NOHRSC_Snow_Analysis/MapServer';
+const snowPalette = fetch(`${SNOW}/legend?f=json`).then((r) => r.json()).then(async (j) => {
+  const out = [];
+  for (const x of j.layers.find((l) => l.layerId === 3).legend) {
+    const [a, b] = x.label.split('-').map(parseFloat), im = await createImageBitmap(await (await fetch(`data:${x.contentType};base64,${x.imageData}`)).blob());
+    const c = new OffscreenCanvas(im.width, im.height), g = c.getContext('2d'); g.drawImage(im, 0, 0);
+    const d = g.getImageData(im.width >> 1, im.height >> 1, 1, 1).data; out.push([d[0], d[1], d[2], (a + b) / 2]);
+  }
+  return out;
+});
+const SnowLayer = L.GridLayer.extend({
+  createTile(c, done) {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+    const url = `${SNOW}/export?bbox=${merc(c.x, c.y, c.z).join(',')}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&layers=show:3&f=image&d=${today}`;
+    Promise.all([snowPalette, fetch(url).then((r) => r.blob()).then((b) => createImageBitmap(b))]).then(([pal, im]) => {
+      const g = cv.getContext('2d'); g.drawImage(im, 0, 0); im.close();
+      const img = g.getImageData(0, 0, 256, 256), d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] < 128) { d[i + 3] = 0; continue; }
+        let best = 0, bd = 1e9; for (let k = 0; k < pal.length; k++) { const p = pal[k], e = (p[0] - d[i]) ** 2 + (p[1] - d[i + 1]) ** 2 + (p[2] - d[i + 2]) ** 2; if (e < bd) { bd = e; best = k; } }
+        const inch = pal[best][3], a = inch < 2 ? 0 : 0.12 + 0.6 * clamp(Math.log(inch / 2) / Math.log(50), 0, 1);
+        d[i] = 235; d[i + 1] = 242; d[i + 2] = 255; d[i + 3] = a * 255;
+      }
+      g.putImageData(img, 0, 0); done(null, cv);
+    }, (e) => done(e, cv));
+    return cv;
+  },
+});
+const snow = new SnowLayer({ className: 'snow', maxNativeZoom: 11, maxZoom: 17, zIndex: 3, attribution: 'Snow: NOAA NOHRSC' }).addTo(map);
+// The snow grid is 1 km: strong glaze zoomed out, a light soft wash up close (it mustn't hide the slopes' grades).
+function snowStyle() {
+  const z = map.getZoom(), el = snow.getContainer(); if (!el) return;
+  snow.setOpacity(z <= 9 ? 1 : z === 10 ? 0.7 : z === 11 ? 0.45 : 0.28);
+  el.style.filter = z >= 11 ? `blur(${(z - 10) * 3}px)` : '';
+}
+map.on('zoomend', snowStyle); snow.on('add', snowStyle); snowStyle();
+// Water is drawn in the terrain itself (sea level, and lakes: dead-flat surfaces); this toggles it.
+const water = L.layerGroup().addTo(map);
+water.on('add remove', () => { SHOW_WATER = map.hasLayer(water); terrain.redraw(); });
+const lights = L.tileLayer('https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png',
+  { className: 'lights', opacity: 0.9, maxNativeZoom: 8, maxZoom: 17, zIndex: 5, attribution: 'Lights: NASA Black Marble' }).addTo(map);
+
 // ---------- Peaks by isolation: the dominant ones zoomed out, more as you zoom in.
 const peakLayer = L.layerGroup().addTo(map), PEAKS = window.PEAKS ?? [];
+L.control.layers(null, { 'SNOW ON THE GROUND TODAY': snow, 'WATER': water, 'CITY LIGHTS': lights, 'PEAKS': peakLayer }, { position: 'topright', collapsed: false }).addTo(map);
 // Zoomed out, only high ones (an isolated low hill in the Columbia Basin isn't a ski peak); most important first,
 // and a label that would overlap one already placed is skipped.
-const ISO = { 7: 45, 8: 25, 9: 12, 10: 6, 11: 3.5, 12: 2, 13: 1.5 }, MINFT = { 7: 5500, 8: 4500, 9: 3000, 10: 2000, 11: 0, 12: 0, 13: 0 };
+// Sparse on purpose: at most ~25 on screen, well spaced.
+const ISO = { 7: 60, 8: 40, 9: 25, 10: 14, 11: 8, 12: 4.5, 13: 2.5, 14: 1.5 }, MINFT = { 7: 7000, 8: 6000, 9: 5000, 10: 4000, 11: 3000, 12: 2000, 13: 0, 14: 0 };
+const MAXLABELS = 25, PAD = 28;
 function drawPeaks() {
   peakLayer.clearLayers();
-  const z = clamp(Math.floor(map.getZoom()), 7, 13), min = ISO[z], b = map.getBounds().pad(0.1);
+  const z = clamp(Math.floor(map.getZoom()), 7, 14), min = ISO[z], b = map.getBounds().pad(0.1);
   const panel = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return [r.left - 10, r.top - 10, r.right + 10, r.bottom + 10]; };
   const boxes = [panel('hud'), panel('legend')]; // labels stay out from under the date panel and legend
   for (const [n, lat, lon, ft, iso] of PEAKS) { // already sorted by isolation
     if (iso < min || ft < MINFT[z] || !b.contains([lat, lon])) continue;
-    const big = iso >= min * 3, p = map.latLngToContainerPoint([lat, lon]), w = (n.length + 10) * (big ? 9 : 7.6), box = [p.x - 6, p.y - 12, p.x + w, p.y + 8];
+    if (boxes.length - 2 >= MAXLABELS) break;
+    const big = iso >= min * 3, p = map.latLngToContainerPoint([lat, lon]), w = (n.length + 10) * (big ? 9 : 7.6);
+    const box = [p.x - 6 - PAD, p.y - 12 - PAD, p.x + w + PAD, p.y + 8 + PAD];
     if (boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
     boxes.push(box);
     peakLayer.addLayer(L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', iconSize: [0, 0], iconAnchor: [5, 8],
