@@ -16,6 +16,8 @@ import vm from 'node:vm';
 const here = dirname(fileURLToPath(import.meta.url));
 const arg = (k, d) => { const i = process.argv.indexOf(`--${k}`); return i > 0 ? process.argv[i + 1] : d; };
 const DAYS = +arg('days', 12), MAX = +arg('max', 1e9);
+// --season: only in ski season (November through May); the scheduled morning run passes it, so it idles in summer.
+if (process.argv.includes('--season')) { const m = new Date().getMonth() + 1; if (m >= 6 && m <= 10) { console.log('Out of ski season (Nov–May): nothing to do.'); process.exit(0); } }
 const WN = 'C:\\WindNinja\\WindNinja-3.12.0\\bin\\WindNinja_cli.exe';
 const OUT = join(homedir(), 'Ski map data', 'wind'), WORK = join(homedir(), 'Ski map data', 'windninja');
 const HALF_KM = 8;
