@@ -61,8 +61,21 @@ function tiffF32(buf) {
   }
   return { E, N: W };
 }
+// Fill the odd pixel with no data from its nearest neighbours along the row (then the column), so it can't turn into a
+// spike in the 3D terrain.
+function fillGaps(E, N) {
+  const ok = (v) => v > -1000 && v < 9000;
+  for (let pass = 0; pass < 2; pass++) for (let a = 0; a < N; a++) {
+    const at = (b) => (pass ? b * N + a : a * N + b);
+    let last = NaN; for (let b = 0; b < N; b++) { const i = at(b); if (ok(E[i])) last = E[i]; else if (last === last) E[i] = last; }
+    last = NaN; for (let b = N - 1; b >= 0; b--) { const i = at(b); if (ok(E[i])) last = E[i]; else if (last === last) E[i] = last; }
+  }
+  for (let i = 0; i < E.length; i++) if (!ok(E[i])) E[i] = 0;
+  return E;
+}
 // Heights as a Terrarium PNG (RGB: (h + 32768) = R·256 + G + B/256).
 function terrariumPNG(E, N) {
+  fillGaps(E, N);
   // Heights to ~6 cm (plenty for 1 m lidar, and it packs far smaller); rows with PNG's "Up" filter (smooth ground:
   // mostly small differences from the row above).
   const px = Buffer.alloc(N * 3 * N);
@@ -117,6 +130,27 @@ async function one([x, y], want) { // a zoom-14 tile and the tiles under it that
   }
 }
 
+// Tiles saved by an earlier version could hold a spike (a pixel with no data encoded as a huge height): find them
+// (heights outside −500…5,000 m) and delete them, so this run redoes them. (Our PNGs only use the None and Up filters.)
+{
+  const { inflateSync } = await import('node:zlib'), { readdirSync, unlinkSync } = await import('node:fs');
+  let bad = 0, seen = 0;
+  for (const z of existsSync(OUT) ? readdirSync(OUT) : []) for (const x of readdirSync(join(OUT, z))) for (const f of readdirSync(join(OUT, z, x))) {
+    if (!f.endsWith('.png')) continue; seen++;
+    const p = join(OUT, z, x, f), b = readFileSync(p); let o = 8; const idat = [];
+    while (o < b.length) { const len = b.readUInt32BE(o), type = b.toString('ascii', o + 4, o + 8); if (type === 'IDAT') idat.push(b.subarray(o + 8, o + 8 + len)); o += 12 + len; }
+    const raw = inflateSync(Buffer.concat(idat)), S = 768, row = Buffer.alloc(S), prev = Buffer.alloc(S);
+    let isBad = false;
+    for (let y = 0; y < 256 && !isBad; y++) {
+      const ft = raw[y * (S + 1)];
+      for (let k = 0; k < S; k++) row[k] = (raw[y * (S + 1) + 1 + k] + (ft === 2 ? prev[k] : 0)) & 255;
+      for (let q = 0; q < 256; q++) { const h = row[q * 3] * 256 + row[q * 3 + 1] + row[q * 3 + 2] / 256 - 32768; if (h < -500 || h > 5000) { isBad = true; break; } }
+      row.copy(prev);
+    }
+    if (isBad) { unlinkSync(p); bad++; }
+  }
+  console.log(`checked ${seen} saved tiles: ${bad} with spikes removed (to be redone)`);
+}
 // Grouped under their zoom-14 tiles (zooms below 14 aren't preloaded).
 const groups = new Map();
 for (const [z, x, y] of jobs) { if (z < 14) continue; const k = 2 ** (z - 14), key = `${Math.floor(x / k)},${Math.floor(y / k)}`; if (!groups.has(key)) groups.set(key, []); groups.get(key).push([z, x, y]); }

@@ -236,6 +236,12 @@ function loadAt(W, ft) {
   for (const [p, w] of W) { if (!w) continue; const o = p * NL + l; a += w * (NEW24[o] * (1 - wl) + NEW24[o + 1] * wl); s += w * (STORM[o] * (1 - wl) + STORM[o + 1] * wl); }
   return [a, s];
 }
+// How far inside the forecast grid a place is: 1 inside, fading to 0 a quarter degree beyond its edge (outside it
+// there's no forecast, and the edge values would smear out in stripes).
+function gridFade(lat, lon) {
+  const o = Math.max(G.lat0 - lat, lat - (G.lat0 + (G.nlat - 1) * G.d), G.lon0 - lon, lon - (G.lon0 + (G.nlon - 1) * G.d), 0);
+  return clamp(1 - o / 0.25, 0, 1);
+}
 // The day's light at a place and elevation: [in cloud, direct sun], each 0–1.
 function skyAt(W, ft) {
   const fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l;
@@ -391,7 +397,7 @@ function paintCore(job) {
       if (job.showCloud && INC) {
         const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
         if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
-        const cs = skyAt(W, e / FT)[1]; lit = 0.5 + (lit - 0.5) * (0.3 + 0.7 * cs);
+        const cs = 1 - (1 - skyAt(W, e / FT)[1]) * gridFade(lat, lon); lit = 0.5 + (lit - 0.5) * (0.3 + 0.7 * cs);
       }
       if (job.liveShade) lit = 0.5 + (lit - 0.5) * (z >= 15 ? 0.3 : z >= 14 ? 0.45 : z >= 13 ? 0.75 : 1); // close in, the live lidar shading takes over
       const sh0 = 0.03 + 0.17 * lit * lit;
@@ -431,7 +437,7 @@ function cloudCore(job) {
     for (let k = 0; k < N; k++) {
       const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
       if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
-      const ci = skyAt(W, E[r * N + k] / FT)[0]; if (ci < 0.03) continue;
+      const ci = skyAt(W, E[r * N + k] / FT)[0] * gridFade(lat, lon); if (ci < 0.03) continue;
       const o = (r * N + k) * 4; px[o] = 143; px[o + 1] = 153; px[o + 2] = 168; px[o + 3] = 255 * sstep(0.05, 0.9, ci) * 0.82;
     }
   }
@@ -495,7 +501,7 @@ try {
     `const SUN = ${JSON.stringify(SUN)}, GREEN = ${JSON.stringify(GREEN)}, AMBER = ${JSON.stringify(AMBER)};`,
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
-    gridW.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), encode.toString(),
+    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), encode.toString(),
     `onmessage = async (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; INC = d.state.IC; SHD = d.state.SH; return; }
        const j = d.job, px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : paintCore(j);
        const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
@@ -533,6 +539,14 @@ const gone = (ac) => { if (ac?.signal?.aborted) throw new DOMException('aborted'
 // tiles. The first look at a place takes a few seconds; then it's saved.
 let LIDAR_ON = true;
 async function terrariumPNG(E, N) {
+  // The odd pixel with no data takes its neighbour's height (else it becomes a spike in the 3D terrain).
+  const ok = (v) => v > -1000 && v < 9000;
+  for (let pass = 0; pass < 2; pass++) for (let a = 0; a < N; a++) {
+    const at = (b) => (pass ? b * N + a : a * N + b);
+    let last = NaN; for (let b = 0; b < N; b++) { const i = at(b); if (ok(E[i])) last = E[i]; else if (last === last) E[i] = last; }
+    last = NaN; for (let b = N - 1; b >= 0; b--) { const i = at(b); if (ok(E[i])) last = E[i]; else if (last === last) E[i] = last; }
+  }
+  for (let i = 0; i < E.length; i++) if (!ok(E[i])) E[i] = 0;
   const px = new Uint8ClampedArray(N * N * 4);
   for (let i = 0; i < N * N; i++) { const v = E[i] + 32768, o = i * 4; px[o] = Math.floor(v / 256); px[o + 1] = Math.floor(v) % 256; px[o + 2] = Math.floor((v - Math.floor(v)) * 256); px[o + 3] = 255; }
   const cv = new OffscreenCanvas(N, N); cv.getContext('2d').putImageData(new ImageData(px, N, N), 0, 0);
