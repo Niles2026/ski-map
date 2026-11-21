@@ -16,6 +16,7 @@
   #days button.on { color: #fff; border-color: #8e9db2; background: #1a2230; }
   #days button:hover { border-color: #56657a; }
   #status { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 1000; font: 500 12px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 14px; display: none; }
+  #passmode a { color: #ffb4aa; pointer-events: auto; cursor: pointer; text-decoration: underline; }
   #legend { position: absolute; left: 28px; bottom: 26px; z-index: 1000; color: #cfd8e6; font: 500 11px Inter, sans-serif; letter-spacing: 2px; pointer-events: none; text-shadow: 0 1px 8px #000; }
   #legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin: 0 8px -2px 0; }
   #legend div { margin-top: 6px; }
@@ -54,6 +55,7 @@
   <div><i style="background:#ffb048"></i>FAIR</div>
   <div><i style="background:#dfe6f2"></i>SKIABLE SNOW TODAY (≥20″, NOAA, SHAPED BY TERRAIN)</div>
   <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI DESCENTS · DOTTED: TRAVERSES, <span style="color:#7fe0d8">SKIN TRACKS</span> · HOVER FOR DETAILS</div>
+  <div><i style="background:#ff6b5a;height:3px;margin-bottom:3px"></i>ROAD CLOSED FOR WINTER · <span id="passmode"></span></div>
   <div><i style="background:#f1dfb8;height:3px;margin-bottom:3px"></i>ROADS TO TRAILHEADS · HOVER A TRAILHEAD FOR THE DRIVE FROM SEATTLE</div>
   <div style="color:#8e9db2">SLOPES 22–45° · BY ELEVATION AND ASPECT · CLICK FOR DETAIL · ALT+1…9, 0, −, = FOR DAYS</div>
 </div>
@@ -387,10 +389,10 @@ const CTX = window.CONTEXT ?? { borders: [], roads: [], passes: [] };
 const ll = (flat) => { const out = []; for (let i = 0; i < flat.length; i += 2) out.push([flat[i + 1], flat[i]]); return out; };
 const lineR = L.canvas({ padding: 0.5 });
 const stateLines = L.layerGroup(CTX.borders.map((b) => L.polyline(ll(b), { renderer: lineR, color: '#c9d3e0', weight: 1.3, opacity: 0.6, dashArray: '7 6', interactive: false }))).addTo(map);
-const roadLines = (CTX.routes ?? []).map((pts) => L.polyline(ll(pts), { renderer: lineR, color: '#f1dfb8', weight: 1.8, opacity: 0.8, interactive: false }));
 const ORIGIN = { name: 'Seattle', lat: 47.6062, lon: -122.3321 };
 const driveCache = new Map(Object.entries((() => { try { return JSON.parse(localStorage.getItem('ski-drive') || '{}'); } catch { return {}; } })()));
 const driveLine = L.polyline([], { color: '#ffffff', weight: 3, opacity: 0.85, interactive: false });
+const closedLine = L.polyline([], { color: '#ff6b5a', weight: 4, opacity: 0.95, dashArray: '8 6', interactive: false });
 const hm = (m) => `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, '0')}`;
 async function driveTo(lat, lon) { // OSRM (as the Job Board does): only the two coordinates are sent
   const key = `${lat},${lon}`, hit = driveCache.get(key);
@@ -402,23 +404,102 @@ async function driveTo(lat, lon) { // OSRM (as the Job Board does): only the two
   try { localStorage.setItem('ski-drive', JSON.stringify(Object.fromEntries([...driveCache].map(([k, v]) => [k, { min: v.min, mi: v.mi }])))); } catch { /* fine */ }
   return d;
 }
+
+// ---------- Winter closures. Seasonal by default (WSDOT's usual dates, which vary with the snow); live from WSDOT's
+// pass reports when an access code is saved (free: wsdot.wa.gov/traffic/api). A trailhead beyond a closed road is
+// reached at the nearer gate (drive + about 30 min a mile on skis), the rest on skis.
+const CLOSURES = CTX.closures ?? [];
+const LIVE = new Map(); // closure id -> { closed, text }
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+const mmdd = (s) => `${MONTHS[+s.slice(0, 2) - 1]} ${+s.slice(3)}`;
+function closedNow(c) {
+  const live = LIVE.get(c.id); if (live) return live.closed;
+  const md = today.slice(5), [a, b] = c.season;
+  return a <= b ? md >= a && md <= b : md >= a || md <= b; // the season wraps the new year
+}
+const closureOf = (name) => CLOSURES.find((c) => closedNow(c) && c.spots.some((s) => s.name === name));
+function reroute(c, name) { // the best gate for this trailhead: drive time plus ~30 min a mile on skis
+  const s = c.spots.find((x) => x.name === name);
+  let best = 0; c.gates.forEach((g, i) => { if (g.min + 30 * s.fromGate[i] < c.gates[best].min + 30 * s.fromGate[best]) best = i; });
+  return { gate: c.gates[best], mi: s.fromGate[best] };
+}
+const closureLayer = L.layerGroup();
+function drawClosures() {
+  closureLayer.clearLayers();
+  for (const c of CLOSURES) {
+    if (!closedNow(c)) continue;
+    const how = LIVE.get(c.id) ? `LIVE: ${LIVE.get(c.id).text}` : `SEASONAL: USUALLY ${mmdd(c.season[0])} – ${mmdd(c.season[1])}`;
+    for (const seg of c.closed) closureLayer.addLayer(L.polyline(ll(seg), { renderer: lineR, color: '#ff6b5a', weight: 2.2, opacity: 0.8, dashArray: '6 6', interactive: false }));
+    for (const g of c.gates) {
+      const gm = L.circleMarker([g.lat, g.lon], { radius: 4.5, color: '#ff6b5a', weight: 2, fillColor: '#ff6b5a', fillOpacity: 1 });
+      gm.bindTooltip(`<b>WINTER GATE</b><br>${g.name}<br>${hm(g.min)} from ${ORIGIN.name} · ${Math.round(g.mi)} mi<br><span style="color:#ff9d90">${c.name.toUpperCase()} CLOSED · ${how}</span>`, { direction: 'right', offset: [8, 0], className: 'spot' });
+      closureLayer.addLayer(gm);
+    }
+  }
+}
+// Seattle routes, one per trailhead (same order as the trailheads); a closed one is drawn to its gate instead.
+const roadLines = CTX.passes.map(([name], i) => {
+  const c = closureOf(name), pts = c ? reroute(c, name).gate.pts : CTX.routes?.[i];
+  return pts ? L.polyline(ll(pts), { renderer: lineR, color: '#f1dfb8', weight: 1.8, opacity: 0.8, interactive: false }) : null;
+}).filter(Boolean);
 const spots = CTX.passes.map(([name, lat, lon, ft]) => {
-  const m = L.circleMarker([lat, lon], { radius: 5, color: '#f1dfb8', weight: 2, fillColor: '#070a10', fillOpacity: 1 });
+  const c0 = closureOf(name);
+  const m = L.circleMarker([lat, lon], { radius: 5, color: c0 ? '#ff6b5a' : '#f1dfb8', weight: 2, fillColor: '#070a10', fillOpacity: 1 });
   const head = `<b>${name.toUpperCase()}</b>${ft ? ` · ${ft.toLocaleString('en-US')} FT` : ''}`;
   m.bindTooltip(head, { direction: 'right', offset: [8, 0], className: 'spot' });
   m.on('mouseover', async () => {
-    const c = driveCache.get(`${lat},${lon}`);
-    m.setTooltipContent(`${head}<br>${c ? `${hm(c.min)} from ${ORIGIN.name} · ${Math.round(c.mi)} mi` : `driving time from ${ORIGIN.name}…`}`);
+    const c = closureOf(name);
+    if (c) { // closed: drive to the gate, then the closed road
+      const { gate, mi } = reroute(c, name), seg = c.closed.reduce((best, s) => (s.length > best.length ? s : best), c.closed[0]);
+      const how = LIVE.get(c.id) ? 'LIVE (WSDOT)' : `SEASONAL, USUALLY ${mmdd(c.season[0])} – ${mmdd(c.season[1])}`;
+      m.setTooltipContent(`${head}<br><span style="color:#ff9d90">ROAD CLOSED FOR WINTER · ${how}</span><br>${hm(gate.min)} from ${ORIGIN.name} to ${gate.name}<br>then ${mi} mi of closed road on skis`);
+      driveLine.setLatLngs(ll(gate.pts)).addTo(map); closedLine.setLatLngs(ll(seg)).addTo(map);
+      return;
+    }
+    const cached = driveCache.get(`${lat},${lon}`);
+    m.setTooltipContent(`${head}<br>${cached ? `${hm(cached.min)} from ${ORIGIN.name} · ${Math.round(cached.mi)} mi` : `driving time from ${ORIGIN.name}…`}`);
     try {
       const d = await driveTo(lat, lon);
       m.setTooltipContent(`${head}<br>${hm(d.min)} from ${ORIGIN.name} · ${Math.round(d.mi)} mi`);
       if (m.isTooltipOpen()) driveLine.setLatLngs(d.path).addTo(map);
     } catch { m.setTooltipContent(`${head}<br><span style="color:#8e9db2">drive time unavailable</span>`); }
   });
-  m.on('mouseout', () => driveLine.remove());
+  m.on('mouseout', () => { driveLine.remove(); closedLine.remove(); });
   return m;
 });
-const roads = L.layerGroup([...roadLines, ...spots]).addTo(map);
+drawClosures();
+const roads = L.layerGroup([...roadLines, ...spots, closureLayer]).addTo(map);
+
+// Live pass status from WSDOT (JSONP, as its API allows), when an access code has been saved here.
+function wsdotLive() {
+  let code = null; try { code = localStorage.getItem('wsdot-code'); } catch { /* none */ }
+  if (!code) return;
+  const cb = `wsdot${Date.now()}`;
+  window[cb] = (data) => {
+    delete window[cb];
+    if (!Array.isArray(data)) return;
+    const find = (re) => data.find((p) => re.test(p.MountainPassName ?? ''));
+    const text = (p) => [p?.RestrictionOne?.RestrictionText, p?.RestrictionTwo?.RestrictionText].filter(Boolean).join(' / ');
+    const set = (id, p) => { if (p) { const t = text(p); LIVE.set(id, { closed: /closed/i.test(t), text: t.toUpperCase().slice(0, 80) }); } };
+    set('chinook', find(/chinook/i) ?? find(/cayuse/i));
+    set('ncascades', find(/north cascade|washington pass|rainy pass/i));
+    drawClosures(); // (trailhead routes and markers follow on the next open)
+  };
+  const s = document.createElement('script');
+  s.src = `https://wsdot.wa.gov/Traffic/api/MountainPassConditions/MountainPassConditionsREST.svc/GetMountainPassConditionsAsJson?AccessCode=${encodeURIComponent(code)}&callback=${cb}`;
+  s.onerror = () => delete window[cb];
+  document.head.append(s);
+}
+wsdotLive();
+{ // the legend says where closures come from, and offers to switch to live WSDOT status
+  const el = document.getElementById('passmode'); let code = null; try { code = localStorage.getItem('wsdot-code'); } catch { /* none */ }
+  el.innerHTML = code ? 'LIVE FROM WSDOT · <a id="wsdotset">CHANGE CODE</a>' : 'USUAL SEASONAL DATES · <a id="wsdotset">USE LIVE WSDOT STATUS</a>';
+  document.getElementById('wsdotset').onclick = () => {
+    const v = window.prompt('WSDOT Traveler API access code (free, from wsdot.wa.gov/traffic/api). Leave empty to go back to the usual seasonal dates.', code ?? '');
+    if (v === null) return; try { if (v.trim()) localStorage.setItem('wsdot-code', v.trim()); else localStorage.removeItem('wsdot-code'); } catch { /* fine */ }
+    location.reload();
+  };
+}
 
 // ---------- Ski routes: Climber Kyle's traverses and your own files (Documents\Ski routes, baked by routes.mjs).
 // Hover one for its name, where it's from and its notes.
