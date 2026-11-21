@@ -1460,6 +1460,7 @@ function windAtCell(lat, lon, m) { // [free u, v at height m; surface u, v (or n
 }
 async function solveWind() {
   const seq = ++wsolSeq, zoom = map.getZoom();
+  loadNinja().then(() => { windFieldDirty = true; }); // (WindNinja's grids for the view, when it's run)
   if (!WINDU || zoom < 9 || zoom > 13.5) { WSOL = null; return; }
   const c = map.getCenter(), kx = Math.cos(c.lat * D2R), mpp = WORLD * kx / (512 * 2 ** zoom); // ground m per screen px at the centre
   const half = mpp * Math.max(map.getCanvas().clientWidth, map.getCanvas().clientHeight) * 0.9; // m from the centre
@@ -1517,6 +1518,29 @@ async function solveWind() {
   WSOL = { lat0, lat1, lon0, lon1, n, U: OU, V: OV };
   windFieldDirty = true;
 }
+// WindNinja's grids (windninja.mjs, run in the background on this computer): ~100 m wind over the real terrain around
+// the ski areas and busy route spots, for each forecast day. Where one covers a place, it's used instead of the
+// solver above.
+const WN = { index: null, grids: new Map() }; // grids: 'date/id' -> { bbox, nx, ny, u, v } (or a pending promise)
+const WN_BASE = window.__TAURI__ ? 'http://lidar.localhost/wind' : '/wind';
+fetch(`${WN_BASE}/index.json`).then((r) => (r.ok ? r.json() : null)).then((j) => { WN.index = j; if (windOn) solveWind(); }).catch(() => {});
+async function loadNinja() { // the grids for this day that overlap the view
+  const list = WN.index?.days?.[day]; if (!list) return;
+  const b = map.getBounds();
+  await Promise.all(list.filter((g) => g.bbox[0] < b.getEast() && g.bbox[2] > b.getWest() && g.bbox[1] < b.getNorth() && g.bbox[3] > b.getSouth()).map((g) => {
+    const k = `${day}/${g.id}`; if (!WN.grids.has(k)) WN.grids.set(k, fetch(`${WN_BASE}/${day}/${g.id}.json`).then((r) => r.json()).then((d) => { WN.grids.set(k, d); return d; }, () => { WN.grids.delete(k); }));
+    return WN.grids.get(k);
+  }));
+}
+function ninjaAt(lat, lon) { // WindNinja's wind (km/h toward east, north) at a place for the day, or null
+  for (const [k, g] of WN.grids) {
+    if (!k.startsWith(day) || !g || g.then || lon < g.bbox[0] || lon > g.bbox[2] || lat < g.bbox[1] || lat > g.bbox[3]) continue;
+    const i = Math.min(g.nx - 1, Math.floor((lon - g.bbox[0]) / (g.bbox[2] - g.bbox[0]) * g.nx)), j = Math.min(g.ny - 1, Math.floor((lat - g.bbox[1]) / (g.bbox[3] - g.bbox[1]) * g.ny)), o = j * g.nx + i;
+    if (!g.u[o] && !g.v[o]) continue;
+    return [g.u[o] / 10, g.v[o] / 10];
+  }
+  return null;
+}
 function solvedAt(lat, lon) { // the solved wind (km/h toward east, north) at a place, or null outside the solved area
   const S = WSOL; if (!S) return null;
   const fx = (lon - S.lon0) / (S.lon1 - S.lon0) * S.n - 0.5, fy = (lat - S.lat0) / (S.lat1 - S.lat0) * S.n - 0.5;
@@ -1558,6 +1582,7 @@ function buildWindField() {
     }
     // Where the terrain solver has run (zoom 9–13), its wind instead.
     const sol = solvedAt(ll.lat, ll.lng); if (sol) { u = sol[0]; v = sol[1]; }
+    const nin = ninjaAt(ll.lat, ll.lng); if (nin) { u = nin[0]; v = nin[1]; } // WindNinja, where it has run
     const sp = Math.hypot(u, v); if (sp < 1) continue;
     // The wind's direction on screen: this point and one ~200 m downwind, both projected at this point's ground height
     // (projecting the downwind point onto its own ground, a ridge or valley there could flip the arrow on a tilted

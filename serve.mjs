@@ -19,7 +19,7 @@ createServer(async (req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^([/\\])+/, '') || 'index.html';
   if (path.includes('..')) { res.writeHead(400); return res.end(); }
   // /lidar/…: the preloaded lidar tiles (as the desktop app serves them at lidar.localhost).
-  const file = /^lidar[/\\]/.test(path) ? join(homedir(), 'Ski map data', path) : join(here, path);
+  const file = /^(lidar|wind)[/\\]/.test(path) ? join(homedir(), 'Ski map data', path) : join(here, path); // (and /wind/…: the WindNinja grids)
   try { const body = await readFile(file); res.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' }); res.end(body); }
   catch { res.writeHead(404); res.end(); }
 }).listen(port, '127.0.0.1', () => console.log(`http://127.0.0.1:${port}/`));
