@@ -99,7 +99,7 @@
   <div><i style="background:#dfe6f2"></i>SKIABLE SNOW TODAY (≥20″, NOAA, SHAPED BY TERRAIN)</div>
   <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI DESCENTS · THIN: TRAVERSES, <span style="color:#7fe0d8">APPROACHES AND CLIMBS</span> · CLICK A RUN</div>
   <div><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="#f1dfb8" stroke-width="1.8" style="margin:0 7px -2px 0"><path d="M12 4L2.5 20h19z"/><path d="M12 4v16M9 20l3-6 3 6"/></svg>OVERNIGHT: DOESN'T FIT A 4 AM – 8 PM DAY · GLACIER TRAVEL ADDS AN HOUR</div>
-  <div class="slopes" id="loadleg" style="display:none"><i style="background:#9646ff"></i>WIND-LOADED <i style="background:#d228ff"></i>HEAVILY (SLAB LIKELY) <i style="background:#96e1ff"></i>SCOURED · STREAKS: RIDGETOP WIND, 9 AM–3 PM</div>
+  <div class="slopes" id="loadleg" style="display:none"><i style="background:#9646ff"></i>WIND-LOADED <i style="background:#d228ff"></i>HEAVILY (SLAB LIKELY) <i style="background:#96e1ff"></i>SCOURED · STREAKS: THE WIND AT EACH SPOT'S HEIGHT, 9 AM–3 PM</div>
   <div class="slopes" id="slopeleg" style="display:none"><i style="background:#f5dc28"></i>27–29° <i style="background:#fa8c1e"></i>30–34° <i style="background:#eb322d"></i>35–45° <i style="background:#aa5ae6"></i>45°+ · SLOPE ANGLE</div>
   <div><i style="background:#ff6b5a;height:3px;margin-bottom:3px"></i>ROAD CLOSED FOR WINTER · <span id="passmode"></span></div>
   <div><i style="background:#f1dfb8;height:3px;margin-bottom:3px"></i>ROADS TO TRAILHEADS · HOVER A TRAILHEAD FOR THE DRIVE FROM SEATTLE</div>
@@ -228,16 +228,17 @@ function gradesFor(iso) {
   const Q = new Uint8Array(PTS.length * NL * 8);
   NEW24 = new Uint8Array(PTS.length * NL); STORM = new Uint8Array(PTS.length * NL);
   INC = new Uint8Array(PTS.length * NL); SHD = new Uint8Array(PTS.length * NL).fill(255);
-  MOV = new Uint8Array(PTS.length * NL); WDIR = new Uint8Array(PTS.length * NL); MSPD = new Uint8Array(PTS.length * NL); WINDU = new Float32Array(PTS.length); WINDV = new Float32Array(PTS.length);
+  MOV = new Uint8Array(PTS.length * NL); WDIR = new Uint8Array(PTS.length * NL); MSPD = new Uint8Array(PTS.length * NL); WINDU = new Float32Array(PTS.length * NL); WINDV = new Float32Array(PTS.length * NL);
   PTS.forEach(([lat], p) => {
     const F = FORCING[p]; if (!F) return; // a lowland point: not fetched
     const i0 = F.time.indexOf(`${iso}T00:00`), sun = sunOf(iso, lat);
     if (i0 < 0) return;
-    // The ridgetop wind (~6,500 ft), 9 am–3 pm, for the wind streaks: the "from" vector turned to "toward".
-    let wu = 0, wv = 0, wn = 0; for (let i = i0 + 9; i <= i0 + 15; i++) { const w = SkiModel.windAt?.(F, i, 2000); if (w) { wu -= w[0]; wv -= w[1]; wn++; } }
-    if (wn) { WINDU[p] = wu / wn; WINDV[p] = wv / wn; }
     LEVELS.forEach((ft, l) => {
       const m = ft * FT, b = { ...scoreDay(F, i0, m, m, sun.s), sunS: sun.s };
+      // The wind at this height, 9 am–3 pm, for the wind streaks (each spot shows the wind at its own ground height):
+      // the "from" vector turned to "toward".
+      let wu = 0, wv = 0, wn = 0; for (let i = i0 + 9; i <= i0 + 15; i++) { const w = SkiModel.windAt(F, i, m); if (w) { wu -= w[0]; wv -= w[1]; wn++; } }
+      if (wn) { WINDU[p * NL + l] = wu / wn; WINDV[p * NL + l] = wv / wn; }
       const ag = b.aged; if (ag) { MOV[p * NL + l] = Math.min(255, Math.round(ag.movedIn * 10)); WDIR[p * NL + l] = ag.windFrom == null ? 0 : Math.round(ag.windFrom / 360 * 255) % 256; MSPD[p * NL + l] = Math.min(255, Math.round(ag.driftKmh)); }
       gradeBand(b).forEach((v, a) => { Q[(p * NL + l) * 8 + a] = Math.round(v * 255); });
       NEW24[p * NL + l] = Math.min(255, Math.round(b.depthIn)); STORM[p * NL + l] = Math.min(255, Math.round(b.stormIn));
@@ -1432,14 +1433,20 @@ function buildWindField() {
   const gx = Math.ceil(w / WCELL), gy = Math.ceil(h / WCELL), FX = new Float32Array(gx * gy), FY = new Float32Array(gx * gy), FS = new Float32Array(gx * gy), FA = new Float32Array(gx * gy), FL = new Float32Array(gx * gy);
   if (WINDU) for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++) {
     const x = (i + 0.5) * WCELL, y = (j + 0.5) * WCELL, ll = map.unproject([x, y]); if (!ll) continue;
+    // Only where this bit of screen is the ground (not sky above the horizon): the place it points at projects back
+    // onto it.
+    const back = map.project(ll); if (Math.hypot(back.x - x, back.y - y) > 4) continue;
     // Feathered out toward the forecast area's edge (gridFade over ~25 km, eased) rather than cut off.
     const fade = sstep(0, 1, gridFade(ll.lat, ll.lng)); if (fade <= 0.01) continue;
-    let u = 0, v = 0; for (const [p, wt] of gridW(ll.lat, ll.lng)) { u += WINDU[p] * wt; v += WINDV[p] * wt; }
+    const kx = Math.cos(ll.lat * D2R), d = 0.002, el = map.terrain ? map.terrain.getElevationForLngLatZoom(ll, map.transform.tileZoom) ?? 0 : 0;
+    // The wind at this ground's own height (the terrain's height without its display exaggeration), between levels.
+    const ex = map.getTerrain()?.exaggeration || 1, fl = clamp((el / ex / FT - L0) / LD, 0, NL - 1.001), lv = Math.floor(fl), wl = fl - lv;
+    let u = 0, v = 0;
+    for (const [p, wt] of gridW(ll.lat, ll.lng)) { const o = p * NL + lv; u += wt * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); v += wt * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl); }
     const sp = Math.hypot(u, v); if (sp < 1) continue;
     // The wind's direction on screen: this point and one ~200 m downwind, both projected at this point's ground height
     // (projecting the downwind point onto its own ground, a ridge or valley there could flip the arrow on a tilted
     // view), skipped if either lands behind the camera.
-    const kx = Math.cos(ll.lat * D2R), d = 0.002, el = map.terrain ? map.terrain.getElevationForLngLatZoom(ll, map.transform.tileZoom) ?? 0 : 0;
     const a = screenAt(ll.lng, ll.lat, el), q = screenAt(ll.lng + (u / sp) * d / kx, ll.lat + (v / sp) * d, el); if (!a || !q) continue;
     const dx = q[0] - a[0], dy = q[1] - a[1], dl = Math.hypot(dx, dy), o = j * gx + i; if (dl < 1e-6) continue;
     FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp; FA[o] = fade; FL[o] = dl; // (dl: screen px per 200 m here: perspective)
@@ -1495,7 +1502,7 @@ const LAYERS = [ // key, label, on, set
   ['sample', `SAMPLE AVALANCHE FORECAST (${sampleDate})`, false, (v) => { AVY_SAMPLE = v; if (v && !AVY.geo) status('NWAC ZONES NOT LOADED (OFFLINE?)'); avyRefresh(); bestRun(); popup.remove(); }],
   ['slope', 'SLOPE ANGLE', false, (v) => { visible(['slope'], v); document.getElementById('slopeleg').style.display = v ? '' : 'none'; }],
   ['windload', 'WIND LOADING (TODAY)', false, (v) => { visible(['wind-load'], v); document.getElementById('loadleg').style.display = v ? '' : 'none'; }],
-  ['wind', 'WIND (RIDGETOP, ANIMATED)', false, (v) => setWindAnim(v)],
+  ['wind', 'WIND (ANIMATED)', false, (v) => setWindAnim(v)],
   null,
   ['routes', 'SKI ROUTES', true, (v) => { SHOW_ROUTES = v; visible(['r-tour', 'r-up', 'r-down', 'r-hit'], v); drawPeaks(); }],
   ['peaks', 'PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
