@@ -88,7 +88,7 @@
   <div style="margin-top:0"><i style="background:#4deb85"></i>GOOD</div>
   <div><i style="background:#ffb048"></i>FAIR</div>
   <div><i style="background:#dfe6f2"></i>SKIABLE SNOW TODAY (≥20″, NOAA, SHAPED BY TERRAIN)</div>
-  <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI DESCENTS · DOTTED: TRAVERSES, <span style="color:#7fe0d8">SKIN TRACKS</span> · CLICK A RUN</div>
+  <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI DESCENTS · DOTTED: TRAVERSES, <span style="color:#7fe0d8">APPROACHES AND CLIMBS</span> · CLICK A RUN</div>
   <div class="slopes" id="slopeleg" style="display:none"><i style="background:#f5dc28"></i>27–29° <i style="background:#fa8c1e"></i>30–34° <i style="background:#eb322d"></i>35–45° <i style="background:#aa5ae6"></i>45°+ · IMAGERY NASA HLS, LAST 2 WEEKS · ESC TO CLOSE</div>
   <div><i style="background:#ff6b5a;height:3px;margin-bottom:3px"></i>ROAD CLOSED FOR WINTER · <span id="passmode"></span></div>
   <div><i style="background:#f1dfb8;height:3px;margin-bottom:3px"></i>ROADS TO TRAILHEADS · HOVER A TRAILHEAD FOR THE DRIVE FROM SEATTLE</div>
@@ -703,7 +703,7 @@ wsdotLive();
 
 // ---------- Ski routes: Climber Kyle's traverses and your own files (Documents\Ski routes, baked by routes.mjs).
 // Hover for the name; click for the run's card, a fly-by, slope angles and recent satellite imagery.
-const KIND_LABEL = { down: 'DESCENT', tour: 'TOUR', up: 'SKIN TRACK / CLIMB' };
+const KIND_LABEL = { down: 'DESCENT', tour: 'TRAVERSE', up: 'APPROACH / CLIMB' };
 let hoverId = null;
 const unhover = () => { if (hoverId != null) map.setFeatureState({ source: 'routes', id: hoverId }, { hover: false }); hoverId = null; };
 map.on('mousemove', 'r-hit', (e) => {

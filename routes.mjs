@@ -40,8 +40,7 @@ function add(name, src, pts, info = '', kind = 'tour') {
 const km = (a, b) => Math.hypot((a[0] - b[0]) * 111.32 * Math.cos(a[1] * Math.PI / 180), (a[1] - b[1]) * 111.32);
 const lengthKm = (pts) => pts.slice(1).reduce((s, q, i) => s + km(pts[i], q), 0);
 const PREFIX = /^\s*(baker|crystal|stevens|snoqualmie|snoq|alpental|rainier)\s*[-–:]\s*/i;
-const UPHILL = /uphill|\bclimb|boot ?pack|skin|approach|hike|\broad\b|access|bivy|climbing/i;
-const TOURISH = /miles?\b|\bft climb|\bhrs?\b|\bhours?\b|\bdays?\b/i;
+const UPHILL = /uphill|\bclimb|boot ?pack|skin|approach|hike|\broad\b|\brd\b|access|bivy|climbing/i;
 const NOT_A_LABEL = /parking|toilet|study plot/i;
 // One GeoJSON file's features, cleaned, into routes and labels.
 async function addGeojson(j, src) {
@@ -77,13 +76,46 @@ async function addGeojson(j, src) {
         if (!own && !near) continue;
         name = own ?? `Unnamed line near ${near}`;
       }
-      // Uphill from its name, or notes that say so outright ("7513 ft climb" in a guidebook note is a tour's total).
-      // Mountaineering routes (noted as climbing routes, or buttresses, chimneys, arêtes) are climbs, not ski lines.
-      const kind = UPHILL.test(name) || /uphill|skin ?track|boot ?pack|climbing/i.test(info) || /buttress|chimney|ar[eê]te|\b[nsew]{1,2} ridge\b/i.test(name) ? 'up' : TOURISH.test(info) || lengthKm(l) > 4 ? 'tour' : 'down';
-      if (kind === 'down') { try { if ((await elevAt(...l[0])) < (await elevAt(...l[l.length - 1]))) l.reverse(); } catch { /* keep as drawn */ } } // descents run downhill
-      add(name, src, l, info, kind);
+      cands.push({ name, src, l, info }); // sorted into descents, approaches and traverses once every file is in
     }
   }
+}
+// Lines from the route files, sorted once all are read (an approach is judged by the descents around it):
+//  - mountaineering routes (noted as climbing routes; buttresses, chimneys, arêtes, N/E/S/W ridges): climbs;
+//  - flat lines (on average under ~5° along their length), and loops: traverses / tours;
+//  - lines named or noted as uphill (approach, skin track, boot pack...) that lead to a descent (an end within
+//    300 m of one): approaches;
+//  - everything else is a run, however long (Fuhrer Finger from Paradise is a 9,000 ft run), oriented downhill.
+const cands = [];
+async function profile(l) { // elevations every ~150 m (at most 60), and the line's mean steepness (rise over run)
+  const len = lengthKm(l), n = Math.max(2, Math.min(60, Math.ceil(len / 0.15) + 1)), z = [];
+  const cum = [0]; for (let i = 1; i < l.length; i++) cum.push(cum[i - 1] + km(l[i - 1], l[i]));
+  for (let s = 0, i = 1; s < n; s++) {
+    const d = len * s / (n - 1); while (i < l.length - 1 && cum[i] < d) i++;
+    const u = (d - cum[i - 1]) / Math.max(1e-9, cum[i] - cum[i - 1]);
+    z.push(await elevAt(l[i - 1][0] + (l[i][0] - l[i - 1][0]) * u, l[i - 1][1] + (l[i][1] - l[i - 1][1]) * u));
+  }
+  let up = 0; for (let s = 1; s < n; s++) up += Math.abs(z[s] - z[s - 1]);
+  return { grade: up / Math.max(1, len * 1000), z0: z[0], z1: z[n - 1] };
+}
+async function classify() {
+  const climb = (c) => /climbing/i.test(c.info) || /buttress|chimney|ar[eê]te|\b[nsew]{1,2} ridge\b/i.test(c.name);
+  const uphill = (c) => UPHILL.test(c.name) || /uphill|skin ?track|boot ?pack|approach/i.test(c.info);
+  for (const c of cands) { try { c.p = await profile(c.l); } catch { c.p = null; } }
+  // A circuit (circumnavigation, loop, named traverse): a tour, not a run.
+  const loop = (c) => (lengthKm(c.l) > 2 && km(c.l[0], c.l[c.l.length - 1]) < 0.5) || /circum ?nav|\bloop\b|traverse|haute route/i.test(c.name);
+  for (const c of cands) c.kind = climb(c) ? 'up' : (c.p && c.p.grade < 0.085) || loop(c) ? 'tour' : uphill(c) ? '?' : 'down';
+  const runs = cands.filter((c) => c.kind === 'down').map((c) => c.l).concat(routes.filter((r) => r.kind === 'down').map((r) => { const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]); return P; }));
+  const feeds = (l) => [l[0], l[l.length - 1]].some((e) => runs.some((R) => R !== l && R.some((q) => km(e, q) < 0.3)));
+  let n = { down: 0, up: 0, tour: 0, approachesAsRuns: 0 };
+  for (const c of cands) {
+    // Not leading to a run: a longer run, except a road (access, not skiing).
+    if (c.kind === '?') { c.kind = feeds(c.l) ? 'up' : /\broad\b|\brd\b/i.test(c.name) ? 'tour' : 'down'; if (c.kind === 'down') n.approachesAsRuns++; }
+    if (c.kind === 'down' && c.p && c.p.z0 < c.p.z1) c.l.reverse(); // runs go downhill
+    n[c.kind]++;
+    add(c.name, c.src, c.l, c.info, c.kind);
+  }
+  console.log(`route files: ${JSON.stringify(n)}`);
 }
 // The same route in two files (same name, middles within 1 km): keep the one with more to say.
 function dedupe() {
@@ -125,24 +157,25 @@ const mine = join(homedir(), 'Documents', 'Ski routes');
 if (existsSync(mine)) {
   for (const f of readdirSync(mine)) {
     const ext = extname(f).toLowerCase(); if (!['.gpx', '.kml', '.json', '.geojson'].includes(ext)) continue;
-    const x = readFileSync(join(mine, f), 'utf8'), before = routes.length;
+    const x = readFileSync(join(mine, f), 'utf8'), before = routes.length + cands.length;
     const name = (s) => (s.match(/<name>\s*(?:<!\[CDATA\[)?([^<\]]+)/)?.[1] ?? basename(f, ext));
     if (ext === '.json' || ext === '.geojson') {
       // GeoJSON (a CalTopo export, say): each line with its title and description; the file's name is the source.
       await addGeojson(JSON.parse(x), basename(f, ext).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase());
     } else if (ext === '.gpx') {
       for (const tr of x.match(/<(trk|rte)\b[\s\S]*?<\/\1>/g) ?? [])
-        add(name(tr), 'ONX', [...tr.matchAll(/<(?:trkpt|rtept)\b[^>]*?lat="([-\d.]+)"[^>]*?lon="([-\d.]+)"|<(?:trkpt|rtept)\b[^>]*?lon="([-\d.]+)"[^>]*?lat="([-\d.]+)"/g)]
-          .map((m) => (m[1] ? [+m[2], +m[1]] : [+m[3], +m[4]])));
+        cands.push({ name: name(tr), src: 'ONX', info: '', l: [...tr.matchAll(/<(?:trkpt|rtept)\b[^>]*?lat="([-\d.]+)"[^>]*?lon="([-\d.]+)"|<(?:trkpt|rtept)\b[^>]*?lon="([-\d.]+)"[^>]*?lat="([-\d.]+)"/g)]
+          .map((m) => (m[1] ? [+m[2], +m[1]] : [+m[3], +m[4]])) });
     } else {
       for (const pm of x.match(/<Placemark\b[\s\S]*?<\/Placemark>/g) ?? [])
         for (const c of pm.match(/<LineString>[\s\S]*?<coordinates>([\s\S]*?)<\/coordinates>/g) ?? [])
-          add(name(pm), 'ONX', c.replace(/[\s\S]*<coordinates>|<\/coordinates>[\s\S]*/g, '').trim().split(/\s+/).map((t) => t.split(',').map(Number)));
+          cands.push({ name: name(pm), src: 'ONX', info: '', l: c.replace(/[\s\S]*<coordinates>|<\/coordinates>[\s\S]*/g, '').trim().split(/\s+/).map((t) => t.split(',').map(Number)) });
     }
-    console.log(`${f}: ${routes.length - before} routes`);
+    console.log(`${f}: ${routes.length + cands.length - before} lines`);
   }
 } else console.log(`(no ${mine} folder: put onX GPX/KML exports there to add them)`);
 
+await classify();
 dedupe();
 // ---- Access and Munter facts for each descent (for Today's Best Run): where you'd park, the drive from Seattle, the
 // climb to the top and the way out. Parking: the nearest known trailhead/parking/lodge/pass within ~12 km of the run's
