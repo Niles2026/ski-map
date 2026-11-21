@@ -229,7 +229,7 @@ try {
   const q = `[out:json][timeout:180];(way["natural"="glacier"](${BOX.s},${BOX.w},${BOX.n},${BOX.e});relation["natural"="glacier"](${BOX.s},${BOX.w},${BOX.n},${BOX.e}););out geom;`;
   let j = null;
   for (const host of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass-api.de/api/interpreter']) {
-    try { const r = await fetch(host, { method: 'POST', body: `data=${encodeURIComponent(q)}`, headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'ski-map-route-bake/1.0 (glacier outlines for ski route planning)' } }); if (r.ok) { j = await r.json(); break; } } catch { /* next */ }
+    try { const r = await fetch(host, { method: 'POST', body: `data=${encodeURIComponent(q)}`, headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'ski-map-route-bake/1.0 (glacier outlines for ski route planning)' }, signal: AbortSignal.timeout(200000) }); if (r.ok) { j = await r.json(); break; } console.log(`  Overpass ${r.status}`); } catch (e) { console.log(`  Overpass: ${e.message}`); }
     await new Promise((res) => setTimeout(res, 5000));
   }
   if (!j) throw new Error('Overpass unreachable');
