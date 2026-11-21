@@ -23,6 +23,8 @@
   .peak .t { display: inline-block; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 8px solid #f2f5fa; margin-right: 6px; }
   .peak .e { font-weight: 400; color: #aab9cd; margin-left: 6px; letter-spacing: 1px; }
   .peak.big { font-size: 13px; }
+  .spotlabel { white-space: nowrap; color: #dccbff; font: italic 500 10px Inter, sans-serif; letter-spacing: 1.2px; text-shadow: 0 0 3px #000, 0 0 8px #000; pointer-events: none; }
+  .spotlabel::before { content: ''; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: #c9a2ff; margin-right: 5px; vertical-align: 1px; }
   .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: #0e141e; color: #e8eef8; box-shadow: 0 4px 20px #000a; }
   .leaflet-popup-content { font: 400 12px Inter, sans-serif; letter-spacing: 0.4px; line-height: 1.65; margin: 12px 16px; }
   .leaflet-popup-content b { font-weight: 600; letter-spacing: 1.5px; }
@@ -51,7 +53,7 @@
   <div><i style="background:#4deb85"></i>GOOD</div>
   <div><i style="background:#ffb048"></i>FAIR</div>
   <div><i style="background:#dfe6f2"></i>SKIABLE SNOW TODAY (≥20″, NOAA, SHAPED BY TERRAIN)</div>
-  <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI ROUTES · HOVER FOR DETAILS</div>
+  <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI DESCENTS · DOTTED: TRAVERSES, <span style="color:#7fe0d8">SKIN TRACKS</span> · HOVER FOR DETAILS</div>
   <div><i style="background:#f1dfb8;height:3px;margin-bottom:3px"></i>ROADS TO TRAILHEADS · HOVER A TRAILHEAD FOR THE DRIVE FROM SEATTLE</div>
   <div style="color:#8e9db2">SLOPES 22–45° · BY ELEVATION AND ASPECT · CLICK FOR DETAIL · ALT+1…9, 0, −, = FOR DAYS</div>
 </div>
@@ -421,11 +423,15 @@ const roads = L.layerGroup([...roadLines, ...spots]).addTo(map);
 // ---------- Ski routes: Climber Kyle's traverses and your own files (Documents\Ski routes, baked by routes.mjs).
 // Hover one for its name, where it's from and its notes.
 const routeR = L.canvas({ padding: 0.5, tolerance: 6 });
+// Descents solid; skin tracks, climbs and traverses/tours as quiet dotted lines.
+const ROUTE_STYLE = { down: { color: '#c9a2ff', weight: 2.2, opacity: 0.9 }, tour: { color: '#c9a2ff', weight: 1.4, opacity: 0.55, dashArray: '1 5', lineCap: 'round' }, up: { color: '#7fe0d8', weight: 1.4, opacity: 0.6, dashArray: '1 5', lineCap: 'round' } };
+const KIND_LABEL = { down: 'DESCENT', tour: 'TOUR', up: 'SKIN TRACK / CLIMB' };
 const skiRoutes = L.layerGroup((window.ROUTES ?? []).map((r) => {
-  const line = L.polyline(ll(r.pts), { renderer: routeR, color: '#c9a2ff', weight: 2, opacity: 0.85, dashArray: '6 4' });
-  line.bindTooltip(`<b>${r.name.toUpperCase()}</b><br><span style="color:#aab9cd">${r.src}</span>${r.info ? `<br>${r.info}` : ''}`, { sticky: true, className: 'spot' });
-  line.on('mouseover', () => line.setStyle({ weight: 4, opacity: 1, color: '#e2ccff' }));
-  line.on('mouseout', () => line.setStyle({ weight: 2, opacity: 0.85, color: '#c9a2ff' }));
+  const st = ROUTE_STYLE[r.kind] ?? ROUTE_STYLE.tour;
+  const line = L.polyline(ll(r.pts), { renderer: routeR, ...st });
+  line.bindTooltip(`<b>${r.name.toUpperCase()}</b><br><span style="color:#aab9cd">${KIND_LABEL[r.kind] ?? 'ROUTE'} · ${r.src}</span>${r.info ? `<br>${r.info}` : ''}`, { sticky: true, className: 'spot' });
+  line.on('mouseover', () => line.setStyle({ weight: st.weight + 2, opacity: 1, color: r.kind === 'up' ? '#c4fff9' : '#e2ccff' }));
+  line.on('mouseout', () => line.setStyle(st));
   return line;
 })).addTo(map);
 
@@ -451,6 +457,15 @@ function drawPeaks() {
     boxes.push(box);
     peakLayer.addLayer(L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', iconSize: [0, 0], iconAnchor: [5, 8],
       html: `<div class="peak${big ? ' big' : ''}"><span class="t"></span>${n.toUpperCase()}<span class="e">${ft.toLocaleString('en-US')} FT</span></div>` }) }));
+  }
+  // Named spots from the route files (couloir tops, bowls, entries), close in.
+  if (map.getZoom() >= 12 && map.hasLayer(skiRoutes)) for (const [n, lat, lon] of window.ROUTE_LABELS ?? []) {
+    if (!b.contains([lat, lon])) continue;
+    const p = map.latLngToContainerPoint([lat, lon]), w = n.length * 6.6, box = [p.x - 4 - 12, p.y - 10 - 12, p.x + w + 12, p.y + 6 + 12];
+    if (boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
+    boxes.push(box);
+    peakLayer.addLayer(L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', iconSize: [0, 0], iconAnchor: [3, 5],
+      html: `<div class="spotlabel">${n.toUpperCase()}</div>` }) }));
   }
 }
 map.on('zoomend moveend', drawPeaks); drawPeaks();

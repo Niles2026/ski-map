@@ -258,7 +258,7 @@ function routesFor(F, mid) {
   const lo = F.band.lo * FT, hi = F.band.hi * FT, fe = Math.sin(F.c * D2R), fn = Math.cos(F.c * D2R);
   const ci = F.hw >= 175 ? -2 : Math.cos(F.hw * D2R), co = F.hw >= 175 ? -3 : Math.cos(Math.min(179.9, F.hw + 25) * D2R);
   const at = (x, y) => E[clamp(y, 0, MH - 1) * MW + clamp(x, 0, MW - 1)], R = 19; // ~250 m
-  for (const r of window.ROUTES ?? []) {
+  for (const r of (window.ROUTES ?? []).filter((x) => x.kind !== 'up')) {
     const n = r.pts.length / 2, cls = new Int8Array(n).fill(-1), el = new Float32Array(n); let any = false;
     for (let i = 0; i < n; i++) {
       const x = Math.round((mercX(r.pts[2 * i]) * WORLD - mid.ox) / mc), y = Math.round((mercY(r.pts[2 * i + 1]) * WORLD - mid.oy) / mc);
