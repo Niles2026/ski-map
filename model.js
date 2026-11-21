@@ -40,7 +40,10 @@
     const u = (1 - w) * s8 * Math.sin(d8 * D2R) + w * s7 * Math.sin(d7 * D2R), v = (1 - w) * s8 * Math.cos(d8 * D2R) + w * s7 * Math.cos(d7 * D2R);
     return [u, v];
   }
-  const snowFrac = (F, i, L, z) => { const fl = F.fl[i] ?? (L ? L[0][0] + L[0][1] / 0.0065 : null); return fl == null ? 0 : clamp((z - (fl - 300)) / 300 + 0.5, 0, 1); };
+  // How much of the precipitation falls as snow at height z: all of it from 450 m below the freezing level, none at the
+  // freezing level, wet snow in between (the snow level, ~300 m below freezing, is the middle of a gradual change,
+  // not a switch: benchmarking against OpenSnow showed a sharp switch called borderline storms all rain).
+  const snowFrac = (F, i, L, z) => { const fl = F.fl[i] ?? (L ? L[0][0] + L[0][1] / 0.0065 : null); return fl == null ? 0 : clamp((fl - z) / 450, 0, 1); };
 
   // One location, one elevation band (lo–hi, m), one day (i0: that day's midnight in the hourly series).
   function scoreDay(F, i0, lo, hi, sunS) {

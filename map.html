@@ -119,6 +119,24 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Grid and levels.
 const G = { lat0: 45.5, lon0: -124.75, d: 0.25, nlat: 15, nlon: 33 };
 const PTS = []; for (let j = 0; j < G.nlat; j++) for (let i = 0; i < G.nlon; i++) PTS.push([G.lat0 + j * G.d, G.lon0 + i * G.d]);
+// Plus forecast points at the skiing itself: a 25 km grid smears a storm's mountain peak (benchmarking against
+// OpenSnow, the grid gave a third of the precipitation on the volcanoes in a big storm). The ski areas, and the busiest
+// spots in the route files (descents grouped in ~10 km cells, up to 60). Near one (within 10 km) its forecast takes
+// over from the grid.
+const NG = PTS.length;
+const SPOTS = (() => {
+  const S = [[48.857, -121.665], [47.745, -121.089], [47.443, -121.427], [47.425, -121.413], [46.935, -121.475], [46.786, -121.735], [46.637, -121.391], [47.293, -120.400], [48.528, -120.734], [46.204, -122.191], [46.853, -121.760], [48.777, -121.814]]; // Baker, Stevens, Alpental, Snoqualmie, Crystal, Paradise, White Pass, Mission Ridge, Washington Pass, St Helens, Rainier summit, Baker summit
+  const cells = new Map();
+  for (const r of window.ROUTES ?? []) {
+    if (r.kind !== 'down') continue;
+    const m = r.pts.length >> 2 << 1, lon = r.pts[m], lat = r.pts[m + 1], k = `${Math.round(lat * 10)},${Math.round(lon * 7)}`;
+    const c = cells.get(k) ?? { n: 0, lat: 0, lon: 0 }; c.n++; c.lat += lat; c.lon += lon; cells.set(k, c);
+  }
+  const busiest = [...cells.values()].sort((a, b) => b.n - a.n).map((c) => [c.lat / c.n, c.lon / c.n]);
+  for (const p of busiest) { if (S.length >= 72) break; if (S.every((q) => Math.hypot(q[0] - p[0], (q[1] - p[1]) * 0.68) > 0.07)) S.push(p); }
+  return S.map(([a, b]) => [+a.toFixed(4), +b.toFixed(4)]);
+})();
+PTS.push(...SPOTS);
 const LEVELS = []; for (let f = 1000; f <= 14000; f += 500) LEVELS.push(f);
 const NL = LEVELS.length, L0 = LEVELS[0], LD = 500;
 
@@ -145,11 +163,15 @@ addEventListener('keydown', (e) => {
 // Whatever forecast is saved is used straight away (any age); if it's over 3 hours old a fresh one is fetched in the
 // background and swapped in when it's ready. Only the very first open waits on Open-Meteo.
 let FORCING = null, QDAY = null, NEW24 = null, STORM = null; // the day's grades, and new / storm snow (in) per point and level
-let INC = null, SHD = null; // the day's light per point and level (9 am–3 pm, 0–255): in cloud, and direct sun (your shadow)
-const FKEY = 'https://ski-map.local/forcing/wa';
+let INC = null, SHD = null, HAS = null; // HAS: which points have a forecast (1/0) // the day's light per point and level (9 am–3 pm, 0–255): in cloud, and direct sun (your shadow)
+const FKEY = 'https://ski-map.local/forcing/wa2'; // (wa2: the grid plus the ski spots)
 let fcache = null;
 async function savedForcing() {
-  try { fcache ??= await caches.open('ski-forcing'); const r = await fcache.match(FKEY); if (r) return { F: await r.json(), at: +r.headers.get('x-at') }; } catch { /* none */ }
+  try {
+    fcache ??= await caches.open('ski-forcing');
+    const r = (await fcache.match(FKEY)) ?? (await fcache.match('https://ski-map.local/forcing/wa')); // (the grid-only one, from before the ski spots)
+    if (r) return { F: await r.json(), at: +r.headers.get('x-at') };
+  } catch { /* none */ }
   return null;
 }
 // Only grid points with ski terrain (anything above 3,000 ft in their cell) are fetched: lowlands can't grade, and
@@ -159,7 +181,7 @@ async function skiPoints() {
   const tiles = new Map();
   const tileOf = async (tx, ty) => { const k = `${tx},${ty}`; if (!tiles.has(k)) tiles.set(k, terrarium(z, tx, ty).catch(() => null)); return tiles.get(k); };
   const keep = [];
-  for (let p = 0; p < PTS.length; p++) {
+  for (let p = 0; p < NG; p++) {
     const [lat, lon] = PTS[p]; let max = -1e9;
     for (let a = -0.125; a <= 0.125; a += 0.0625) for (let b = -0.125; b <= 0.125; b += 0.0625) {
       const fx = mx(lon + b), fy = my(lat + a), E = await tileOf(Math.floor(fx), Math.floor(fy)); if (!E) { max = 1e9; continue; }
@@ -167,6 +189,7 @@ async function skiPoints() {
     }
     if (max > 3000 * FT) keep.push(p);
   }
+  for (let p = NG; p < PTS.length; p++) keep.push(p); // the ski spots, always
   return keep;
 }
 async function fetchFresh(quiet) {
@@ -182,12 +205,14 @@ async function fetchFresh(quiet) {
 async function loadForcing(use) {
   const s = await savedForcing();
   if (s && s.F.find(Boolean)?.time?.includes(`${today}T00:00`)) {
+    const spotsMissing = !s.F[NG]; s.F.length = PTS.length; // (a forecast saved before the ski spots: grid only, spots filled in by the refresh)
+    for (let p = 0; p < PTS.length; p++) s.F[p] ??= null;
     use(s.F);
-    // Stale, or saved before the cloud layers were fetched: refresh in the background.
-    if (Date.now() - s.at > 3 * 3600e3 || !s.F.find(Boolean)?.rh850) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
+    // Stale, saved before the cloud layers were fetched, or without the ski spots: refresh in the background.
+    if (Date.now() - s.at > 3 * 3600e3 || !s.F.find(Boolean)?.rh850 || spotsMissing) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
       // Say so (the saved forecast stays up): e.g. Open-Meteo's free daily limit, which resets at midnight UTC.
       const age = Math.round((Date.now() - s.at) / 3600e3);
-      status(`FORECAST NOT UPDATED (${e.message.toUpperCase()}) · SHOWING THE ONE FROM ${age} HR AGO${s.F.find(Boolean)?.rh850 ? '' : ', WITHOUT LOW CLOUD'}`);
+      status(`FORECAST NOT UPDATED (${e.message.toUpperCase()}) · SHOWING THE ONE FROM ${age} HR AGO${s.F.find(Boolean)?.rh850 ? '' : ', WITHOUT LOW CLOUD'}${spotsMissing ? ', GRID ONLY (NO SKI-SPOT FORECASTS YET)' : ''}`);
       setTimeout(() => status(''), 15000);
     });
     return;
@@ -219,15 +244,22 @@ function setDay(iso) {
   const d = new Date(iso + 'T12:00:00Z');
   document.getElementById('wd').textContent = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
   document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
-  if (FORCING) { QDAY = gradesFor(iso); poolState(); refreshTiles(); bestRun(); }
+  if (FORCING) { HAS = Uint8Array.from(PTS, (_, p) => (FORCING[p] ? 1 : 0)); QDAY = gradesFor(iso); poolState(); refreshTiles(); bestRun(); }
   popup.remove(); avyRefresh();
 }
 
 // Grade (0–1) at a place, elevation and aspect: bilinear across the grid, linear between levels and aspect sectors.
+// The forecast points behind a place, weighted: the four grid points around it (only those with a forecast: the
+// lowlands have none), and near a ski spot (within 10 km) that spot, taking over completely within ~3 km.
 function gridW(lat, lon) {
   const fj = clamp((lat - G.lat0) / G.d, 0, G.nlat - 1.001), fi = clamp((lon - G.lon0) / G.d, 0, G.nlon - 1.001);
   const j = Math.floor(fj), i = Math.floor(fi), v = fj - j, u = fi - i;
-  return [[j * G.nlon + i, (1 - u) * (1 - v)], [j * G.nlon + i + 1, u * (1 - v)], [(j + 1) * G.nlon + i, (1 - u) * v], [(j + 1) * G.nlon + i + 1, u * v]];
+  let W = [[j * G.nlon + i, (1 - u) * (1 - v)], [j * G.nlon + i + 1, u * (1 - v)], [(j + 1) * G.nlon + i, (1 - u) * v], [(j + 1) * G.nlon + i + 1, u * v]];
+  if (HAS) { W = W.filter(([p]) => HAS[p]); const t = W.reduce((s, x) => s + x[1], 0); if (t > 0) W = W.map(([p, w]) => [p, w / t]); }
+  let best = -1, bd = 1e9; const kx = Math.cos(lat * D2R);
+  for (let s = 0; s < SPOTS.length; s++) { if (HAS && !HAS[NG + s]) continue; const d = Math.hypot(SPOTS[s][0] - lat, (SPOTS[s][1] - lon) * kx) * 111.2; if (d < bd) { bd = d; best = s; } }
+  if (best >= 0 && bd < 10) { const ws = clamp((10 - bd) / 7, 0, 1); W = W.map(([p, w]) => [p, w * (1 - ws)]); W.push([NG + best, ws]); }
+  return W;
 }
 // New and storm snow (in) at a place and elevation (for the too-much-snow factor).
 function loadAt(W, ft) {
@@ -497,12 +529,12 @@ let jobSeq = 0;
 const pending = new Map();
 try {
   const src = [
-    `let QDAY = null, NEW24 = null, STORM = null, INC = null, SHD = null; const G = ${JSON.stringify(G)}, NL = ${NL}, L0 = ${L0}, LD = ${LD}, NB = ${NB}, FT = ${FT}, WORLD = ${WORLD}, D2R = ${D2R};`,
+    `let QDAY = null, NEW24 = null, STORM = null, INC = null, SHD = null, HAS = null; const SPOTS = ${JSON.stringify(SPOTS)}, NG = ${NG}, G = ${JSON.stringify(G)}, NL = ${NL}, L0 = ${L0}, LD = ${LD}, NB = ${NB}, FT = ${FT}, WORLD = ${WORLD}, D2R = ${D2R};`,
     `const SUN = ${JSON.stringify(SUN)}, GREEN = ${JSON.stringify(GREEN)}, AMBER = ${JSON.stringify(AMBER)};`,
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
     gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), encode.toString(),
-    `onmessage = async (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; INC = d.state.IC; SHD = d.state.SH; return; }
+    `onmessage = async (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; INC = d.state.IC; SHD = d.state.SH; HAS = d.state.HAS; return; }
        const j = d.job, px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : paintCore(j);
        const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
   ].join('\n');
@@ -514,7 +546,7 @@ try {
     POOL.push(w);
   }
 } catch (e) { console.warn('painting on the main thread:', e); }
-function poolState() { for (const w of POOL) w.postMessage({ state: { Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD } }); }
+function poolState() { for (const w of POOL) w.postMessage({ state: { Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, HAS } }); }
 function runJob(job) {
   if (!POOL.length) return encode(job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : job.kind === 'cloud' ? cloudCore(job) : paintCore(job), job.N, job.kind === 'grade' ? 'jpeg' : 'png');
   return new Promise((res) => { const id = ++jobSeq; pending.set(id, res); POOL[id % POOL.length].postMessage({ id, job }); });
@@ -1137,7 +1169,7 @@ function card(r, plan, s, head, foot) {
     <div class="bn">${r.name.toUpperCase()}</div><div class="bs">${SEL ? `${KIND_LABEL[r.kind] ?? 'ROUTE'} · ` : ''}${r.src}${plan?.closed ? ' · <span style="color:#ff9d90">VIA WINTER GATE</span>' : ''}</div>`;
   if (SEL && r.info) h += `<div class="bi">${r.info}</div>`;
   if (s) {
-    const p = PTS.reduce((bi, q, i) => (Math.hypot(q[0] - s.lat, q[1] - s.lon) < Math.hypot(PTS[bi][0] - s.lat, PTS[bi][1] - s.lon) ? i : bi), 0);
+    const Wr = gridW(s.lat, s.lon), p = Wr.length ? Wr.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : 0; // the point that counts most there
     const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1, sun = sunOf(day, s.lat);
     const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null, ty = b ? snowType(b, s.zmid) : { key: 'firm', label: 'UNKNOWN' };
     const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid) : null;
@@ -1351,7 +1383,7 @@ map.on('click', async (ev) => {
   const sl = Math.atan(Math.hypot(gx, gy)) / D2R, az = (Math.atan2(-gx, gy) / D2R + 360) % 360, ft = e / FT;
   let body = `<b>${Math.round(ft).toLocaleString('en-US')} FT · ${comp(az)} ${Math.round(sl)}°</b><br>`;
   if (FORCING) {
-    const j = Math.round(clamp((lat - G.lat0) / G.d, 0, G.nlat - 1)), i = Math.round(clamp((lng - G.lon0) / G.d, 0, G.nlon - 1)), p = j * G.nlon + i;
+    const Wp = gridW(lat, lng), p = Wp.length ? Wp.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : 0; // the point that counts most here (a ski spot, close to one)
     const F = FORCING[p];
     if (!F) body += '<span style="color:#8e9db2">lowland: no forecast fetched here (no terrain above 3,000 ft nearby)</span>';
     else {
@@ -1365,7 +1397,7 @@ map.on('click', async (ev) => {
         + `${b.rain > 0.2 ? `rain ${b.rain.toFixed(1)} mm · ` : ''}wind from ${comp(b.windFrom)} ${Math.round(b.windKmh * 0.621)} mph · cloud ${Math.round(b.cloud)}%`
         + `${b.daySnowLine > 0 ? ` · snow line ${Math.round((b.daySnowLine) / FT / 100) * 100} ft by day` : ''}<br>`
         + (Lt ? lightHTML(Lt) : '')
-        + `<span style="color:#8e9db2">forecast point ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)</span>`;
+        + `<span style="color:#8e9db2">${p >= NG ? 'ski-spot forecast' : 'grid forecast'} ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)</span>`;
     }
   } else body += '<span style="color:#8e9db2">forecast still loading</span>';
   body += avyHTML(lat, lng, ft, az);
