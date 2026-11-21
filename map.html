@@ -1429,7 +1429,7 @@ function buildWindField() {
   windFieldDirty = false;
   const w = map.getCanvas().clientWidth, h = map.getCanvas().clientHeight, dpr = devicePixelRatio || 1;
   windCv.width = w * dpr; windCv.height = h * dpr; windCv.style.width = `${w}px`; windCv.style.height = `${h}px`;
-  const gx = Math.ceil(w / WCELL), gy = Math.ceil(h / WCELL), FX = new Float32Array(gx * gy), FY = new Float32Array(gx * gy), FS = new Float32Array(gx * gy), FA = new Float32Array(gx * gy);
+  const gx = Math.ceil(w / WCELL), gy = Math.ceil(h / WCELL), FX = new Float32Array(gx * gy), FY = new Float32Array(gx * gy), FS = new Float32Array(gx * gy), FA = new Float32Array(gx * gy), FL = new Float32Array(gx * gy);
   if (WINDU) for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++) {
     const x = (i + 0.5) * WCELL, y = (j + 0.5) * WCELL, ll = map.unproject([x, y]); if (!ll) continue;
     // Feathered out toward the forecast area's edge (gridFade over ~25 km, eased) rather than cut off.
@@ -1442,10 +1442,10 @@ function buildWindField() {
     const kx = Math.cos(ll.lat * D2R), d = 0.002, el = map.terrain ? map.terrain.getElevationForLngLatZoom(ll, map.transform.tileZoom) ?? 0 : 0;
     const a = screenAt(ll.lng, ll.lat, el), q = screenAt(ll.lng + (u / sp) * d / kx, ll.lat + (v / sp) * d, el); if (!a || !q) continue;
     const dx = q[0] - a[0], dy = q[1] - a[1], dl = Math.hypot(dx, dy), o = j * gx + i; if (dl < 1e-6) continue;
-    FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp; FA[o] = fade;
+    FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp; FA[o] = fade; FL[o] = dl; // (dl: screen px per 200 m here: perspective)
   }
-  windField = { gx, gy, FX, FY, FS, FA, w, h };
-  windParts = Array.from({ length: Math.round(w * h / 1400) }, () => { const life = 70 + Math.random() * 90; return { x: Math.random() * w, y: Math.random() * h, age: Math.random() * life, life }; });
+  windField = { gx, gy, FX, FY, FS, FA, FL, w, h };
+  windParts = Array.from({ length: Math.round(w * h / 2400) }, () => { const life = 70 + Math.random() * 90; return { x: Math.random() * w, y: Math.random() * h, age: Math.random() * life, life }; });
 }
 function windFrame() {
   if (!windOn) return;
@@ -1454,7 +1454,9 @@ function windFrame() {
   if (windFieldDirty) buildWindField();
   const g = windCv.getContext('2d'), { gx, gy, FX, FY, FS, FA, w, h } = windField, dpr = devicePixelRatio || 1;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.globalCompositeOperation = 'destination-in'; g.fillStyle = 'rgba(0,0,0,0.95)'; g.fillRect(0, 0, w, h); // trails fade
+  g.globalCompositeOperation = 'destination-in'; g.fillStyle = 'rgba(0,0,0,0.88)'; g.fillRect(0, 0, w, h); // trails fade (short)
+  // The forecast wind is ~25 km grain: it means nothing at a single slope, so the streaks fade out from zoom 11.5 to 13.
+  const zf = 1 - sstep(11.5, 13, map.getZoom()); if (zf <= 0) return;
   g.globalCompositeOperation = 'source-over'; g.lineWidth = 1.2; g.lineCap = 'round';
   for (const p of windParts) {
     const i = Math.floor(p.x / WCELL), j = Math.floor(p.y / WCELL), o = j * gx + i;
@@ -1462,8 +1464,10 @@ function windFrame() {
     if (!inside || p.age++ > p.life) { p.x = Math.random() * w; p.y = Math.random() * h; p.age = 0; p.life = 70 + Math.random() * 90; continue; }
     if (sp < 1) continue;
     // Gentle: ~0.6 px a frame at 40 km/h (each streak fades in and out over its life, and toward the area's edge).
-    const step = 0.08 + sp * 0.013, nx = p.x + FX[o] * step, ny = p.y + FY[o] * step;
-    const a = (0.12 + 0.55 * sstep(5, 70, sp)) * Math.sin(Math.PI * p.age / p.life) * FA[o];
+    // Speed in perspective: by how many screen px 200 m of ground takes here (distant ground: slower), softened; ~0.6 px
+    // a frame at 40 km/h on flat ground at zoom 10.
+    const step = 0.6 * (sp / 40) * Math.sqrt(Math.max(0.05, windField.FL[o]) / 1.9), nx = p.x + FX[o] * step, ny = p.y + FY[o] * step;
+    const a = (0.1 + 0.35 * sstep(5, 70, sp)) * Math.sin(Math.PI * p.age / p.life) * FA[o] * zf;
     if (a < 0.02) { p.x = nx; p.y = ny; continue; }
     g.strokeStyle = `rgba(235,244,255,${a.toFixed(3)})`;
     g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(nx, ny); g.stroke();
