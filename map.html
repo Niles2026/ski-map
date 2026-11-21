@@ -41,6 +41,7 @@
 <script src="forcing.js"></script>
 <script src="peaks.js"></script>
 <script src="context.js"></script>
+<script src="routes.js"></script>
 </head>
 <body>
 <div id="map"></div>
@@ -50,6 +51,7 @@
   <div><i style="background:#4deb85"></i>GOOD</div>
   <div><i style="background:#ffb048"></i>FAIR</div>
   <div><i style="background:#dfe6f2"></i>SKIABLE SNOW TODAY (≥20″, NOAA, SHAPED BY TERRAIN)</div>
+  <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI ROUTES · HOVER FOR DETAILS</div>
   <div><i style="background:#f1dfb8;height:3px;margin-bottom:3px"></i>ROADS TO TRAILHEADS · HOVER A TRAILHEAD FOR THE DRIVE FROM SEATTLE</div>
   <div style="color:#8e9db2">SLOPES 22–45° · BY ELEVATION AND ASPECT · CLICK FOR DETAIL · ALT+1…9, 0, −, = FOR DAYS</div>
 </div>
@@ -416,9 +418,20 @@ const spots = CTX.passes.map(([name, lat, lon, ft]) => {
 });
 const roads = L.layerGroup([...roadLines, ...spots]).addTo(map);
 
+// ---------- Ski routes: Climber Kyle's traverses and your own files (Documents\Ski routes, baked by routes.mjs).
+// Hover one for its name, where it's from and its notes.
+const routeR = L.canvas({ padding: 0.5, tolerance: 6 });
+const skiRoutes = L.layerGroup((window.ROUTES ?? []).map((r) => {
+  const line = L.polyline(ll(r.pts), { renderer: routeR, color: '#c9a2ff', weight: 2, opacity: 0.85, dashArray: '6 4' });
+  line.bindTooltip(`<b>${r.name.toUpperCase()}</b><br><span style="color:#aab9cd">${r.src}</span>${r.info ? `<br>${r.info}` : ''}`, { sticky: true, className: 'spot' });
+  line.on('mouseover', () => line.setStyle({ weight: 4, opacity: 1, color: '#e2ccff' }));
+  line.on('mouseout', () => line.setStyle({ weight: 2, opacity: 0.85, color: '#c9a2ff' }));
+  return line;
+})).addTo(map);
+
 // ---------- Peaks by isolation: the dominant ones zoomed out, more as you zoom in.
 const peakLayer = L.layerGroup().addTo(map), PEAKS = window.PEAKS ?? [];
-L.control.layers(null, { 'SKIABLE SNOW TODAY (≥20″)': snow, 'WATER': water, 'CITY LIGHTS': lights, 'PEAKS': peakLayer, 'ROADS TO TRAILHEADS': roads, 'STATE LINES': stateLines }, { position: 'topright', collapsed: false }).addTo(map);
+L.control.layers(null, { 'SKIABLE SNOW TODAY (≥20″)': snow, 'WATER': water, 'CITY LIGHTS': lights, 'PEAKS': peakLayer, 'SKI ROUTES': skiRoutes, 'ROADS TO TRAILHEADS': roads, 'STATE LINES': stateLines }, { position: 'topright', collapsed: false }).addTo(map);
 // Zoomed out, only high ones (an isolated low hill in the Columbia Basin isn't a ski peak); most important first,
 // and a label that would overlap one already placed is skipped.
 // Sparse on purpose: at most ~25 on screen, well spaced.

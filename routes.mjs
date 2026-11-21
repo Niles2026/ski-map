@@ -9,7 +9,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const BOX = { w: -123.0, e: -119.5, s: 45.0, n: 49.2 }; // the wallpaper's range
+const BOX = { w: -125.0, e: -116.4, s: 45.0, n: 49.3 }; // Washington (and a little around it)
 const routes = [];
 
 // Douglas–Peucker in metres (~12 m tolerance): keeps the shape, drops GPS jitter.
@@ -26,11 +26,13 @@ function simplify(pts, tol = 12) {
   }
   return pts.filter((_, i) => keep[i]);
 }
-function add(name, src, pts) {
+function add(name, src, pts, info = '') {
   pts = pts.filter(([lon, lat]) => Number.isFinite(lon) && Number.isFinite(lat));
   if (pts.length < 2 || !pts.some(([lon, lat]) => lon > BOX.w && lon < BOX.e && lat > BOX.s && lat < BOX.n)) return;
-  routes.push({ name: name.trim(), src, pts: simplify(pts).flatMap(([lon, lat]) => [+lon.toFixed(5), +lat.toFixed(5)]) });
+  routes.push({ name: name.trim(), src, ...(info ? { info } : {}), pts: simplify(pts).flatMap(([lon, lat]) => [+lon.toFixed(5), +lat.toFixed(5)]) });
 }
+// Plain text from a CalTopo/GeoJSON description (it may hold <br> and other HTML).
+const plain = (s) => String(s ?? '').replace(/<br\s*\/?>/gi, ' · ').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/(\s*·\s*)+/g, ' · ').replace(/^\s*·\s*|\s*·\s*$/g, '').trim();
 
 // 1. Climber Kyle's map.
 const r = await fetch('https://caltopo.com/api/v1/map/RBFB/since/0', { headers: { 'user-agent': 'Mozilla/5.0' } });
@@ -46,10 +48,18 @@ console.log(`Climber Kyle: ${routes.length} ski routes in range`);
 const mine = join(homedir(), 'Documents', 'Ski routes');
 if (existsSync(mine)) {
   for (const f of readdirSync(mine)) {
-    const ext = extname(f).toLowerCase(); if (ext !== '.gpx' && ext !== '.kml') continue;
+    const ext = extname(f).toLowerCase(); if (!['.gpx', '.kml', '.json', '.geojson'].includes(ext)) continue;
     const x = readFileSync(join(mine, f), 'utf8'), before = routes.length;
     const name = (s) => (s.match(/<name>\s*(?:<!\[CDATA\[)?([^<\]]+)/)?.[1] ?? basename(f, ext));
-    if (ext === '.gpx') {
+    if (ext === '.json' || ext === '.geojson') {
+      // GeoJSON (a CalTopo export, say): each line with its title and description; the file's name is the source.
+      const src = basename(f, ext).replace(/[_-]+/g, ' ').toUpperCase(), j = JSON.parse(x);
+      for (const ft of j.features ?? []) {
+        const g = ft.geometry, p = ft.properties ?? {};
+        const lines = g?.type === 'LineString' ? [g.coordinates] : g?.type === 'MultiLineString' ? g.coordinates : [];
+        for (const l of lines) add(p.title ?? p.name ?? 'Route', src, l, plain(p.description));
+      }
+    } else if (ext === '.gpx') {
       for (const tr of x.match(/<(trk|rte)\b[\s\S]*?<\/\1>/g) ?? [])
         add(name(tr), 'ONX', [...tr.matchAll(/<(?:trkpt|rtept)\b[^>]*?lat="([-\d.]+)"[^>]*?lon="([-\d.]+)"|<(?:trkpt|rtept)\b[^>]*?lon="([-\d.]+)"[^>]*?lat="([-\d.]+)"/g)]
           .map((m) => (m[1] ? [+m[2], +m[1]] : [+m[3], +m[4]])));
