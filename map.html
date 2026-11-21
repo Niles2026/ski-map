@@ -898,6 +898,7 @@ const map = new maplibregl.Map({
       routes: { type: 'geojson', data: lines(ROUTES.map((r) => co(r.pts)), (i) => ({ kind: ROUTES[i].kind })) },
       sel: { type: 'geojson', data: EMPTY },
       selAnim: { type: 'geojson', data: EMPTY, lineMetrics: true },
+      selDot: { type: 'geojson', data: EMPTY },
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#070a10' } },
@@ -931,6 +932,8 @@ const map = new maplibregl.Map({
       { id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 3.2, 'line-opacity': 0.55 } },
       { id: 'sel-anim', type: 'line', source: 'selAnim', layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-width': 6, 'line-blur': 1, 'line-gradient': ['interpolate', ['linear'], ['line-progress'], 0, 'rgba(255,255,255,0)', 0.75, 'rgba(255,240,200,0.65)', 1, 'rgba(255,255,255,1)'] } },
+      { id: 'sel-dot-halo', type: 'circle', source: 'selDot', paint: { 'circle-radius': 16, 'circle-color': '#fff4dc', 'circle-opacity': 0.22, 'circle-blur': 0.8, 'circle-pitch-alignment': 'viewport' } },
+      { id: 'sel-dot', type: 'circle', source: 'selDot', paint: { 'circle-radius': 6, 'circle-color': '#ffffff', 'circle-stroke-color': '#f1dfb8', 'circle-stroke-width': 2.5, 'circle-pitch-alignment': 'viewport' } },
       { id: 'r-hit', type: 'line', source: 'routes', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 14, 'line-opacity': 0 } },
       { id: 'gates', type: 'circle', source: 'gates', paint: { 'circle-radius': 4.5, 'circle-color': '#ff6b5a', 'circle-stroke-color': '#ff6b5a', 'circle-stroke-width': 2 } },
       { id: 'spots', type: 'circle', source: 'spots', paint: { 'circle-radius': 5, 'circle-color': '#070a10', 'circle-stroke-width': 2, 'circle-stroke-color': ['get', 'col'] } },
@@ -1313,8 +1316,8 @@ panel.onclick = () => { const r = SEL ?? bestShown?.r; if (r) selectRun(r); };
 // fly-by: the camera comes in facing the slope, then pans down the run while slowly swinging round. Any drag, scroll
 // or click on the map stops it.
 let tour = null;
-let runAnim = null;
-const stopTour = () => { tour = null; };
+let runAnim = null, flyD = null; // flyD: how far along the run the fly-by is (m); the dot and streak follow it
+const stopTour = () => { tour = null; flyD = null; };
 for (const ev of ['mousedown', 'wheel', 'touchstart']) document.getElementById('map').addEventListener(ev, stopTour, { passive: true });
 function selectRun(r) {
   stopTour(); SEL = r;
@@ -1326,17 +1329,22 @@ function selectRun(r) {
   const total = Math.max(Ls[Ls.length - 1], 1), lat = P[0][1];
   const at = (d) => { d = clamp(d, 0, total); let i = 1; while (i < Ls.length - 1 && Ls[i] < d) i++; const u = (d - Ls[i - 1]) / Math.max(1e-6, Ls[i] - Ls[i - 1]); return [P[i - 1][0] + (P[i][0] - P[i - 1][0]) * u, P[i - 1][1] + (P[i][1] - P[i - 1][1]) * u]; };
   const smooth = (d) => { let x = 0, y = 0; for (let k = -4; k <= 4; k++) { const q = at(d + k * total * 0.025); x += q[0]; y += q[1]; } return [x / 9, y / 9]; };
-  // The run skied: a bright streak with a fading tail runs top to bottom, over and over, while it's selected.
-  const atok = runAnim = {}, AT = clamp(total / 250, 2.5, 8) * 1000, a0 = performance.now(); let last = 0;
+  // The run skied: a dot (where you are) with a bright, fading streak behind it. During the fly-by it moves with the
+  // camera; after it, it runs top to bottom over and over while the run is selected.
+  const atok = runAnim = {}, AT = clamp(total / 250, 2.5, 8) * 1000, tail = Math.min(total * 0.2, 1500); let a0 = performance.now(), last = 0, wasFly = false;
   const astep = (now) => {
-    if (runAnim !== atok) { setData('selAnim', EMPTY); return; }
+    if (runAnim !== atok) { setData('selAnim', EMPTY); setData('selDot', EMPTY); return; }
     if (now - last > 30) {
-      last = now; const ph = ((now - a0) % (AT + 700)) / AT;
-      if (ph > 1) setData('selAnim', EMPTY);
+      last = now;
+      if (flyD == null && wasFly) a0 = now; // the loop starts afresh after the fly-by
+      wasFly = flyD != null;
+      const ph = flyD != null ? flyD / total : ((now - a0) % (AT + 700)) / AT;
+      if (ph > 1) { setData('selAnim', EMPTY); setData('selDot', EMPTY); }
       else {
-        const d = ph * total, d0 = Math.max(0, d - total * 0.2), seg = [at(d0)];
+        const d = ph * total, d0 = Math.max(0, d - tail), seg = [at(d0)], head = at(d);
         for (let i = 1; i < P.length - 1; i++) if (Ls[i] > d0 && Ls[i] < d) seg.push(P[i]);
-        seg.push(at(d)); setData('selAnim', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: seg } }] });
+        seg.push(head); setData('selAnim', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: seg } }] });
+        setData('selDot', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: head } }] });
       }
     }
     requestAnimationFrame(astep);
@@ -1349,24 +1357,26 @@ function selectRun(r) {
   const zoom = clamp(Math.log2(WORLD * Math.cos(lat * D2R) * 0.3 * Math.min(innerWidth, innerHeight) / (512 * total)), 11.5, 14.3);
   const tok = tour = {};
   map.setTerrain({ ...TERRAIN, exaggeration: 1.1 }); // true-ish proportions close in (1.4 is for the overview)
-  // Tours, traverses and long lines (a circumnavigation): the camera rides along the route, a little ahead, turning
-  // with it, at a steady pace (~1.5 km of route a second, 15–60 s in all).
+  // Tours, traverses and long lines (a circumnavigation): the camera follows the dot along the route at a steady pace
+  // (~1.5 km a second, 15–60 s in all). Calm on purpose: it tracks a smoothed line (~1 km wide, so switchbacks don't
+  // swing it) and turns slowly toward the general way ahead (~2.5 km on); the dot moves within a steady view.
   if (r.kind !== 'down' || total > 4000) {
     const near = (d, w) => { let x = 0, y = 0; for (let k = -4; k <= 4; k++) { const q = at(d + k * w / 4); x += q[0]; y += q[1]; } return [x / 9, y / 9]; };
-    const w = Math.min(total * 0.03, 500), heading = (d) => { const a = near(d, w), b = near(d + 900, w); return (Math.atan2((b[0] - a[0]) * Math.cos(a[1] * D2R), b[1] - a[1]) / D2R + 360) % 360; };
-    const FZ = 12.6, FP = 64, T = clamp(total / 1500, 15, 60) * 1000;
+    const w = Math.min(total * 0.06, 1200), heading = (d) => { const a = near(d, w), b = near(d + 2500, w); return (Math.atan2((b[0] - a[0]) * Math.cos(a[1] * D2R), b[1] - a[1]) / D2R + 360) % 360; };
+    const FZ = 12.3, FP = 58, T = clamp(total / 1500, 15, 60) * 1000;
     let hd = heading(0);
-    map.flyTo({ center: near(250, w), zoom: FZ, pitch: FP, bearing: hd, duration: 2600, essential: true });
+    map.flyTo({ center: near(0, w), zoom: FZ, pitch: FP, bearing: hd, duration: 2600, essential: true });
     map.once('moveend', () => {
       if (tour !== tok) return;
       const t0 = performance.now();
       const step = (now) => {
         if (tour !== tok) return;
-        const t = Math.min(1, (now - t0) / T), d = t * total, h = heading(d);
-        hd += ((((h - hd) % 360) + 540) % 360 - 180) * 0.04; // ease toward the way ahead (no snapping at bends)
+        const t = Math.min(1, (now - t0) / T), d = t * total;
+        flyD = d;
+        hd += ((((heading(d) - hd) % 360) + 540) % 360 - 180) * 0.012; // a slow turn toward the way ahead
         map._elevationFreeze = false;
-        map.jumpTo({ center: near(Math.min(total, d + 250), w), bearing: hd, pitch: FP, zoom: FZ });
-        if (t < 1) requestAnimationFrame(step); else tour = null;
+        map.jumpTo({ center: near(d, w), bearing: hd, pitch: FP, zoom: FZ });
+        if (t < 1) requestAnimationFrame(step); else { tour = null; flyD = null; }
       };
       requestAnimationFrame(step);
     });
@@ -1380,15 +1390,16 @@ function selectRun(r) {
       if (tour !== tok) return;
       const t = Math.min(1, (now - t0) / T), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
       map._elevationFreeze = false; // MapLibre 4 can leave the flight's frozen ground height behind: the view then aims under the mountain
+      flyD = e * total;
       map.jumpTo({ center: smooth(e * total), bearing: b0 + 40 * e, pitch: 62, zoom });
-      if (t < 1) requestAnimationFrame(step); else tour = null;
+      if (t < 1) requestAnimationFrame(step); else { tour = null; flyD = null; }
     };
     requestAnimationFrame(step);
   });
 }
 function clearRun() {
   if (!SEL) return;
-  stopTour(); SEL = null; runAnim = null; setLine('sel', null);
+  stopTour(); SEL = null; runAnim = null; setLine('sel', null); setData('selDot', EMPTY);
   if (map.getTerrain()) map.setTerrain(TERRAIN);
   showCard();
 }
