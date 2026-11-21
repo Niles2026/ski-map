@@ -178,7 +178,12 @@ async function loadForcing(use) {
   if (s && s.F.find(Boolean)?.time?.includes(`${today}T00:00`)) {
     use(s.F);
     // Stale, or saved before the cloud layers were fetched: refresh in the background.
-    if (Date.now() - s.at > 3 * 3600e3 || !s.F.find(Boolean)?.rh850) fetchFresh(true).then((F) => { use(F); status(''); }, () => status(''));
+    if (Date.now() - s.at > 3 * 3600e3 || !s.F.find(Boolean)?.rh850) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
+      // Say so (the saved forecast stays up): e.g. Open-Meteo's free daily limit, which resets at midnight UTC.
+      const age = Math.round((Date.now() - s.at) / 3600e3);
+      status(`FORECAST NOT UPDATED (${e.message.toUpperCase()}) · SHOWING THE ONE FROM ${age} HR AGO${s.F.find(Boolean)?.rh850 ? '' : ', WITHOUT LOW CLOUD'}`);
+      setTimeout(() => status(''), 15000);
+    });
     return;
   }
   status('LOADING FORECAST  0%');
