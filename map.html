@@ -1,12 +1,12 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ski Map</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
 <style>
-  html, body, #map { margin: 0; height: 100%; background: #070a10; }
-  .leaflet-container { background: #070a10; font-family: Inter, 'Segoe UI', sans-serif; }
-  #hud { position: absolute; left: 28px; top: 20px; z-index: 1000; color: #eef2f8; text-shadow: 0 1px 10px #000, 0 0 3px #000; }
+  html, body, #map { margin: 0; height: 100%; background: #070a10; overflow: hidden; }
+  .maplibregl-map { background: #070a10; font-family: Inter, 'Segoe UI', sans-serif; }
+  #hud { position: absolute; left: 28px; top: 20px; z-index: 5; color: #eef2f8; text-shadow: 0 1px 10px #000, 0 0 3px #000; }
   #hud .wd { font: 500 14px Inter, sans-serif; letter-spacing: 6px; color: #aab9cd; pointer-events: none; }
   #hud .md { font: 300 60px Inter, sans-serif; letter-spacing: 2px; line-height: 1.05; pointer-events: none; }
   #hud .sub { font: 500 11px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; margin-top: 6px; pointer-events: none; }
@@ -15,12 +15,16 @@
   #days button small { display: block; font-weight: 400; color: #6f7d90; letter-spacing: 1px; margin-top: 2px; }
   #days button.on { color: #fff; border-color: #8e9db2; background: #1a2230; }
   #days button:hover { border-color: #56657a; }
-  #status { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 1000; font: 500 12px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 14px; display: none; }
+  #status { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 5; font: 500 12px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 14px; display: none; }
   #passmode a { color: #ffb4aa; pointer-events: auto; cursor: pointer; text-decoration: underline; }
-  #best { position: absolute; right: 16px; bottom: 34px; z-index: 1000; width: 380px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 14px 16px; color: #e8eef8; font-family: Inter, sans-serif; cursor: pointer; display: none; box-shadow: 0 8px 30px #000a; }
-  #best .bh { font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; }
+  #best { position: absolute; right: 16px; bottom: 34px; z-index: 5; width: 380px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 14px 16px; color: #e8eef8; font-family: Inter, sans-serif; cursor: pointer; display: none; box-shadow: 0 8px 30px #000a; }
+  #best.sel { border-color: #6d5a92; }
+  #best .bh { font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; display: flex; justify-content: space-between; }
+  #best .x { font: 400 20px Inter, sans-serif; line-height: 10px; color: #aab9cd; padding: 0 2px 4px 12px; cursor: pointer; }
+  #best .x:hover { color: #fff; }
   #best .bn { font: 600 20px Inter, sans-serif; letter-spacing: 2px; margin-top: 6px; line-height: 1.2; }
   #best .bs { font: 500 10px Inter, sans-serif; letter-spacing: 1.5px; color: #8e9db2; margin-top: 3px; }
+  #best .bi { font: 400 11px Inter, sans-serif; letter-spacing: 0.4px; color: #aab9cd; margin-top: 8px; line-height: 1.5; max-height: 90px; overflow: auto; }
   #best .ty { display: flex; align-items: center; gap: 10px; margin: 12px 0 10px; font: 600 12px Inter, sans-serif; letter-spacing: 2px; }
   #best .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
   #best .st { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #1a2230; padding-bottom: 3px; }
@@ -30,29 +34,45 @@
   #best .times div { display: flex; flex-direction: column; gap: 2px; }
   #best .times b { font: 600 14px Inter, sans-serif; letter-spacing: 1px; color: #f1dfb8; }
   #best .bf { margin-top: 10px; font: 500 9px Inter, sans-serif; letter-spacing: 1.3px; color: #6f7d90; }
-  #legend { position: absolute; left: 28px; bottom: 26px; z-index: 1000; color: #cfd8e6; font: 500 11px Inter, sans-serif; letter-spacing: 2px; pointer-events: none; text-shadow: 0 1px 8px #000; }
+  #legend { position: absolute; left: 28px; bottom: 26px; z-index: 5; color: #cfd8e6; font: 500 11px Inter, sans-serif; letter-spacing: 2px; pointer-events: none; text-shadow: 0 1px 8px #000; }
   #legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin: 0 8px -2px 0; }
   #legend div { margin-top: 6px; }
+  #legend .slopes i { margin: 0 4px -2px 10px; }
+  #legend .slopes i:first-child { margin-left: 0; }
+  #layers { background: #0e141ee6; color: #cfd8e6; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 12px; font: 500 11px Inter, sans-serif; letter-spacing: 1.5px; }
+  #layers .hd, #keybtn { cursor: pointer; user-select: none; }
+  #layers .hd::after, #keybtn::after { content: ' ▸'; color: #6f7d90; }
+  #layers.open .hd::after, #keybtn.open::after { content: ' ▾'; }
+  #layers.open .hd { margin-bottom: 6px; }
+  #layers:not(.open) label, #layers:not(.open) hr { display: none; }
+  #keybtn { position: absolute; left: 28px; bottom: 26px; z-index: 5; font: 500 11px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ee6; border: 1px solid #1c2533; border-radius: 6px; padding: 7px 12px; }
+  #legend { display: none; }
+  #legend.open { display: block; bottom: 66px; }
+  #layers label { display: flex; gap: 8px; align-items: center; cursor: pointer; padding: 2px 0; white-space: nowrap; }
+  #layers input { accent-color: #8e9db2; margin: 0; }
+  #layers hr { border: 0; border-top: 1px solid #1c2533; margin: 5px 0; }
   .peak { white-space: nowrap; color: #eef2f8; font: 600 11px Inter, sans-serif; letter-spacing: 1.6px; text-shadow: 0 0 3px #000, 0 0 8px #000, 0 0 14px #000; pointer-events: none; }
   .peak .t { display: inline-block; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 8px solid #f2f5fa; margin-right: 6px; }
   .peak .e { font-weight: 400; color: #aab9cd; margin-left: 6px; letter-spacing: 1px; }
   .peak.big { font-size: 13px; }
   .spotlabel { white-space: nowrap; color: #dccbff; font: italic 500 10px Inter, sans-serif; letter-spacing: 1.2px; text-shadow: 0 0 3px #000, 0 0 8px #000; pointer-events: none; }
   .spotlabel::before { content: ''; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: #c9a2ff; margin-right: 5px; vertical-align: 1px; }
-  .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: #0e141e; color: #e8eef8; box-shadow: 0 4px 20px #000a; }
-  .leaflet-popup-content { font: 400 12px Inter, sans-serif; letter-spacing: 0.4px; line-height: 1.65; margin: 12px 16px; }
-  .leaflet-popup-content b { font-weight: 600; letter-spacing: 1.5px; }
-  .leaflet-control-attribution { background: #070a10cc !important; color: #6f7d90 !important; font: 10px Inter, sans-serif; }
-  .leaflet-control-attribution a { color: #8e9db2 !important; }
-  .leaflet-control-zoom a { background: #0e141e !important; color: #cfd8e6 !important; border-color: #1c2533 !important; }
-  .leaflet-control-layers { background: #0e141ee6 !important; color: #cfd8e6; border: 1px solid #1c2533 !important; font: 500 11px Inter, sans-serif; letter-spacing: 1.5px; }
-  /* Overlays drawn over the dark relief: lights and water glow (screen blend), snow a white glaze. */
-  .lights { mix-blend-mode: screen; }
-  .leaflet-tooltip.spot { background: #0e141ef0; color: #e8eef8; border: 1px solid #2a3647; box-shadow: 0 4px 16px #000a; font: 500 11px Inter, sans-serif; letter-spacing: 1.2px; line-height: 1.6; }
-  .leaflet-tooltip.spot b { font-weight: 600; letter-spacing: 1.8px; }
-  .leaflet-tooltip.spot::before { display: none; }
+  .maplibregl-popup-content { background: #0e141e; color: #e8eef8; box-shadow: 0 4px 20px #000a; border-radius: 8px; font: 400 12px Inter, sans-serif; letter-spacing: 0.4px; line-height: 1.65; padding: 12px 16px; }
+  .maplibregl-popup-content b { font-weight: 600; letter-spacing: 1.5px; }
+  .maplibregl-popup-tip { display: none; }
+  .maplibregl-popup-close-button { color: #8e9db2; font-size: 16px; padding: 2px 6px; }
+  .maplibregl-popup-close-button:hover { background: none; color: #fff; }
+  .maplibregl-popup.tip { pointer-events: none; }
+  .maplibregl-popup.tip .maplibregl-popup-content { border: 1px solid #2a3647; font: 500 11px Inter, sans-serif; letter-spacing: 1.2px; line-height: 1.6; padding: 7px 10px; }
+  .maplibregl-popup.tip b { letter-spacing: 1.8px; }
+  .maplibregl-ctrl-attrib { background: #070a10cc !important; color: #6f7d90; font: 10px Inter, sans-serif; }
+  .maplibregl-ctrl-attrib a { color: #8e9db2 !important; }
+  .maplibregl-ctrl-attrib-button { filter: invert(0.8); }
+  .maplibregl-ctrl-group { background: #0e141e !important; border: 1px solid #1c2533; box-shadow: none !important; }
+  .maplibregl-ctrl-group button + button { border-top-color: #1c2533 !important; }
+  .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(0.82); }
 </style>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="model.js"></script>
 <script src="forcing.js"></script>
 <script src="peaks.js"></script>
@@ -63,19 +83,22 @@
 <div id="map"></div>
 <div id="hud"><div class="wd" id="wd"></div><div class="md" id="md"></div><div class="sub">WASHINGTON  ·  NBM + HRRR/GFS  ·  KUCHERA SLR</div><div id="days"></div></div>
 <div id="status"></div>
+<div id="keybtn">KEY</div>
 <div id="legend">
-  <div><i style="background:#4deb85"></i>GOOD</div>
+  <div style="margin-top:0"><i style="background:#4deb85"></i>GOOD</div>
   <div><i style="background:#ffb048"></i>FAIR</div>
   <div><i style="background:#dfe6f2"></i>SKIABLE SNOW TODAY (≥20″, NOAA, SHAPED BY TERRAIN)</div>
-  <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI DESCENTS · DOTTED: TRAVERSES, <span style="color:#7fe0d8">SKIN TRACKS</span> · HOVER FOR DETAILS</div>
+  <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI DESCENTS · DOTTED: TRAVERSES, <span style="color:#7fe0d8">SKIN TRACKS</span> · CLICK A RUN</div>
+  <div class="slopes" id="slopeleg" style="display:none"><i style="background:#f5dc28"></i>27–29° <i style="background:#fa8c1e"></i>30–34° <i style="background:#eb322d"></i>35–45° <i style="background:#aa5ae6"></i>45°+ · IMAGERY NASA HLS, LAST 2 WEEKS · ESC TO CLOSE</div>
   <div><i style="background:#ff6b5a;height:3px;margin-bottom:3px"></i>ROAD CLOSED FOR WINTER · <span id="passmode"></span></div>
   <div><i style="background:#f1dfb8;height:3px;margin-bottom:3px"></i>ROADS TO TRAILHEADS · HOVER A TRAILHEAD FOR THE DRIVE FROM SEATTLE</div>
-  <div style="color:#8e9db2">SLOPES 22–45° · BY ELEVATION AND ASPECT · CLICK FOR DETAIL · ALT+1…9, 0, −, = FOR DAYS</div>
+  <div style="color:#8e9db2">SLOPES 22–45° · BY ELEVATION AND ASPECT · CLICK FOR DETAIL · RIGHT-DRAG TO TILT · ALT+1…9, 0, −, = FOR DAYS</div>
 </div>
 <script>
 // Ski map: Washington, any of the next 12 days, graded by the wallpaper's model (model.js) on NBM + HRRR/GFS forcing
 // (forcing.js) at every 500 ft and 8 aspects on a 0.25° grid; terrain from AWS Terrain Tiles (USGS 3DEP), shaded and
-// graded per pixel here. The forecast is kept for 3 hours (browser cache), so reopening is quick.
+// graded per pixel in workers and draped over MapLibre's 3D terrain (GPU). The forecast is kept for 3 hours (browser
+// cache), so reopening is quick.
 const { sunOf, scoreDay, gradeBand, clamp, D2R, snowType, loadFactor } = SkiModel;
 const FT = 0.3048, WORLD = 40075016.686, TZ = 'America/Los_Angeles', NDAYS = 12;
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -83,6 +106,7 @@ const comp = (a) => COMPASS[Math.round((((a % 360) + 360) % 360) / 45) % 8];
 const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
 const status = (t) => { const s = document.getElementById('status'); s.textContent = t || ''; s.style.display = t ? 'block' : 'none'; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Grid and levels.
 const G = { lat0: 45.5, lon0: -124.75, d: 0.25, nlat: 15, nlon: 33 };
@@ -103,6 +127,7 @@ const btns = DAYS.map((iso, i) => {
 // In the desktop app, Alt+day is a system-wide hotkey (for the wallpaper), so it arrives as an event here too.
 window.__TAURI__?.event?.listen('goto-day', (e) => { const n = +e.payload; if (n >= 1 && n <= NDAYS) setDay(DAYS[n - 1]); });
 addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { clearRun(); return; }
   if (!e.altKey || e.ctrlKey || e.shiftKey) return;
   const n = { Digit0: 10, Minus: 11, Equal: 12 }[e.code] ?? (/^Digit[1-9]$/.test(e.code) ? +e.code.slice(5) : 0);
   if (n) { e.preventDefault(); setDay(DAYS[n - 1]); }
@@ -176,8 +201,8 @@ function setDay(iso) {
   const d = new Date(iso + 'T12:00:00Z');
   document.getElementById('wd').textContent = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
   document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
-  if (FORCING) { QDAY = gradesFor(iso); poolState(); terrain?.redraw(); bestRunUpdate?.(); }
-  map?.closePopup();
+  if (FORCING) { QDAY = gradesFor(iso); poolState(); refreshTiles(); bestRun(); }
+  popup.remove(); avyRefresh();
 }
 
 // Grade (0–1) at a place, elevation and aspect: bilinear across the grid, linear between levels and aspect sectors.
@@ -206,19 +231,30 @@ function gradeAt(W, ft, az) {
 }
 
 // ---------- Terrain tiles (shared cache with the wallpaper): relief, skiable snow, grades, water.
-let tileCache = null; caches.open('terrarium-v1').then((c) => { tileCache = c; }, () => {});
-async function terrarium(z, x, y) {
-  const url = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
-  let res = null; try { res = tileCache && await tileCache.match(url); } catch { res = null; }
-  if (!res) { res = await fetch(url); if (!res.ok) throw new Error(res.status); tileCache?.put(url, res.clone()).catch(() => {}); }
-  const bmp = await createImageBitmap(await res.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
-  const c = new OffscreenCanvas(256, 256), x2 = c.getContext('2d', { willReadFrequently: true }); x2.drawImage(bmp, 0, 0); bmp.close();
-  const d = x2.getImageData(0, 0, 256, 256).data, E = new Float32Array(65536);
-  for (let i = 0, j = 0; i < 65536; i++, j += 4) E[i] = d[j] * 256 + d[j + 1] + d[j + 2] / 256 - 32768;
-  return E;
+const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
+const tileCacheP = caches.open('terrarium-v1').catch(() => null);
+async function cachedTile(url) {
+  const cache = await tileCacheP;
+  let res = null; try { res = cache && await cache.match(url); } catch { res = null; }
+  if (!res) { res = await fetch(url); if (!res.ok) throw new Error(res.status); cache?.put(url, res.clone()).catch(() => {}); }
+  return res;
 }
-// A tile's elevation at the most detail there is: below zoom 15, its four next-zoom tiles as one 512×512 grid
-// (slopes and aspects come out sharper, and the canvas is drawn at 2× into the 256-px tile).
+const decoded = new Map(); // a few recent tiles, decoded (neighbouring map tiles share them)
+async function terrarium(z, x, y) {
+  const url = `${TERRARIUM}/${z}/${x}/${y}.png`;
+  if (decoded.has(url)) return decoded.get(url);
+  const p = (async () => {
+    const bmp = await createImageBitmap(await (await cachedTile(url)).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+    const c = new OffscreenCanvas(256, 256), x2 = c.getContext('2d', { willReadFrequently: true }); x2.drawImage(bmp, 0, 0); bmp.close();
+    const d = x2.getImageData(0, 0, 256, 256).data, E = new Float32Array(65536);
+    for (let i = 0, j = 0; i < 65536; i++, j += 4) E[i] = d[j] * 256 + d[j + 1] + d[j + 2] / 256 - 32768;
+    return E;
+  })();
+  decoded.set(url, p); p.catch(() => decoded.delete(url));
+  if (decoded.size > 160) decoded.delete(decoded.keys().next().value);
+  return p;
+}
+// A tile's elevation at the most detail there is: its four next-zoom tiles as one 512×512 grid.
 async function elevation(c) {
   if (c.z >= 15) return { E: await terrarium(c.z, c.x, c.y), N: 256, z: c.z };
   const parts = await Promise.all([[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) => terrarium(c.z + 1, 2 * c.x + i, 2 * c.y + j)));
@@ -232,7 +268,6 @@ const merc = (x, y, z) => { const n = 2 ** z, s = WORLD / n; return [x * s - WOR
 const SUN = (() => { const az = 315 * D2R, alt = 35 * D2R; return [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)]; })();
 const GREEN = [0.30, 0.92, 0.52], AMBER = [1.0, 0.69, 0.28];
 let SHOW_WATER = true, SHOW_SNOW = true;
-let bestRunUpdate = null; // set once Today's Best Run is ready
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 // Snow on the ground today: NOAA NOHRSC's SNODAS analysis (1 km). Its map paints depth classes in colours; they're
@@ -249,12 +284,11 @@ const snowPalette = fetch(`${SNOW}/legend?f=json`).then((r) => r.json()).then(as
 });
 // One request per zoom-9 area (~50 km), shared by every tile inside it (the data is 1 km anyway); one retry.
 const snowAreas = new Map(), snowFits = new Map(); // fits by area, as they arrive (for blending across area edges)
-// Tiles drawn before a neighbouring area's snow arrived can't blend into it: once arrivals settle, redraw (at most
-// every 20 s).
+// Tiles drawn before their (or a neighbouring area's) snow arrived are redrawn once arrivals settle (at most every 20 s).
 let settleT = 0, lastSettle = 0;
 function settleSnow() {
   clearTimeout(settleT);
-  settleT = setTimeout(() => { if (Date.now() - lastSettle > 20000) { lastSettle = Date.now(); terrain.redraw(); } }, 2500);
+  settleT = setTimeout(() => { lastSettle = Date.now(); refreshTiles(); }, Math.max(2500, 20000 - (Date.now() - lastSettle)));
 }
 function snowFor(c) {
   const zs = Math.min(c.z, 9), dz = c.z - zs, ax = c.x >> dz, ay = c.y >> dz, key = `${zs}/${ax}/${ay}`;
@@ -297,19 +331,6 @@ async function snowDepth(c, n = 256) { // inches, n×n over the tile; null if NO
     return D;
   } catch { return null; }
 }
-
-const Terrain = L.GridLayer.extend({
-  createTile(c, done) {
-    c = { x: c.x, y: c.y, z: Math.round(c.z) }; // the elevation tiles only exist at whole zooms
-    const cv = document.createElement('canvas');
-    elevation(c).then(({ E, N, z }) => {
-      cv.width = cv.height = N;
-      paint(c, cv, E, N, z, null).then(() => done(null, cv));
-      if (SHOW_SNOW) snowFor(c).then((s) => { if (s) paint(c, cv, E, N, z, s); });
-    }, (e) => done(e, cv));
-    return cv;
-  },
-});
 
 // The per-pixel work (relief, skiable snow, grades, water) as one self-contained function, run in a pool of workers so
 // panning and zooming stay smooth; if workers aren't available it runs here.
@@ -367,7 +388,30 @@ function paintCore(job) {
   }
   return px;
 }
-// The worker pool: each worker gets the painter and its helpers as source, and the day's grades when they change.
+// Slope-angle shading (shown with a selected run): 27–29° yellow, 30–34° orange, 35–45° red, steeper purple.
+function slopeCore(job) {
+  const { c, E, N } = job, px = new Uint8ClampedArray(N * N * 4);
+  for (let r = 0; r < N; r++) {
+    const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
+    // Differences over ±2 pixels (~12 m): the finest elevation is resampled from 10 m data and steps pixel to pixel.
+    const rm = Math.max(0, r - 2), rp = Math.min(N - 1, r + 2);
+    for (let k = 0; k < N; k++) {
+      const km = Math.max(0, k - 2), kp = Math.min(N - 1, k + 2);
+      const gx = (E[r * N + kp] - E[r * N + km]) / ((kp - km) * cell), gy = (E[rp * N + k] - E[rm * N + k]) / ((rp - rm) * cell);
+      const sl = Math.atan(Math.hypot(gx, gy)) / D2R;
+      if (sl < 27) continue;
+      const col = sl >= 45 ? [170, 90, 230] : sl >= 35 ? [235, 50, 45] : sl >= 30 ? [250, 140, 30] : [245, 220, 40];
+      const o = (r * N + k) * 4; px[o] = col[0]; px[o + 1] = col[1]; px[o + 2] = col[2]; px[o + 3] = 255;
+    }
+  }
+  return px;
+}
+async function encode(px, N, type) {
+  const cv = new OffscreenCanvas(N, N); cv.getContext('2d').putImageData(new ImageData(px, N, N), 0, 0);
+  return (await cv.convertToBlob(type === 'jpeg' ? { type: 'image/jpeg', quality: 0.93 } : { type: 'image/png' })).arrayBuffer();
+}
+// The worker pool: each worker gets the painters and their helpers as source, and the day's grades when they change.
+// A worker paints and encodes the tile image; MapLibre uploads it to the GPU.
 const POOL = [];
 let jobSeq = 0;
 const pending = new Map();
@@ -377,89 +421,186 @@ try {
     `const SUN = ${JSON.stringify(SUN)}, GREEN = ${JSON.stringify(GREEN)}, AMBER = ${JSON.stringify(AMBER)};`,
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
-    gridW.toString(), gradeAt.toString(), loadAt.toString(), paintCore.toString(),
-    `onmessage = (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; return; }
-       const px = paintCore(d.job); postMessage({ id: d.id, px }, [px.buffer]); };`,
+    gridW.toString(), gradeAt.toString(), loadAt.toString(), paintCore.toString(), slopeCore.toString(), encode.toString(),
+    `onmessage = async (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; return; }
+       const j = d.job, px = j.kind === 'slope' ? slopeCore(j) : paintCore(j);
+       const buf = await encode(px, j.N, j.kind === 'slope' ? 'png' : 'jpeg'); postMessage({ id: d.id, buf }, [buf]); };`,
   ].join('\n');
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
   for (let i = 0; i < n; i++) {
     const w = new Worker(url);
-    w.onmessage = (m) => { const p = pending.get(m.data.id); if (p) { pending.delete(m.data.id); p(m.data.px); } };
+    w.onmessage = (m) => { const p = pending.get(m.data.id); if (p) { pending.delete(m.data.id); p(m.data.buf); } };
     POOL.push(w);
   }
 } catch (e) { console.warn('painting on the main thread:', e); }
 function poolState() { for (const w of POOL) w.postMessage({ state: { Q: QDAY, N24: NEW24, ST: STORM } }); }
-// Paint a tile: the job to a worker (or here), the pixels into its canvas.
-function paint(c, cv, E, N, z, snowArea) {
+function runJob(job) {
+  if (!POOL.length) return encode(job.kind === 'slope' ? slopeCore(job) : paintCore(job), job.N, job.kind === 'slope' ? 'png' : 'jpeg');
+  return new Promise((res) => { const id = ++jobSeq; pending.set(id, res); POOL[id % POOL.length].postMessage({ id, job }); });
+}
+// Paint a graded tile (image bytes).
+function paint(c, E, N, z, snowArea) {
   let snow = null;
   if (snowArea) {
     const fits = {}; for (const [k, f] of snowFits) if (k.startsWith(`${snowArea.zs}/`)) { const [, x, y] = k.split('/').map(Number); if (Math.abs(x - snowArea.ax) <= 1 && Math.abs(y - snowArea.ay) <= 1) fits[k] = f; }
     const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= snowArea.fit;
     snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
   }
-  const job = { c, E, N, z, snow, showWater: SHOW_WATER };
-  const put = (px) => { const g = cv.getContext('2d'); g.putImageData(new ImageData(px, N, N), 0, 0); };
-  if (!POOL.length) { put(paintCore(job)); return Promise.resolve(); }
-  return new Promise((res) => { const id = ++jobSeq; pending.set(id, (px) => { put(px); res(); }); POOL[id % POOL.length].postMessage({ id, job }); });
+  return runJob({ kind: 'grade', c, E, N, z, snow, showWater: SHOW_WATER });
 }
+const tileOf = (url, scheme) => { const [z, x, y] = url.slice(scheme.length + 3).split(/[?.]/)[0].split('/').map(Number); return { z, x, y }; };
+const gone = (ac) => { if (ac?.signal?.aborted) throw new DOMException('aborted', 'AbortError'); };
 
-const map = L.map('map', { minZoom: 7, maxZoom: 17, zoomSnap: 1 }).fitBounds([[45.55, -124.8], [49.0, -116.9]]);
-map.zoomControl.setPosition('topright');
-const terrain = new Terrain({ maxNativeZoom: 15, maxZoom: 17, minZoom: 7, keepBuffer: 4,
-  attribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Routing OSRM' }).addTo(map);
-// Layers drawn in the terrain itself are toggled by these (empty) layers.
-const toggle = (set) => { const l = L.layerGroup().addTo(map); l.on('add remove', () => { set(map.hasLayer(l)); terrain.redraw(); }); return l; };
-const snow = toggle((v) => { SHOW_SNOW = v; }), water = toggle((v) => { SHOW_WATER = v; });
-// City lights. NASA's Black Marble (VIIRS) says how bright each place glows, but only at ~500 m; zoomed in, the glow is
-// put onto the actual streets (Esri's World Transportation roads): each street lit as brightly as the satellite says that spot is.
+// Tile sources for MapLibre, served from here:
+// dem:// elevation for the 3D terrain mesh (Terrarium, from the shared cache)
+maplibregl.addProtocol('dem', async (p) => ({ data: await (await cachedTile(`${TERRARIUM}/${p.url.slice(6)}`)).arrayBuffer() }));
+// ski:// the graded terrain (snow waits up to 1.5 s; later snow redraws the tiles once arrivals settle)
+maplibregl.addProtocol('ski', async (p, ac) => {
+  const c = tileOf(p.url, 'ski'), { E, N, z } = await elevation(c); gone(ac);
+  const s = SHOW_SNOW ? await Promise.race([snowFor(c), sleep(1500).then(() => null)]) : null; gone(ac);
+  return { data: await paint(c, E, N, z, s) };
+});
+// slope:// slope-angle shading
+maplibregl.addProtocol('slope', async (p, ac) => {
+  const c = tileOf(p.url, 'slope'), { E, N } = await elevation(c); gone(ac);
+  return { data: await runJob({ kind: 'slope', c, E, N }) };
+});
+// hls:// NASA's Harmonized Landsat Sentinel-2 (30 m, true colour), the last two weeks stacked newest on top: each day's
+// pass only covers a strip, so older days fill in what newer ones don't.
+const HLS_DAYS = Array.from({ length: 16 }, (_, i) => addDays(today, -1 - i));
+const hlsURL = (sat, d, z, x, y) => `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/HLS_${sat}_Nadir_BRDF_Adjusted_Reflectance/default/${d}/GoogleMapsCompatible_Level12/${z}/${y}/${x}.png`;
+maplibregl.addProtocol('hls', async (p, ac) => {
+  const { z, x, y } = tileOf(p.url, 'hls');
+  const cv = new OffscreenCanvas(256, 256), g = cv.getContext('2d', { willReadFrequently: true });
+  g.globalCompositeOperation = 'destination-over'; // each older image goes under what's there
+  const get = (u) => fetch(u).then((r) => (r.ok ? r.blob() : null)).then((b) => (b && b.size > 400 ? createImageBitmap(b) : null)).catch(() => null);
+  for (let i = 0; i < HLS_DAYS.length; i += 4) {
+    gone(ac);
+    const batch = HLS_DAYS.slice(i, i + 4).flatMap((d) => [hlsURL('S30', d, z, x, y), hlsURL('L30', d, z, x, y)]);
+    for (const im of await Promise.all(batch.map(get))) if (im) { g.drawImage(im, 0, 0); im.close(); }
+    const a = g.getImageData(0, 0, 256, 256).data; let n = 0; for (let k = 3; k < a.length; k += 16) if (a[k] > 0) n++;
+    if (n >= 0.995 * a.length / 16) break; // covered
+  }
+  return { data: await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer() };
+});
+// lights:// city lights. NASA's Black Marble (VIIRS) says how bright each place glows, but only at ~500 m; zoomed in,
+// the glow is put onto the actual streets (Esri's World Transportation roads).
 const BM = (z, x, y) => `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/${z}/${y}/${x}.png`;
 const imgCache = new Map();
 const bitmap = (url) => { if (!imgCache.has(url)) { imgCache.set(url, fetch(url).then((r) => (r.ok ? r.blob() : Promise.reject(r.status))).then((b) => createImageBitmap(b))); if (imgCache.size > 300) imgCache.delete(imgCache.keys().next().value); } return imgCache.get(url); };
-const Lights = L.GridLayer.extend({
-  createTile(c, done) {
-    const cv = document.createElement('canvas'); cv.width = cv.height = 256;
-    const z8 = Math.min(c.z, 8), dz = c.z - z8, n = 2 ** dz, bx = c.x >> dz, by = c.y >> dz, sub = 256 / n;
-    Promise.all([bitmap(BM(z8, bx, by)), c.z > 8 ? bitmap(`https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/${c.z}/${c.y}/${c.x}`).catch(() => null) : null]).then(([bm, roads]) => {
-      const g = cv.getContext('2d', { willReadFrequently: true });
-      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
-      g.drawImage(bm, (c.x - (bx << dz)) * sub, (c.y - (by << dz)) * sub, sub, sub, 0, 0, 256, 256);
-      const glow = g.getImageData(0, 0, 256, 256);
-      let R = null; if (roads) { g.clearRect(0, 0, 256, 256); g.drawImage(roads, 0, 0); R = g.getImageData(0, 0, 256, 256).data; }
-      const d = glow.data;
-      // Mid zooms show only the bigger roads, so more of the satellite's own glow is kept there; from zoom 12 it's streets.
-      const base = c.z >= 12 ? 0.04 : [0.35, 0.2, 0.1][c.z - 9] ?? 1;
-      for (let i = 0; i < d.length; i += 4) {
-        // Satellite brightness, with its dark-blue land taken out.
-        const lum = (0.3 * d[i] + 0.55 * d[i + 1] + 0.15 * d[i + 2]) / 255, L0 = clamp((lum - 0.2) / 0.6, 0, 1);
-        let v = L0;
-        if (R) { const road = clamp((R[i] - R[i + 2]) / 110, 0, 1) * R[i + 3] / 255; v = L0 * (base + 1.15 * road); } // the light is on the streets (Esri draws roads orange; its labels, black and white, don't count)
-        v = clamp(v, 0, 1);
-        d[i] = 255; d[i + 1] = 190 + 50 * v; d[i + 2] = 110 + 80 * v; d[i + 3] = 255 * Math.min(1, v * 1.2);
-      }
-      g.putImageData(glow, 0, 0); done(null, cv);
-    }, (e) => done(e, cv));
-    return cv;
+maplibregl.addProtocol('lights', async (p) => {
+  const c = tileOf(p.url, 'lights'), cv = new OffscreenCanvas(256, 256);
+  const z8 = Math.min(c.z, 8), dz = c.z - z8, n = 2 ** dz, bx = c.x >> dz, by = c.y >> dz, sub = 256 / n;
+  const [bm, roads] = await Promise.all([bitmap(BM(z8, bx, by)), c.z > 8 ? bitmap(`https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/${c.z}/${c.y}/${c.x}`).catch(() => null) : null]);
+  const g = cv.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+  g.drawImage(bm, (c.x - (bx << dz)) * sub, (c.y - (by << dz)) * sub, sub, sub, 0, 0, 256, 256);
+  const glow = g.getImageData(0, 0, 256, 256);
+  let R = null; if (roads) { g.clearRect(0, 0, 256, 256); g.drawImage(roads, 0, 0); R = g.getImageData(0, 0, 256, 256).data; }
+  const d = glow.data;
+  // Mid zooms show only the bigger roads, so more of the satellite's own glow is kept there; from zoom 12 it's streets.
+  const base = c.z >= 12 ? 0.04 : [0.35, 0.2, 0.1][c.z - 9] ?? 1;
+  for (let i = 0; i < d.length; i += 4) {
+    const lum = (0.3 * d[i] + 0.55 * d[i + 1] + 0.15 * d[i + 2]) / 255, l0 = clamp((lum - 0.2) / 0.6, 0, 1); // satellite brightness, its dark-blue land taken out
+    let v = l0;
+    if (R) { const road = clamp((R[i] - R[i + 2]) / 110, 0, 1) * R[i + 3] / 255; v = l0 * (base + 1.15 * road); } // the light is on the streets (Esri draws roads orange; its labels don't count)
+    v = clamp(v, 0, 1);
+    d[i] = 255; d[i + 1] = 190 + 50 * v; d[i + 2] = 110 + 80 * v; d[i + 3] = 255 * Math.min(1, v * 1.2);
+  }
+  g.putImageData(glow, 0, 0);
+  return { data: await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer() };
+});
+
+// ---------- GeoJSON helpers (the baked data stores lines as flat lon,lat lists).
+const co = (flat) => { const out = []; for (let i = 0; i < flat.length; i += 2) out.push([flat[i], flat[i + 1]]); return out; };
+const EMPTY = { type: 'FeatureCollection', features: [] };
+const lines = (arr, props = () => ({})) => ({ type: 'FeatureCollection', features: arr.map((c, i) => ({ type: 'Feature', id: i, properties: props(i), geometry: { type: 'LineString', coordinates: c } })) });
+const points = (arr) => ({ type: 'FeatureCollection', features: arr.map((p, i) => ({ type: 'Feature', id: i, properties: p.props, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })) });
+const CTX = window.CONTEXT ?? { borders: [], roads: [], passes: [] };
+const ROUTES = window.ROUTES ?? [];
+
+// ---------- The map: graded terrain draped on 3D terrain (tilt with right-drag or ctrl-drag).
+// Tiles are 512 px from the next zoom's elevation (one image pixel per screen pixel); on high-DPI screens 256 px tiles
+// (twice the detail).
+const TS = (devicePixelRatio || 1) > 1.25 ? 256 : 512;
+let ver = 0;
+const skiURL = () => `ski://{z}/{x}/{y}?v=${ver}`;
+const startZoom = Math.min(Math.log2(innerWidth * 360 / (7.9 * 512)), Math.log2(innerHeight * 360 / (5.4 * 512))) - 0.05;
+const dash = (d) => ({ 'line-dasharray': d });
+const hov = (a, b) => ['case', ['boolean', ['feature-state', 'hover'], false], a, b];
+const map = new maplibregl.Map({
+  container: 'map', attributionControl: false, center: [-120.85, 47.3], zoom: startZoom, pitch: 40, maxPitch: 78, minZoom: 5.5, maxZoom: 17,
+  style: {
+    version: 8,
+    sources: {
+      ski: { type: 'raster', tiles: [skiURL()], tileSize: TS, minzoom: 5, maxzoom: 14 },
+      dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 14, encoding: 'terrarium' },
+      hls: { type: 'raster', tiles: ['hls://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 12 },
+      slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: TS, minzoom: 9, maxzoom: 14 },
+      lights: { type: 'raster', tiles: ['lights://{z}/{x}/{y}'], tileSize: 256, maxzoom: 17 },
+      avy: { type: 'geojson', data: EMPTY },
+      borders: { type: 'geojson', data: lines(CTX.borders.map(co)) },
+      roads: { type: 'geojson', data: EMPTY }, closed: { type: 'geojson', data: EMPTY }, gates: { type: 'geojson', data: EMPTY }, spots: { type: 'geojson', data: EMPTY },
+      drive: { type: 'geojson', data: EMPTY }, driveClosed: { type: 'geojson', data: EMPTY },
+      routes: { type: 'geojson', data: lines(ROUTES.map((r) => co(r.pts)), (i) => ({ kind: ROUTES[i].kind })) },
+      sel: { type: 'geojson', data: EMPTY },
+    },
+    layers: [
+      { id: 'bg', type: 'background', paint: { 'background-color': '#070a10' } },
+      { id: 'ski', type: 'raster', source: 'ski', paint: { 'raster-fade-duration': 120 } },
+      { id: 'hls', type: 'raster', source: 'hls', layout: { visibility: 'none' }, paint: { 'raster-fade-duration': 250, 'raster-contrast': 0.15 } },
+      { id: 'slope', type: 'raster', source: 'slope', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5, 'raster-fade-duration': 150 } },
+      { id: 'lights', type: 'raster', source: 'lights', paint: { 'raster-opacity': 0.95, 'raster-fade-duration': 0 } },
+      { id: 'avy-fill', type: 'fill', source: 'avy', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': ['case', ['>', ['get', 'lvl'], 0], 0.16, 0.05] } },
+      { id: 'avy-line', type: 'line', source: 'avy', paint: { 'line-color': ['get', 'col'], 'line-width': 1.4, 'line-opacity': 0.8, ...dash([3, 3]) } },
+      { id: 'borders', type: 'line', source: 'borders', paint: { 'line-color': '#c9d3e0', 'line-width': 1.3, 'line-opacity': 0.6, ...dash([5, 4]) } },
+      { id: 'roads', type: 'line', source: 'roads', layout: { 'line-join': 'round' }, paint: { 'line-color': '#f1dfb8', 'line-width': 1.8, 'line-opacity': 0.8 } },
+      { id: 'closed', type: 'line', source: 'closed', paint: { 'line-color': '#ff6b5a', 'line-width': 2.2, 'line-opacity': 0.8, ...dash([3, 3]) } },
+      { id: 'drive', type: 'line', source: 'drive', layout: { 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 3, 'line-opacity': 0.85 } },
+      { id: 'drive-closed', type: 'line', source: 'driveClosed', paint: { 'line-color': '#ff6b5a', 'line-width': 4, 'line-opacity': 0.95, ...dash([2, 1.5]) } },
+      { id: 'r-tour', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'tour'], layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': hov('#e2ccff', '#c9a2ff'), 'line-width': hov(3, 1.5), 'line-opacity': hov(1, 0.6), ...dash([0.1, 3]) } },
+      { id: 'r-up', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'up'], layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': hov('#c4fff9', '#7fe0d8'), 'line-width': hov(3, 1.5), 'line-opacity': hov(1, 0.65), ...dash([0.1, 3]) } },
+      { id: 'r-down', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'down'], layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': hov('#e2ccff', '#c9a2ff'), 'line-width': hov(4.2, 2.2), 'line-opacity': hov(1, 0.9) } },
+      { id: 'sel-glow', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 10, 'line-opacity': 0.25, 'line-blur': 4 } },
+      { id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 3.2 } },
+      { id: 'r-hit', type: 'line', source: 'routes', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 14, 'line-opacity': 0 } },
+      { id: 'gates', type: 'circle', source: 'gates', paint: { 'circle-radius': 4.5, 'circle-color': '#ff6b5a', 'circle-stroke-color': '#ff6b5a', 'circle-stroke-width': 2 } },
+      { id: 'spots', type: 'circle', source: 'spots', paint: { 'circle-radius': 5, 'circle-color': '#070a10', 'circle-stroke-width': 2, 'circle-stroke-color': ['get', 'col'] } },
+    ],
   },
 });
-const lights = new Lights({ className: 'lights', maxZoom: 17, zIndex: 5, attribution: 'Lights: NASA Black Marble, streets Esri' }).addTo(map);
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Imagery NASA HLS · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Avalanche NWAC · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Lights NASA Black Marble, streets Esri · Routing OSRM' }), 'bottom-right');
+const TERRAIN = { source: 'dem', exaggeration: 1.4 };
+let ready = false;
+map.on('load', () => { ready = true; map.setTerrain(TERRAIN); drawContext(); avyRefresh(); drawPeaks(); });
+const src = (id) => { try { return map.getSource(id); } catch { return null; } };
+const setData = (id, data) => src(id)?.setData(data);
+const setLine = (id, coords) => setData(id, coords ? lines([coords]) : EMPTY);
+const visible = (ids, on) => { if (!ready) return; for (const id of ids) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); };
+// Redraw the graded terrain (new day, snow arrived, toggles): the tiles are re-requested under a new address, the old
+// ones staying up until the new ones are in.
+function refreshTiles() { ver++; src('ski')?.setTiles([skiURL()]); }
+
+// Hover tooltips and click popups.
+const tip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: 'tip', offset: 14, maxWidth: '340px' });
+const popup = new maplibregl.Popup({ maxWidth: '380px', offset: 6 });
+const pointer = (on) => { map.getCanvas().style.cursor = on ? 'pointer' : ''; };
 
 // ---------- State lines, the roads to the major trailheads, and the trailheads/passes (drive time from Seattle on hover).
-const CTX = window.CONTEXT ?? { borders: [], roads: [], passes: [] };
-const ll = (flat) => { const out = []; for (let i = 0; i < flat.length; i += 2) out.push([flat[i + 1], flat[i]]); return out; };
-const lineR = L.canvas({ padding: 0.5 });
-const stateLines = L.layerGroup(CTX.borders.map((b) => L.polyline(ll(b), { renderer: lineR, color: '#c9d3e0', weight: 1.3, opacity: 0.6, dashArray: '7 6', interactive: false }))).addTo(map);
 const ORIGIN = { name: 'Seattle', lat: 47.6062, lon: -122.3321 };
 const driveCache = new Map(Object.entries((() => { try { return JSON.parse(localStorage.getItem('ski-drive') || '{}'); } catch { return {}; } })()));
-const driveLine = L.polyline([], { color: '#ffffff', weight: 3, opacity: 0.85, interactive: false });
-const closedLine = L.polyline([], { color: '#ff6b5a', weight: 4, opacity: 0.95, dashArray: '8 6', interactive: false });
 const hm = (m) => `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, '0')}`;
 async function driveTo(lat, lon) { // OSRM (as the Job Board does): only the two coordinates are sent
   const key = `${lat},${lon}`, hit = driveCache.get(key);
   if (hit?.path) return hit;
   const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${ORIGIN.lon},${ORIGIN.lat};${lon},${lat}?overview=simplified&geometries=geojson`);
   const j = await r.json(), rt = j.routes?.[0]; if (j.code !== 'Ok' || !rt) throw new Error(`OSRM ${j.code}`);
-  const d = { min: rt.duration / 60, mi: rt.distance / 1609.344, path: rt.geometry.coordinates.map(([x, y]) => [y, x]) };
+  const d = { min: rt.duration / 60, mi: rt.distance / 1609.344, path: rt.geometry.coordinates };
   driveCache.set(key, d);
   try { localStorage.setItem('ski-drive', JSON.stringify(Object.fromEntries([...driveCache].map(([k, v]) => [k, { min: v.min, mi: v.mi }])))); } catch { /* fine */ }
   return d;
@@ -483,52 +624,44 @@ function reroute(c, name) { // the best gate for this trailhead: drive time plus
   let best = 0; c.gates.forEach((g, i) => { if (g.min + 30 * s.fromGate[i] < c.gates[best].min + 30 * s.fromGate[best]) best = i; });
   return { gate: c.gates[best], mi: s.fromGate[best] };
 }
-const closureLayer = L.layerGroup();
-function drawClosures() {
-  closureLayer.clearLayers();
+function drawContext() {
+  // Seattle routes, one per trailhead (same order as the trailheads); a closed one is drawn to its gate instead.
+  const rl = CTX.passes.map(([name], i) => { const c = closureOf(name), pts = c ? reroute(c, name).gate.pts : CTX.routes?.[i]; return pts ? co(pts) : null; }).filter(Boolean);
+  setData('roads', lines(rl));
+  const segs = [], gates = [];
   for (const c of CLOSURES) {
     if (!closedNow(c)) continue;
     const how = LIVE.get(c.id) ? `LIVE: ${LIVE.get(c.id).text}` : `SEASONAL: USUALLY ${mmdd(c.season[0])} – ${mmdd(c.season[1])}`;
-    for (const seg of c.closed) closureLayer.addLayer(L.polyline(ll(seg), { renderer: lineR, color: '#ff6b5a', weight: 2.2, opacity: 0.8, dashArray: '6 6', interactive: false }));
-    for (const g of c.gates) {
-      const gm = L.circleMarker([g.lat, g.lon], { radius: 4.5, color: '#ff6b5a', weight: 2, fillColor: '#ff6b5a', fillOpacity: 1 });
-      gm.bindTooltip(`<b>WINTER GATE</b><br>${g.name}<br>${hm(g.min)} from ${ORIGIN.name} · ${Math.round(g.mi)} mi<br><span style="color:#ff9d90">${c.name.toUpperCase()} CLOSED · ${how}</span>`, { direction: 'right', offset: [8, 0], className: 'spot' });
-      closureLayer.addLayer(gm);
-    }
+    for (const seg of c.closed) segs.push(co(seg));
+    for (const g of c.gates) gates.push({ lat: g.lat, lon: g.lon, props: { html: `<b>WINTER GATE</b><br>${g.name}<br>${hm(g.min)} from ${ORIGIN.name} · ${Math.round(g.mi)} mi<br><span style="color:#ff9d90">${c.name.toUpperCase()} CLOSED · ${how}</span>` } });
   }
+  setData('closed', lines(segs)); setData('gates', points(gates));
+  setData('spots', points(CTX.passes.map(([name, lat, lon], i) => ({ lat, lon, props: { i, col: closureOf(name) ? '#ff6b5a' : '#f1dfb8' } }))));
 }
-// Seattle routes, one per trailhead (same order as the trailheads); a closed one is drawn to its gate instead.
-const roadLines = CTX.passes.map(([name], i) => {
-  const c = closureOf(name), pts = c ? reroute(c, name).gate.pts : CTX.routes?.[i];
-  return pts ? L.polyline(ll(pts), { renderer: lineR, color: '#f1dfb8', weight: 1.8, opacity: 0.8, interactive: false }) : null;
-}).filter(Boolean);
-const spots = CTX.passes.map(([name, lat, lon, ft]) => {
-  const c0 = closureOf(name);
-  const m = L.circleMarker([lat, lon], { radius: 5, color: c0 ? '#ff6b5a' : '#f1dfb8', weight: 2, fillColor: '#070a10', fillOpacity: 1 });
+map.on('mouseenter', 'gates', (e) => { pointer(true); tip.setLngLat(e.features[0].geometry.coordinates).setHTML(e.features[0].properties.html).addTo(map); });
+map.on('mouseleave', 'gates', () => { pointer(false); tip.remove(); });
+let spotHover = null;
+map.on('mouseenter', 'spots', async (e) => {
+  const i = e.features[0].properties.i, [name, lat, lon, ft] = CTX.passes[i]; spotHover = i; pointer(true);
   const head = `<b>${name.toUpperCase()}</b>${ft ? ` · ${ft.toLocaleString('en-US')} FT` : ''}`;
-  m.bindTooltip(head, { direction: 'right', offset: [8, 0], className: 'spot' });
-  m.on('mouseover', async () => {
-    const c = closureOf(name);
-    if (c) { // closed: drive to the gate, then the closed road
-      const { gate, mi } = reroute(c, name), seg = c.closed.reduce((best, s) => (s.length > best.length ? s : best), c.closed[0]);
-      const how = LIVE.get(c.id) ? 'LIVE (WSDOT)' : `SEASONAL, USUALLY ${mmdd(c.season[0])} – ${mmdd(c.season[1])}`;
-      m.setTooltipContent(`${head}<br><span style="color:#ff9d90">ROAD CLOSED FOR WINTER · ${how}</span><br>${hm(gate.min)} from ${ORIGIN.name} to ${gate.name}<br>then ${mi} mi of closed road on skis`);
-      driveLine.setLatLngs(ll(gate.pts)).addTo(map); closedLine.setLatLngs(ll(seg)).addTo(map);
-      return;
-    }
-    const cached = driveCache.get(`${lat},${lon}`);
-    m.setTooltipContent(`${head}<br>${cached ? `${hm(cached.min)} from ${ORIGIN.name} · ${Math.round(cached.mi)} mi` : `driving time from ${ORIGIN.name}…`}`);
-    try {
-      const d = await driveTo(lat, lon);
-      m.setTooltipContent(`${head}<br>${hm(d.min)} from ${ORIGIN.name} · ${Math.round(d.mi)} mi`);
-      if (m.isTooltipOpen()) driveLine.setLatLngs(d.path).addTo(map);
-    } catch { m.setTooltipContent(`${head}<br><span style="color:#8e9db2">drive time unavailable</span>`); }
-  });
-  m.on('mouseout', () => { driveLine.remove(); closedLine.remove(); });
-  return m;
+  const show = (h) => { if (spotHover === i) tip.setLngLat([lon, lat]).setHTML(`${head}<br>${h}`).addTo(map); };
+  const c = closureOf(name);
+  if (c) { // closed: drive to the gate, then the closed road
+    const { gate, mi } = reroute(c, name), seg = c.closed.reduce((best, s) => (s.length > best.length ? s : best), c.closed[0]);
+    const how = LIVE.get(c.id) ? 'LIVE (WSDOT)' : `SEASONAL, USUALLY ${mmdd(c.season[0])} – ${mmdd(c.season[1])}`;
+    show(`<span style="color:#ff9d90">ROAD CLOSED FOR WINTER · ${how}</span><br>${hm(gate.min)} from ${ORIGIN.name} to ${gate.name}<br>then ${mi} mi of closed road on skis`);
+    setLine('drive', co(gate.pts)); setLine('driveClosed', co(seg));
+    return;
+  }
+  const cached = driveCache.get(`${lat},${lon}`);
+  show(cached ? `${hm(cached.min)} from ${ORIGIN.name} · ${Math.round(cached.mi)} mi` : `driving time from ${ORIGIN.name}…`);
+  try {
+    const d = await driveTo(lat, lon);
+    show(`${hm(d.min)} from ${ORIGIN.name} · ${Math.round(d.mi)} mi`);
+    if (spotHover === i) setLine('drive', d.path);
+  } catch { show('<span style="color:#8e9db2">drive time unavailable</span>'); }
 });
-drawClosures();
-const roads = L.layerGroup([...roadLines, ...spots, closureLayer]).addTo(map);
+map.on('mouseleave', 'spots', () => { spotHover = null; pointer(false); tip.remove(); setLine('drive', null); setLine('driveClosed', null); });
 
 // Live pass status from WSDOT (JSONP, as its API allows), when an access code has been saved here.
 function wsdotLive() {
@@ -543,7 +676,8 @@ function wsdotLive() {
     const set = (id, p) => { if (p) { const t = text(p); LIVE.set(id, { closed: /closed/i.test(t), text: t.toUpperCase().slice(0, 80) }); } };
     set('chinook', find(/chinook/i) ?? find(/cayuse/i));
     set('ncascades', find(/north cascade|washington pass|rainy pass/i));
-    drawClosures(); // (trailhead routes and markers follow on the next open)
+    if (ready) drawContext();
+    bestRun();
   };
   const s = document.createElement('script');
   s.src = `https://wsdot.wa.gov/Traffic/api/MountainPassConditions/MountainPassConditionsREST.svc/GetMountainPassConditionsAsJson?AccessCode=${encodeURIComponent(code)}&callback=${cb}`;
@@ -551,6 +685,12 @@ function wsdotLive() {
   document.head.append(s);
 }
 wsdotLive();
+{ // the key, hidden until asked for (remembered)
+  const btn = document.getElementById('keybtn'), leg = document.getElementById('legend');
+  const open = (v) => { btn.classList.toggle('open', v); leg.classList.toggle('open', v); try { localStorage.setItem('ski-map-key', v ? '1' : ''); } catch { /* fine */ } };
+  btn.onclick = () => { open(!btn.classList.contains('open')); drawPeaks(); };
+  try { if (localStorage.getItem('ski-map-key')) open(true); } catch { /* closed */ }
+}
 { // the legend says where closures come from, and offers to switch to live WSDOT status
   const el = document.getElementById('passmode'); let code = null; try { code = localStorage.getItem('wsdot-code'); } catch { /* none */ }
   el.innerHTML = code ? 'LIVE FROM WSDOT · <a id="wsdotset">CHANGE CODE</a>' : 'USUAL SEASONAL DATES · <a id="wsdotset">USE LIVE WSDOT STATUS</a>';
@@ -562,50 +702,62 @@ wsdotLive();
 }
 
 // ---------- Ski routes: Climber Kyle's traverses and your own files (Documents\Ski routes, baked by routes.mjs).
-// Hover one for its name, where it's from and its notes.
-const routeR = L.canvas({ padding: 0.5, tolerance: 6 });
-// Descents solid; skin tracks, climbs and traverses/tours as quiet dotted lines.
-const ROUTE_STYLE = { down: { color: '#c9a2ff', weight: 2.2, opacity: 0.9 }, tour: { color: '#c9a2ff', weight: 1.4, opacity: 0.55, dashArray: '1 5', lineCap: 'round' }, up: { color: '#7fe0d8', weight: 1.4, opacity: 0.6, dashArray: '1 5', lineCap: 'round' } };
+// Hover for the name; click for the run's card, a fly-by, slope angles and recent satellite imagery.
 const KIND_LABEL = { down: 'DESCENT', tour: 'TOUR', up: 'SKIN TRACK / CLIMB' };
-const skiRoutes = L.layerGroup((window.ROUTES ?? []).map((r) => {
-  const st = ROUTE_STYLE[r.kind] ?? ROUTE_STYLE.tour;
-  const line = L.polyline(ll(r.pts), { renderer: routeR, ...st });
-  line.bindTooltip(`<b>${r.name.toUpperCase()}</b><br><span style="color:#aab9cd">${KIND_LABEL[r.kind] ?? 'ROUTE'} · ${r.src}</span>${r.info ? `<br>${r.info}` : ''}`, { sticky: true, className: 'spot' });
-  line.on('mouseover', () => line.setStyle({ weight: st.weight + 2, opacity: 1, color: r.kind === 'up' ? '#c4fff9' : '#e2ccff' }));
-  line.on('mouseout', () => line.setStyle(st));
-  return line;
-})).addTo(map);
+let hoverId = null;
+const unhover = () => { if (hoverId != null) map.setFeatureState({ source: 'routes', id: hoverId }, { hover: false }); hoverId = null; };
+map.on('mousemove', 'r-hit', (e) => {
+  const f = e.features[0]; if (!f) return;
+  if (hoverId !== f.id) { unhover(); hoverId = f.id; map.setFeatureState({ source: 'routes', id: f.id }, { hover: true }); }
+  const r = ROUTES[f.id]; pointer(true);
+  tip.setLngLat(e.lngLat).setHTML(`<b>${r.name.toUpperCase()}</b><br><span style="color:#aab9cd">${KIND_LABEL[r.kind] ?? 'ROUTE'} · ${r.src}</span>`).addTo(map);
+});
+map.on('mouseleave', 'r-hit', () => { unhover(); pointer(false); tip.remove(); });
 
-// ---------- Avalanche forecast: NWAC's zones and danger (avalanche.org's public API). Zone colours are NWAC's
-// danger colours (grey: no rating, as in the early season); hover a zone for its danger by elevation band and travel
-// advice. The danger also counts against steep runs in Today's Best Run.
+// ---------- Avalanche forecast: NWAC's zones and danger (avalanche.org's public API), drawn in NWAC's danger colours
+// (grey: no rating, as in the early season). Display only: the danger is in the click popup and the run cards, and
+// counts against steep runs. "Sample forecast" swaps in a made-up one to preview how a rated day looks.
 const DANGER = ['NO RATING', 'LOW', 'MODERATE', 'CONSIDERABLE', 'HIGH', 'EXTREME'];
 const DANGER_COL = ['#888888', '#50b848', '#fff300', '#f7941e', '#ed1c24', '#231f20'];
-const AVY = { zones: [], byId: new Map() }; // id -> { name, danger: { current: {lower, middle, upper}, tomorrow }, advice, link, ring }
-const avyLayer = L.geoJSON(null, {
-  style: (f) => ({ color: f.properties.color || '#888', weight: 1.4, opacity: 0.8, dashArray: '4 4', fillColor: f.properties.color || '#888', fillOpacity: f.properties.danger_level > 0 ? 0.16 : 0.05 }),
-  onEachFeature: (f, l) => l.bindTooltip(() => avyTip(f.id), { sticky: true, className: 'spot' }),
-}).addTo(map);
-function avyTip(id) {
-  const z = AVY.byId.get(id); if (!z) return '';
-  const d = z.danger?.current, band = (k, lbl) => { const v = d?.[k] ?? 0; return `<span style="color:${DANGER_COL[v]}">■</span> ${lbl} ${DANGER[v] ?? 'NO RATING'}`; };
-  return `<b>${z.name.toUpperCase()} · NWAC</b><br>${d ? `${band('upper', 'ALPINE')}<br>${band('middle', 'NEAR TREELINE')}<br>${band('lower', 'BELOW TREELINE')}<br>` : 'NO RATING YET<br>'}`
-    + `<span style="color:#aab9cd">${(z.advice || '').slice(0, 160)}</span>`;
+const AVY = { zones: [], byId: new Map(), geo: null };
+let AVY_SAMPLE = false;
+const zoneDanger = (z) => (AVY_SAMPLE ? z.sample : z.danger);
+const zoneProblems = (z) => (AVY_SAMPLE ? z.sampleProblems : z.problems) ?? [];
+// A zone's danger for a day offset: real forecasts cover today and tomorrow; the sample covers every day.
+const dayDanger = (z, off) => { const D = zoneDanger(z); return AVY_SAMPLE ? (off % 2 ? D?.tomorrow : D?.current) : off === 0 ? D?.current : off === 1 ? D?.tomorrow : null; };
+function avyRefresh() {
+  if (!ready || !AVY.geo) return;
+  setData('avy', { type: 'FeatureCollection', features: AVY.geo.features.map((f) => {
+    const z = AVY.byId.get(f.id), d = z && dayDanger(z, DAYS.indexOf(day)), lvl = d ? Math.max(d.lower ?? 0, d.middle ?? 0, d.upper ?? 0) : 0;
+    return { ...f, properties: { lvl, col: lvl ? DANGER_COL[lvl] : AVY_SAMPLE ? '#888888' : f.properties.color || '#888888' } };
+  }) });
 }
 const inRing = (lon, lat, ring) => { let c = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const [xi, yi] = ring[i], [xj, yj] = ring[j]; if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) c = !c; } return c; };
+const zoneAt = (lat, lon) => AVY.zones.find((q) => q.rings.some((r) => inRing(lon, lat, r)));
 // The danger (0–5) at a place and elevation band (0 below treeline, 1 near, 2 alpine) for a day offset (0 today, 1 tomorrow).
 function avyDanger(lat, lon, band, dayOffset) {
-  const z = AVY.zones.find((q) => q.rings.some((r) => inRing(lon, lat, r))); if (!z) return null;
-  const d = dayOffset === 0 ? z.danger?.current : dayOffset === 1 ? z.danger?.tomorrow : null; if (!d) return null;
+  const z = zoneAt(lat, lon); if (!z) return null;
+  const d = dayDanger(z, dayOffset); if (!d) return null;
   return d[['lower', 'middle', 'upper'][band]] ?? null;
 }
+// A made-up but plausible forecast per zone: wetter west slopes and the volcanoes higher, the east side lower.
+function sampleFor(z, k) {
+  const h = [...String(z.id) + z.name].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+  const east = /east|wenatchee|chelan|okanogan|blue|leavenworth/i.test(z.name), up = clamp((east ? 2 : 3) + (h % 3 === 0 ? 1 : 0) - (h % 5 === 0 ? 1 : 0), 1, 4);
+  const cur = { upper: up, middle: clamp(up - (h % 2), 1, 4), lower: clamp(up - 1 - (h % 2), 1, 3) };
+  const tom = { upper: clamp(up - 1 + (h % 4 === 0 ? 1 : 0), 1, 4), middle: clamp(cur.middle - 1 + (h % 4 === 0 ? 1 : 0), 1, 4), lower: clamp(cur.lower - (h % 3 === 1 ? 1 : 0), 1, 3) };
+  const P = ['Storm Slab', 'Wind Slab', 'Persistent Slab', 'Loose Wet', 'Cornice'];
+  return { danger: { current: cur, tomorrow: tom }, problems: [P[h % 2], P[2 + (h % 3)]].slice(0, up >= 3 ? 2 : 1), k };
+}
 fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC').then((r) => r.json()).then(async (j) => {
-  avyLayer.addData(j);
-  for (const f of j.features ?? []) {
+  AVY.geo = j;
+  (j.features ?? []).forEach((f, k) => {
     const g = f.geometry, rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map((p) => p[0]) : [];
     const z = { id: f.id, name: f.properties.name, advice: f.properties.travel_advice, link: f.properties.link, rings, danger: null };
+    const s = sampleFor(z, k); z.sample = s.danger; z.sampleProblems = s.problems;
     AVY.zones.push(z); AVY.byId.set(f.id, z);
-  }
+  });
+  avyRefresh();
   // Each zone's danger by band (today and tomorrow) from its forecast.
   await Promise.all(AVY.zones.map(async (z) => {
     try {
@@ -615,13 +767,24 @@ fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC').then((r) =>
       z.problems = (p.forecast_avalanche_problems ?? []).map((x) => x.name);
     } catch { /* no forecast */ }
   }));
-  bestRunUpdate?.();
+  avyRefresh(); bestRun();
 }).catch(() => { /* offline: no overlay */ });
+// The avalanche lines for a place (popup and cards).
+function avyHTML(lat, lon, ft) {
+  const z = zoneAt(lat, lon); if (!z) return '';
+  const off = DAYS.indexOf(day), d = dayDanger(z, off), band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2;
+  const tag = AVY_SAMPLE ? ' · <span style="color:#ffb048">SAMPLE, NOT A REAL FORECAST</span>' : '';
+  if (!d) return `<div style="margin-top:6px"><b>AVALANCHE · ${z.name.toUpperCase()}</b>${tag}<br><span style="color:#8e9db2">${off > 1 ? 'forecasts cover today and tomorrow only' : 'no rating yet'}</span></div>`;
+  const row = (b) => { const v = d[['lower', 'middle', 'upper'][b]] ?? 0, t = `${['BELOW TREELINE', 'NEAR TREELINE', 'ALPINE'][b]} ${DANGER[v]}`; return `<span style="color:${DANGER_COL[v]}">■</span> ${b === band ? `<b>${t}</b>` : `<span style="color:#aab9cd">${t}</span>`}`; };
+  const pr = zoneProblems(z);
+  return `<div style="margin-top:6px"><b>AVALANCHE · ${z.name.toUpperCase()}</b>${tag}<br>${[2, 1, 0].map(row).join('<br>')}${pr.length ? `<br><span style="color:#aab9cd">${pr.join(' · ').toUpperCase()}</span>` : ''}</div>`;
+}
 
-// ---------- Today's Best Run: for the selected day, the best descent you can do as a day trip from Seattle: leave no
-// earlier than 4 am, start skiing at first light at the earliest, finish by sunset, home by 8 pm. Tour time by the
-// Munter method (1 km = 1 unit, 100 m up = 1 unit; 4 units/h skinning, 10 skiing), plus half an hour of transitions.
-// Closed roads: parked at the gate, the closed road skinned both ways.
+// ---------- Run cards. Today's Best Run: for the selected day, the best descent you can do as a day trip from
+// Seattle: leave no earlier than 4 am, start skiing at first light at the earliest, finish by sunset, home by 8 pm.
+// Tour time by the Munter method (1 km = 1 unit, 100 m up = 1 unit; 4 units/h skinning, 10 skiing), plus half an
+// hour of transitions. Closed roads: parked at the gate, the closed road skinned both ways. A clicked run gets the
+// same card.
 const ACC = window.ROUTE_ACCESS ?? [];
 const fmtT = (h) => { const t = Math.round(h * 60), hh = Math.floor(t / 60) % 24, mm = t % 60, h12 = ((hh + 11) % 12) + 1; return `${h12}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`; };
 function sunTimes(iso, lat, lon) { // local hours (NOAA's approximation)
@@ -642,12 +805,12 @@ function dayPlan(r, iso) {
   const tour = up + down + out + 0.5, dh = drive / 60;
   const lat = r.pts[1], lon = r.pts[0], sun = sunTimes(iso, lat, lon);
   const start = Math.max(4 + dh, sun.rise - 0.5), finish = start + tour, home = finish + dh;
-  if (finish > sun.set + 0.25 || home > 20) return null;
-  return { depart: start - dh, start, finish, home, tour, drive, via, closed: !!c, sun };
+  const fits = finish <= sun.set + 0.25 && home <= 20;
+  return { depart: start - dh, start, finish, home, tour, drive, via, closed: !!c, sun, fits };
 }
 // How good a run is that day: the grade at its middle height and aspect, less for too much snow and avalanche danger.
 function runScore(r, iso) {
-  if (!QDAY || !FORCING) return null;
+  if (!QDAY || !FORCING || r.zt == null) return null;
   const lat = (r.pts[1] + r.pts[r.pts.length - 1]) / 2, lon = (r.pts[0] + r.pts[r.pts.length - 2]) / 2, W = gridW(lat, lon);
   const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
   const band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, off = DAYS.indexOf(iso), danger = avyDanger(lat, lon, band, off);
@@ -666,119 +829,219 @@ const SNOW_ICON = {
 };
 const GOOD = '#4deb85', OKC = '#ffb048', BAD = '#ff6b5a', DIM = '#8e9db2';
 const panel = document.createElement('div'); panel.id = 'best'; document.body.append(panel);
-let bestShown = null;
-function bestRun() {
-  if (!QDAY || !FORCING) { panel.style.display = 'none'; return; }
-  let best = null, n = 0;
-  for (const r of window.ROUTES ?? []) {
-    if (r.kind !== 'down' || r.acc == null) continue;
-    const plan = dayPlan(r, day); if (!plan) continue; n++;
-    const s = runScore(r, day); if (!s) continue;
-    // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it.
-    s.q *= (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - 4)) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
-    if (!best || s.q > best.s.q + 0.01 || (Math.abs(s.q - best.s.q) <= 0.01 && plan.tour + plan.drive / 30 < best.plan.tour + best.plan.drive / 30)) best = { r, plan, s };
-  }
-  if (!best) { panel.style.display = 'block'; panel.innerHTML = `<div class="bh">TODAY'S BEST RUN</div><div class="bn" style="font-size:15px">No run fits a 4 AM – 8 PM day this date</div>`; return; }
-  const { r, plan, s } = best, p = PTS.reduce((bi, q, i) => (Math.hypot(q[0] - s.lat, q[1] - s.lon) < Math.hypot(PTS[bi][0] - s.lat, PTS[bi][1] - s.lon) ? i : bi), 0);
-  const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1, sun = sunOf(day, s.lat);
-  const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null, ty = b ? snowType(b, s.zmid) : { key: 'firm', label: 'UNKNOWN' };
-  const col = (v, g, o) => (v ? GOOD : o ? OKC : BAD);
-  const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
-  const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
+let bestShown = null, SEL = null;
+const dayTag = () => `${document.getElementById('wd').textContent.slice(0, 3)} ${document.getElementById('md').textContent}`;
+function card(r, plan, s, head, foot) {
   const stat = (label, value, c) => `<div class="st"><span>${label}</span><b style="color:${c}">${value}</b></div>`;
-  const dangerTxt = s.danger == null ? 'NO RATING' : DANGER[s.danger];
-  panel.style.display = 'block';
-  panel.innerHTML = `<div class="bh">TODAY'S BEST RUN · ${document.getElementById('wd').textContent.slice(0, 3)} ${document.getElementById('md').textContent}</div>
-    <div class="bn">${r.name.toUpperCase()}</div><div class="bs">${r.src}${plan.closed ? ' · <span style="color:#ff9d90">VIA WINTER GATE</span>' : ''}</div>
-    <div class="ty" style="color:${qcol}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SNOW_ICON[ty.key] ?? SNOW_ICON.firm}</svg><span>${ty.label}</span></div>
+  let h = `<div class="bh"><span>${head}</span>${SEL ? '<span class="x" title="Close (Esc)">×</span>' : ''}</div>
+    <div class="bn">${r.name.toUpperCase()}</div><div class="bs">${SEL ? `${KIND_LABEL[r.kind] ?? 'ROUTE'} · ` : ''}${r.src}${plan?.closed ? ' · <span style="color:#ff9d90">VIA WINTER GATE</span>' : ''}</div>`;
+  if (SEL && r.info) h += `<div class="bi">${r.info}</div>`;
+  if (s) {
+    const p = PTS.reduce((bi, q, i) => (Math.hypot(q[0] - s.lat, q[1] - s.lon) < Math.hypot(PTS[bi][0] - s.lat, PTS[bi][1] - s.lon) ? i : bi), 0);
+    const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1, sun = sunOf(day, s.lat);
+    const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null, ty = b ? snowType(b, s.zmid) : { key: 'firm', label: 'UNKNOWN' };
+    const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
+    const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
+    const avyLbl = `AVALANCHE${AVY_SAMPLE ? ' (SAMPLE)' : ' (NWAC)'}`, dangerTxt = s.danger == null ? 'NO RATING' : DANGER[s.danger];
+    h += `<div class="ty" style="color:${qcol}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SNOW_ICON[ty.key] ?? SNOW_ICON.firm}</svg><span>${ty.label}</span></div>
     <div class="grid">
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
       ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
       ${stat('SLR', b ? `${b.slr}:1` : '–', b ? (b.slr >= 12 ? GOOD : b.slr >= 9 ? OKC : BAD) : DIM)}
       ${stat('WIND', b ? `${mph} MPH` : '–', b ? (mph < 12 ? GOOD : mph < 25 ? OKC : BAD) : DIM)}
       ${stat('SNOW LINE BY DAY', snowLineFt != null ? `${snowLineFt.toLocaleString('en-US')} FT` : '–', b ? (b.daySnowLine < r.zb ? GOOD : b.daySnowLine < r.zt ? OKC : BAD) : DIM)}
-      ${stat('AVALANCHE (NWAC)', dangerTxt, s.danger == null ? DIM : DANGER_COL[s.danger])}
+      ${stat(avyLbl, dangerTxt, s.danger == null ? DIM : DANGER_COL[s.danger])}
       ${stat('SLOPE · ASPECT', `${r.slope}° ${comp(r.aspect)}`, r.slope >= 25 && r.slope <= 38 ? GOOD : OKC)}
       ${stat('RUN', `${vert.toLocaleString('en-US')} FT DOWN`, GOOD)}
-      ${stat('TOUR (MUNTER)', `${plan.tour.toFixed(1)} HR · ${climb.toLocaleString('en-US')} FT UP`, plan.tour < 5 ? GOOD : plan.tour < 8 ? OKC : BAD)}
-      ${stat('DRIVE EACH WAY', `${hm(plan.drive)}`, plan.drive < 120 ? GOOD : plan.drive < 180 ? OKC : BAD)}
-    </div>
-    <div class="times"><div><span>LEAVE SEATTLE</span><b>${fmtT(plan.depart)}</b></div><div><span>SKIING</span><b>${fmtT(plan.start)} – ${fmtT(plan.finish)}</b></div><div><span>HOME</span><b>${fmtT(plan.home)}</b></div></div>
-    <div class="bf">PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)} · ${n} RUNS FIT THE DAY · CLICK TO SHOW</div>`;
-  bestShown = r;
+      ${stat('TOUR (MUNTER)', plan ? `${plan.tour.toFixed(1)} HR · ${climb.toLocaleString('en-US')} FT UP` : '–', plan ? (plan.tour < 5 ? GOOD : plan.tour < 8 ? OKC : BAD) : DIM)}
+      ${stat('DRIVE EACH WAY', plan ? hm(plan.drive) : '–', plan ? (plan.drive < 120 ? GOOD : plan.drive < 180 ? OKC : BAD) : DIM)}
+    </div>`;
+  } else if (r.zt != null) h += `<div class="bf">${FORCING ? '' : 'FORECAST LOADING'}</div>`;
+  if (plan) h += `<div class="times"><div><span>LEAVE SEATTLE</span><b>${fmtT(plan.depart)}</b></div><div><span>SKIING</span><b>${fmtT(plan.start)} – ${fmtT(plan.finish)}</b></div><div><span>HOME</span><b style="${plan.fits ? '' : `color:${BAD}`}">${fmtT(plan.home)}</b></div></div>`;
+  return `${h}<div class="bf">${foot}</div>`;
 }
-panel.onclick = () => {
-  if (!bestShown) return;
-  const line = L.polyline(ll(bestShown.pts), { color: '#ffffff', weight: 5, opacity: 0.95 }).addTo(map);
-  map.fitBounds(line.getBounds().pad(1.5), { maxZoom: 14 });
-  setTimeout(() => line.remove(), 6000);
-};
-bestRunUpdate = bestRun;
+function bestRun() {
+  if (!QDAY || !FORCING) { if (!SEL) panel.style.display = 'none'; return; }
+  let best = null, n = 0;
+  for (const r of ROUTES) {
+    if (r.kind !== 'down' || r.acc == null) continue;
+    const plan = dayPlan(r, day); if (!plan?.fits) continue; n++;
+    const s = runScore(r, day); if (!s) continue;
+    // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it.
+    s.q *= (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - 4)) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
+    if (!best || s.q > best.s.q + 0.01 || (Math.abs(s.q - best.s.q) <= 0.01 && plan.tour + plan.drive / 30 < best.plan.tour + best.plan.drive / 30)) best = { r, plan, s, n };
+  }
+  bestShown = best ? { ...best, n } : null;
+  showCard();
+}
+function showCard() {
+  panel.classList.toggle('sel', !!SEL);
+  if (SEL) {
+    const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day);
+    const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', plan && !plan.fits ? `<span style="color:${BAD}">DOESN'T FIT A 4 AM – 8 PM DAY</span>` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
+    panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot);
+  } else if (bestShown) {
+    const { r, plan, s, n } = bestShown;
+    panel.innerHTML = card(r, plan, s, `TODAY'S BEST RUN · ${dayTag()}`, `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)} · ${n} RUNS FIT THE DAY · CLICK TO FLY IT`);
+  } else if (QDAY) {
+    panel.innerHTML = `<div class="bh"><span>TODAY'S BEST RUN</span></div><div class="bn" style="font-size:15px">No run fits a 4 AM – 8 PM day this date</div>`;
+  } else { panel.style.display = 'none'; return; }
+  panel.style.display = 'block';
+  panel.querySelector('.x')?.addEventListener('click', (e) => { e.stopPropagation(); clearRun(); });
+}
+panel.onclick = () => { const r = SEL ?? bestShown?.r; if (r) selectRun(r); };
 
-// ---------- Peaks by isolation: the dominant ones zoomed out, more as you zoom in.
-const peakLayer = L.layerGroup().addTo(map), PEAKS = window.PEAKS ?? [];
-L.control.layers(null, { 'SKIABLE SNOW TODAY (≥20″)': snow, 'WATER': water, 'CITY LIGHTS': lights, 'PEAKS': peakLayer, 'SKI ROUTES': skiRoutes, 'AVALANCHE FORECAST (NWAC)': avyLayer, 'ROADS TO TRAILHEADS': roads, 'STATE LINES': stateLines }, { position: 'topright', collapsed: false }).addTo(map);
-// Zoomed out, only high ones (an isolated low hill in the Columbia Basin isn't a ski peak); most important first,
-// and a label that would overlap one already placed is skipped.
-// Sparse on purpose: at most ~25 on screen, well spaced.
+// ---------- A selected run: its card, the line, slope-angle shading and recent satellite imagery (snow cover), and a
+// fly-by: the camera comes in facing the slope, then pans down the run while slowly swinging round. Any drag, scroll
+// or click on the map stops it.
+let tour = null;
+const stopTour = () => { tour = null; };
+for (const ev of ['mousedown', 'wheel', 'touchstart']) document.getElementById('map').addEventListener(ev, stopTour, { passive: true });
+function selectRun(r) {
+  stopTour(); SEL = r;
+  setLine('sel', co(r.pts));
+  visible(['hls', 'slope'], true); document.getElementById('slopeleg').style.display = '';
+  showCard();
+  const P = co(r.pts), Ls = [0];
+  const dist = (a, b) => Math.hypot((b[0] - a[0]) * 111320 * Math.cos(a[1] * D2R), (b[1] - a[1]) * 110540);
+  for (let i = 1; i < P.length; i++) Ls.push(Ls[i - 1] + dist(P[i - 1], P[i]));
+  const total = Math.max(Ls[Ls.length - 1], 1), lat = P[0][1];
+  const at = (d) => { d = clamp(d, 0, total); let i = 1; while (i < Ls.length - 1 && Ls[i] < d) i++; const u = (d - Ls[i - 1]) / Math.max(1e-6, Ls[i] - Ls[i - 1]); return [P[i - 1][0] + (P[i][0] - P[i - 1][0]) * u, P[i - 1][1] + (P[i][1] - P[i - 1][1]) * u]; };
+  const smooth = (d) => { let x = 0, y = 0; for (let k = -4; k <= 4; k++) { const q = at(d + k * total * 0.025); x += q[0]; y += q[1]; } return [x / 9, y / 9]; };
+  // Facing the slope: a descent's aspect is the way it faces, so the camera looks the opposite way; other lines are
+  // followed along their length.
+  const dir = (Math.atan2((P[P.length - 1][0] - P[0][0]) * Math.cos(lat * D2R), P[P.length - 1][1] - P[0][1]) / D2R + 360) % 360;
+  const b0 = (r.aspect != null ? r.aspect + 180 : dir) - 20;
+  const zoom = clamp(Math.log2(WORLD * Math.cos(lat * D2R) * 0.3 * Math.min(innerWidth, innerHeight) / (512 * total)), 11.5, 14.3);
+  const tok = tour = {};
+  map.setTerrain({ ...TERRAIN, exaggeration: 1.1 }); // true-ish proportions close in (1.4 is for the overview)
+  map.flyTo({ center: smooth(0), zoom, pitch: 62, bearing: b0, duration: 2600, essential: true });
+  map.once('moveend', () => {
+    if (tour !== tok) return;
+    const T = clamp(total / 110, 10, 26) * 1000, t0 = performance.now();
+    const step = (now) => {
+      if (tour !== tok) return;
+      const t = Math.min(1, (now - t0) / T), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+      map._elevationFreeze = false; // MapLibre 4 can leave the flight's frozen ground height behind: the view then aims under the mountain
+      map.jumpTo({ center: smooth(e * total), bearing: b0 + 40 * e, pitch: 62, zoom });
+      if (t < 1) requestAnimationFrame(step); else tour = null;
+    };
+    requestAnimationFrame(step);
+  });
+}
+function clearRun() {
+  if (!SEL) return;
+  stopTour(); SEL = null; setLine('sel', null);
+  visible(['hls', 'slope'], false); document.getElementById('slopeleg').style.display = 'none';
+  if (map.getTerrain()) map.setTerrain(TERRAIN);
+  showCard();
+}
+
+// ---------- Layer switches.
+const PEAKS = window.PEAKS ?? [];
+let SHOW_PEAKS = true, SHOW_ROUTES = true;
+const LAYERS = [
+  ['SKIABLE SNOW TODAY (≥20″)', true, (v) => { SHOW_SNOW = v; refreshTiles(); }],
+  ['WATER', true, (v) => { SHOW_WATER = v; refreshTiles(); }],
+  ['CITY LIGHTS', true, (v) => visible(['lights'], v)],
+  ['PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
+  ['SKI ROUTES', true, (v) => { SHOW_ROUTES = v; visible(['r-tour', 'r-up', 'r-down', 'r-hit'], v); drawPeaks(); }],
+  ['AVALANCHE FORECAST (NWAC)', true, (v) => visible(['avy-fill', 'avy-line'], v)],
+  ['SAMPLE AVALANCHE FORECAST', false, (v) => { AVY_SAMPLE = v; if (v && !AVY.geo) status('NWAC ZONES NOT LOADED (OFFLINE?)'); avyRefresh(); bestRun(); popup.remove(); }],
+  ['ROADS TO TRAILHEADS', true, (v) => visible(['roads', 'closed', 'gates', 'spots', 'drive', 'drive-closed'], v)],
+  ['STATE LINES', true, (v) => visible(['borders'], v)],
+  null,
+  ['3D TERRAIN', true, (v) => { if (v) { map.setTerrain(TERRAIN); if (map.getPitch() < 20) map.easeTo({ pitch: 50 }); } else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0 }); } }],
+];
+map.addControl({
+  onAdd() {
+    const el = document.createElement('div'); el.id = 'layers'; el.className = 'maplibregl-ctrl';
+    const head = document.createElement('div'); head.className = 'hd'; head.textContent = 'LAYERS'; el.append(head);
+    const open = (v) => { el.classList.toggle('open', v); try { localStorage.setItem('ski-map-layers', v ? '1' : ''); } catch { /* fine */ } };
+    head.onclick = () => { open(!el.classList.contains('open')); drawPeaks(); };
+    try { if (localStorage.getItem('ski-map-layers')) el.classList.add('open'); } catch { /* closed */ }
+    for (const L of LAYERS) {
+      if (!L) { el.append(document.createElement('hr')); continue; }
+      const [label, on, set] = L, lab = document.createElement('label'), cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.checked = on; cb.onchange = () => set(cb.checked);
+      lab.append(cb, label); el.append(lab);
+    }
+    return el;
+  },
+  onRemove() {},
+}, 'top-right');
+
+// ---------- Peaks by isolation: the dominant ones zoomed out, more as you zoom in. Zoomed out, only high ones (an
+// isolated low hill in the Columbia Basin isn't a ski peak); most important first, and a label that would overlap one
+// already placed is skipped. Sparse on purpose: at most ~25 on screen, well spaced.
 const ISO = { 7: 60, 8: 40, 9: 25, 10: 14, 11: 8, 12: 4.5, 13: 2.5, 14: 1.5 }, MINFT = { 7: 7000, 8: 6000, 9: 5000, 10: 4000, 11: 3000, 12: 2000, 13: 0, 14: 0 };
 const MAXLABELS = 25, PAD = 28;
+let peakMarkers = [], peakT = 0;
+const label = (lon, lat, html, anchor) => { const el = document.createElement('div'); el.innerHTML = html; el.style.pointerEvents = 'none'; return new maplibregl.Marker({ element: el, anchor: 'top-left', offset: anchor }).setLngLat([lon, lat]).addTo(map); };
 function drawPeaks() {
-  peakLayer.clearLayers();
-  const z = clamp(Math.floor(map.getZoom()), 7, 14), min = ISO[z], b = map.getBounds().pad(0.1);
-  const panel = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return [r.left - 10, r.top - 10, r.right + 10, r.bottom + 10]; };
-  const boxes = [panel('hud'), panel('legend')]; // labels stay out from under the date panel and legend
+  for (const m of peakMarkers) m.remove(); peakMarkers = [];
+  if (!SHOW_PEAKS || !ready) return;
+  const lz = clamp(Math.floor(map.getZoom() + 1), 7, 14), min = ISO[lz], b = map.getBounds(), W = innerWidth, H = innerHeight;
+  const rect = (el) => { if (!el || el.offsetParent === null) return null; const r = el.getBoundingClientRect(); return [r.left - 10, r.top - 10, r.right + 10, r.bottom + 10]; };
+  const boxes = ['hud', 'legend', 'keybtn', 'best', 'layers'].map((id) => rect(document.getElementById(id))).filter(Boolean), n0 = boxes.length;
+  const onScreen = (lon, lat) => { if (!b.contains([lon, lat])) return null; const p = map.project([lon, lat]); return p.x < -20 || p.y < 60 || p.x > W + 20 || p.y > H + 20 ? null : p; };
+  const free = (box) => !boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
   for (const [n, lat, lon, ft, iso] of PEAKS) { // already sorted by isolation
-    if (iso < min || ft < MINFT[z] || !b.contains([lat, lon])) continue;
-    if (boxes.length - 2 >= MAXLABELS) break;
-    const big = iso >= min * 3, p = map.latLngToContainerPoint([lat, lon]), w = (n.length + 10) * (big ? 9 : 7.6);
-    const box = [p.x - 6 - PAD, p.y - 12 - PAD, p.x + w + PAD, p.y + 8 + PAD];
-    if (boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
+    if (iso < min || ft < MINFT[lz]) continue;
+    if (boxes.length - n0 >= MAXLABELS) break;
+    const p = onScreen(lon, lat); if (!p) continue;
+    const big = iso >= min * 3, w = (n.length + 10) * (big ? 9 : 7.6), box = [p.x - 6 - PAD, p.y - 12 - PAD, p.x + w + PAD, p.y + 8 + PAD];
+    if (!free(box)) continue;
     boxes.push(box);
-    peakLayer.addLayer(L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', iconSize: [0, 0], iconAnchor: [5, 8],
-      html: `<div class="peak${big ? ' big' : ''}"><span class="t"></span>${n.toUpperCase()}<span class="e">${ft.toLocaleString('en-US')} FT</span></div>` }) }));
+    peakMarkers.push(label(lon, lat, `<div class="peak${big ? ' big' : ''}"><span class="t"></span>${n.toUpperCase()}<span class="e">${ft.toLocaleString('en-US')} FT</span></div>`, [-5, -8]));
   }
   // Named spots from the route files (couloir tops, bowls, entries), close in.
-  if (map.getZoom() >= 12 && map.hasLayer(skiRoutes)) for (const [n, lat, lon] of window.ROUTE_LABELS ?? []) {
-    if (!b.contains([lat, lon])) continue;
-    const p = map.latLngToContainerPoint([lat, lon]), w = n.length * 6.6, box = [p.x - 4 - 12, p.y - 10 - 12, p.x + w + 12, p.y + 6 + 12];
-    if (boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
+  if (map.getZoom() >= 11 && SHOW_ROUTES) for (const [n, lat, lon] of window.ROUTE_LABELS ?? []) {
+    const p = onScreen(lon, lat); if (!p) continue;
+    const w = n.length * 6.6, box = [p.x - 4 - 12, p.y - 10 - 12, p.x + w + 12, p.y + 6 + 12];
+    if (!free(box)) continue;
     boxes.push(box);
-    peakLayer.addLayer(L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', iconSize: [0, 0], iconAnchor: [3, 5],
-      html: `<div class="spotlabel">${n.toUpperCase()}</div>` }) }));
+    peakMarkers.push(label(lon, lat, `<div class="spotlabel">${n.toUpperCase()}</div>`, [-3, -5]));
   }
 }
-map.on('zoomend moveend', drawPeaks); drawPeaks();
+map.on('moveend', () => { clearTimeout(peakT); peakT = setTimeout(drawPeaks, tour ? 600 : 120); });
 
-// ---------- Click: the model at that exact spot (nearest forecast point, that elevation and aspect).
+// ---------- Click: a run selects it; anywhere else, the model at that exact spot (nearest forecast point, that
+// elevation and aspect) and the avalanche danger there.
 map.on('click', async (ev) => {
-  const z = 14, n = 2 ** z, fx = (ev.latlng.lng + 180) / 360 * n, sy = Math.sin(ev.latlng.lat * D2R), fy = (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n;
+  if (SHOW_ROUTES) { const hit = map.queryRenderedFeatures(ev.point, { layers: ['r-hit'] }); if (hit.length) { selectRun(ROUTES[hit[0].id]); return; } }
+  const { lng, lat } = ev.lngLat;
+  const z = 14, n = 2 ** z, fx = (lng + 180) / 360 * n, sy = Math.sin(lat * D2R), fy = (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n;
   const tx = Math.floor(fx), ty = Math.floor(fy), px = clamp(Math.floor((fx - tx) * 256), 1, 254), py = clamp(Math.floor((fy - ty) * 256), 1, 254);
   let E; try { E = await terrarium(z, tx, ty); } catch { return; }
-  const cell = WORLD * Math.cos(ev.latlng.lat * D2R) / (256 * n), e = E[py * 256 + px];
+  const cell = WORLD * Math.cos(lat * D2R) / (256 * n), e = E[py * 256 + px];
   const gx = (E[py * 256 + px + 1] - E[py * 256 + px - 1]) / (2 * cell), gy = (E[(py + 1) * 256 + px] - E[(py - 1) * 256 + px]) / (2 * cell);
   const sl = Math.atan(Math.hypot(gx, gy)) / D2R, az = (Math.atan2(-gx, gy) / D2R + 360) % 360, ft = e / FT;
   let body = `<b>${Math.round(ft).toLocaleString('en-US')} FT · ${comp(az)} ${Math.round(sl)}°</b><br>`;
   if (FORCING) {
-    const j = Math.round(clamp((ev.latlng.lat - G.lat0) / G.d, 0, G.nlat - 1)), i = Math.round(clamp((ev.latlng.lng - G.lon0) / G.d, 0, G.nlon - 1)), p = j * G.nlon + i;
+    const j = Math.round(clamp((lat - G.lat0) / G.d, 0, G.nlat - 1)), i = Math.round(clamp((lng - G.lon0) / G.d, 0, G.nlon - 1)), p = j * G.nlon + i;
     const F = FORCING[p];
-    if (!F) { L.popup({ maxWidth: 360 }).setLatLng(ev.latlng).setContent(body + '<span style="color:#8e9db2">lowland: no forecast fetched here (no terrain above 3,000 ft nearby)</span>').openOn(map); return; }
-    const i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, ev.latlng.lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s };
-    const q = gradeBand(b)[Math.round(az / 45) % 8];
-    const label = (q >= 0.38 ? '<span style="color:#4deb85">GOOD</span>' : q >= 0.22 ? '<span style="color:#ffb048">FAIR</span>' : 'POOR')
-      + (sl < 22 ? ' <span style="color:#8e9db2">(gentler than 22°: not shaded)</span>' : sl > 45 ? ' <span style="color:#8e9db2">(steeper than 45°: not shaded)</span>' : '');
-    const inch = (v) => (v < 1 ? 'trace' : `${Math.round(v)}"`);
-    const rsu = b.rsu < -1.5 ? ' · right-side-up' : b.rsu > 1.5 ? ' · upside-down' : '';
-    body += `${label} (${Math.round(q * 100)})<br>${inch(b.depthIn)} in 24 hr · ${inch(b.stormIn)} storm total · SLR ${b.slr}:1 (${b.dens}%)${rsu}<br>`
-      + `${b.rain > 0.2 ? `rain ${b.rain.toFixed(1)} mm · ` : ''}wind from ${comp(b.windFrom)} ${Math.round(b.windKmh * 0.621)} mph · cloud ${Math.round(b.cloud)}%`
-      + `${b.daySnowLine > 0 ? ` · snow line ${Math.round((b.daySnowLine) / FT / 100) * 100} ft by day` : ''}<br>`
-      + `<span style="color:#8e9db2">forecast point ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)</span>`;
+    if (!F) body += '<span style="color:#8e9db2">lowland: no forecast fetched here (no terrain above 3,000 ft nearby)</span>';
+    else {
+      const i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s };
+      const q = gradeBand(b)[Math.round(az / 45) % 8];
+      const lbl = (q >= 0.38 ? '<span style="color:#4deb85">GOOD</span>' : q >= 0.22 ? '<span style="color:#ffb048">FAIR</span>' : 'POOR')
+        + (sl < 22 ? ' <span style="color:#8e9db2">(gentler than 22°: not shaded)</span>' : sl > 45 ? ' <span style="color:#8e9db2">(steeper than 45°: not shaded)</span>' : '');
+      const inch = (v) => (v < 1 ? 'trace' : `${Math.round(v)}"`);
+      const rsu = b.rsu < -1.5 ? ' · right-side-up' : b.rsu > 1.5 ? ' · upside-down' : '';
+      body += `${lbl} (${Math.round(q * 100)})<br>${inch(b.depthIn)} in 24 hr · ${inch(b.stormIn)} storm total · SLR ${b.slr}:1 (${b.dens}%)${rsu}<br>`
+        + `${b.rain > 0.2 ? `rain ${b.rain.toFixed(1)} mm · ` : ''}wind from ${comp(b.windFrom)} ${Math.round(b.windKmh * 0.621)} mph · cloud ${Math.round(b.cloud)}%`
+        + `${b.daySnowLine > 0 ? ` · snow line ${Math.round((b.daySnowLine) / FT / 100) * 100} ft by day` : ''}<br>`
+        + `<span style="color:#8e9db2">forecast point ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)</span>`;
+    }
   } else body += '<span style="color:#8e9db2">forecast still loading</span>';
-  L.popup({ maxWidth: 360 }).setLatLng(ev.latlng).setContent(body).openOn(map);
+  body += avyHTML(lat, lng, ft);
+  popup.setLngLat(ev.lngLat).setHTML(body).addTo(map);
 });
 
 // ---------- Go.
 setDay(day);
 loadForcing((F) => { FORCING = F; setDay(day); }).catch((e) => status(`FORECAST FAILED: ${e.message}`));
+window.skiMap = { map, selectRun, clearRun, ROUTES, AVY };
 </script>
 </body></html>
