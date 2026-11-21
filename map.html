@@ -166,7 +166,7 @@ addEventListener('keydown', (e) => {
 // Whatever forecast is saved is used straight away (any age); if it's over 3 hours old a fresh one is fetched in the
 // background and swapped in when it's ready. Only the very first open waits on Open-Meteo.
 let FORCING = null, QDAY = null, NEW24 = null, STORM = null; // the day's grades, and new / storm snow (in) per point and level
-let MOV = null, WDIR = null, WINDU = null, WINDV = null; // per point and level: snow the wind moved (0.1 in) and where from (0–255 → 0–360°); per point: the day's ridgetop wind (km/h, east/north, toward)
+let MOV = null, WDIR = null, MSPD = null, WINDU = null, WINDV = null; // (MSPD: the wind speed that moved it, km/h) // per point and level: snow the wind moved (0.1 in) and where from (0–255 → 0–360°); per point: the day's ridgetop wind (km/h, east/north, toward)
 let INC = null, SHD = null, HAS = null; // HAS: which points have a forecast (1/0) // the day's light per point and level (9 am–3 pm, 0–255): in cloud, and direct sun (your shadow)
 const FKEY = 'https://ski-map.local/forcing/wa2'; // (wa2: the grid plus the ski spots)
 let fcache = null;
@@ -228,7 +228,7 @@ function gradesFor(iso) {
   const Q = new Uint8Array(PTS.length * NL * 8);
   NEW24 = new Uint8Array(PTS.length * NL); STORM = new Uint8Array(PTS.length * NL);
   INC = new Uint8Array(PTS.length * NL); SHD = new Uint8Array(PTS.length * NL).fill(255);
-  MOV = new Uint8Array(PTS.length * NL); WDIR = new Uint8Array(PTS.length * NL); WINDU = new Float32Array(PTS.length); WINDV = new Float32Array(PTS.length);
+  MOV = new Uint8Array(PTS.length * NL); WDIR = new Uint8Array(PTS.length * NL); MSPD = new Uint8Array(PTS.length * NL); WINDU = new Float32Array(PTS.length); WINDV = new Float32Array(PTS.length);
   PTS.forEach(([lat], p) => {
     const F = FORCING[p]; if (!F) return; // a lowland point: not fetched
     const i0 = F.time.indexOf(`${iso}T00:00`), sun = sunOf(iso, lat);
@@ -238,7 +238,7 @@ function gradesFor(iso) {
     if (wn) { WINDU[p] = wu / wn; WINDV[p] = wv / wn; }
     LEVELS.forEach((ft, l) => {
       const m = ft * FT, b = { ...scoreDay(F, i0, m, m, sun.s), sunS: sun.s };
-      const ag = b.aged; if (ag) { MOV[p * NL + l] = Math.min(255, Math.round(ag.movedIn * 10)); WDIR[p * NL + l] = ag.windFrom == null ? 0 : Math.round(ag.windFrom / 360 * 255) % 256; }
+      const ag = b.aged; if (ag) { MOV[p * NL + l] = Math.min(255, Math.round(ag.movedIn * 10)); WDIR[p * NL + l] = ag.windFrom == null ? 0 : Math.round(ag.windFrom / 360 * 255) % 256; MSPD[p * NL + l] = Math.min(255, Math.round(ag.driftKmh)); }
       gradeBand(b).forEach((v, a) => { Q[(p * NL + l) * 8 + a] = Math.round(v * 255); });
       NEW24[p * NL + l] = Math.min(255, Math.round(b.depthIn)); STORM[p * NL + l] = Math.min(255, Math.round(b.stormIn));
       let c = 0, s = 0, n = 0; for (let i = i0 + 9; i <= i0 + 15; i++) { const L = lightHour(F, i, m); if (L) { c += L.inCloud; s += L.shadow; n++; } }
@@ -538,16 +538,18 @@ function loadCore(job) {
       const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
       if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
       const ft = e / FT, fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l;
-      let moved = 0, du = 0, dv = 0;
+      let moved = 0, du = 0, dv = 0, us = 0;
       for (const [p, w] of W) {
         if (!w) continue;
-        for (const [ll, lw] of [[l, 1 - wl], [l + 1, wl]]) { const o = p * NL + ll, mv = MOV[o] / 10 * w * lw; if (!mv) continue; moved += mv; const d = WDIR[o] / 255 * 2 * Math.PI; du += Math.sin(d) * mv; dv += Math.cos(d) * mv; }
+        for (const [ll, lw] of [[l, 1 - wl], [l + 1, wl]]) { const o = p * NL + ll, mv = MOV[o] / 10 * w * lw; if (!mv) continue; moved += mv; us += MSPD[o] * mv; const d = WDIR[o] / 255 * 2 * Math.PI; du += Math.sin(d) * mv; dv += Math.cos(d) * mv; }
       }
       if (moved < 0.3) continue;
       const az = (Math.atan2(-gx, gy) / D2R + 360) % 360, from = (Math.atan2(du, dv) / D2R + 360) % 360;
-      const facing = Math.abs((((az - from) % 360) + 540) % 360 - 180);
-      const ridge = clamp(1 - (M[r * N + k] - e) / 250, 0.15, 1), trees = ft < 4500 ? 0.35 : ft < 5500 ? 0.35 + 0.65 * (ft - 4500) / 1000 : 1, expo = ridge * trees;
-      const lee = facing > 120 ? 1 : facing > 60 ? (facing - 60) / 60 * 0.6 : 0, load = moved * expo * lee, scour = facing < 60 ? moved * expo : 0;
+      const facing = Math.abs((((az - from) % 360) + 540) % 360 - 180), drop = M[r * N + k] - e, U = us / moved;
+      // (as model.js exposureOf: the stronger the wind, the further below the crest it drops the snow, and the less it keeps)
+      const trees = ft < 4500 ? 0.35 : ft < 5500 ? 0.35 + 0.65 * (ft - 4500) / 1000 : 1, ex = Math.max(0, U - 30);
+      const expo = trees * Math.max(0.1, Math.exp(-(((drop - (30 + 3 * ex)) / (80 + 1.5 * ex)) ** 2))) * clamp(1 - Math.max(0, U - 60) / 80, 0.35, 1);
+      const lee = facing > 120 ? 1 : facing > 60 ? (facing - 60) / 60 * 0.6 : 0, load = moved * expo * lee, scour = facing < 60 ? moved * trees * clamp(1 - drop / 400, 0.3, 1) : 0;
       const o = (r * N + k) * 4;
       if (load >= 0.5) { const a = sstep(0.5, 6, load); px[o] = 150 + 60 * a; px[o + 1] = 70 - 30 * a; px[o + 2] = 255; px[o + 3] = 70 + 170 * a; }
       else if (scour >= 1) { px[o] = 150; px[o + 1] = 225; px[o + 2] = 255; px[o + 3] = 40 + 50 * sstep(1, 6, scour); }
@@ -587,12 +589,12 @@ let jobSeq = 0;
 const pending = new Map();
 try {
   const src = [
-    `let QDAY = null, NEW24 = null, STORM = null, INC = null, SHD = null, HAS = null, MOV = null, WDIR = null; const SPOTS = ${JSON.stringify(SPOTS)}, NG = ${NG}, G = ${JSON.stringify(G)}, NL = ${NL}, L0 = ${L0}, LD = ${LD}, NB = ${NB}, FT = ${FT}, WORLD = ${WORLD}, D2R = ${D2R};`,
+    `let QDAY = null, NEW24 = null, STORM = null, INC = null, SHD = null, HAS = null, MOV = null, WDIR = null, MSPD = null; const SPOTS = ${JSON.stringify(SPOTS)}, NG = ${NG}, G = ${JSON.stringify(G)}, NL = ${NL}, L0 = ${L0}, LD = ${LD}, NB = ${NB}, FT = ${FT}, WORLD = ${WORLD}, D2R = ${D2R};`,
     `const SUN = ${JSON.stringify(SUN)}, GREEN = ${JSON.stringify(GREEN)}, AMBER = ${JSON.stringify(AMBER)};`,
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
     gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
-    `onmessage = async (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; INC = d.state.IC; SHD = d.state.SH; HAS = d.state.HAS; MOV = d.state.MOV; WDIR = d.state.WDIR; return; }
+    `onmessage = async (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; INC = d.state.IC; SHD = d.state.SH; HAS = d.state.HAS; MOV = d.state.MOV; WDIR = d.state.WDIR; MSPD = d.state.MSPD; return; }
        const j = d.job, px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : paintCore(j);
        const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
   ].join('\n');
@@ -604,7 +606,7 @@ try {
     POOL.push(w);
   }
 } catch (e) { console.warn('painting on the main thread:', e); }
-function poolState() { for (const w of POOL) w.postMessage({ state: { Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, HAS, MOV, WDIR } }); }
+function poolState() { for (const w of POOL) w.postMessage({ state: { Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, HAS, MOV, WDIR, MSPD } }); }
 // The foreground first: jobs wait in a queue and each free worker takes the most detailed tile waiting (the highest
 // zoom: in a tilted view those are the ones nearest you), newest first among equals. A tile panned away from before
 // its turn (MapLibre cancels its request) is dropped unpainted.
@@ -1403,34 +1405,39 @@ function buildWindField() {
   windFieldDirty = false;
   const w = map.getCanvas().clientWidth, h = map.getCanvas().clientHeight, dpr = devicePixelRatio || 1;
   windCv.width = w * dpr; windCv.height = h * dpr; windCv.style.width = `${w}px`; windCv.style.height = `${h}px`;
-  const gx = Math.ceil(w / WCELL), gy = Math.ceil(h / WCELL), FX = new Float32Array(gx * gy), FY = new Float32Array(gx * gy), FS = new Float32Array(gx * gy);
+  const gx = Math.ceil(w / WCELL), gy = Math.ceil(h / WCELL), FX = new Float32Array(gx * gy), FY = new Float32Array(gx * gy), FS = new Float32Array(gx * gy), FA = new Float32Array(gx * gy);
   if (WINDU) for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++) {
     const x = (i + 0.5) * WCELL, y = (j + 0.5) * WCELL, ll = map.unproject([x, y]); if (!ll) continue;
-    const fade = gridFade(ll.lat, ll.lng); if (fade <= 0) continue;
+    // Feathered out toward the forecast area's edge (gridFade over ~25 km, eased) rather than cut off.
+    const fade = sstep(0, 1, gridFade(ll.lat, ll.lng)); if (fade <= 0.01) continue;
     let u = 0, v = 0; for (const [p, wt] of gridW(ll.lat, ll.lng)) { u += WINDU[p] * wt; v += WINDV[p] * wt; }
-    const sp = Math.hypot(u, v) * fade; if (sp < 3) continue;
+    const sp = Math.hypot(u, v); if (sp < 1) continue;
     const kx = Math.cos(ll.lat * D2R), d = 0.01, q = map.project([ll.lng + (u / sp) * d / kx, ll.lat + (v / sp) * d]);
     const dx = q.x - x, dy = q.y - y, dl = Math.hypot(dx, dy) || 1, o = j * gx + i;
-    FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp;
+    FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp; FA[o] = fade;
   }
-  windField = { gx, gy, FX, FY, FS, w, h };
-  windParts = Array.from({ length: Math.round(w * h / 1400) }, () => ({ x: Math.random() * w, y: Math.random() * h, age: Math.random() * 80 }));
+  windField = { gx, gy, FX, FY, FS, FA, w, h };
+  windParts = Array.from({ length: Math.round(w * h / 1400) }, () => { const life = 70 + Math.random() * 90; return { x: Math.random() * w, y: Math.random() * h, age: Math.random() * life, life }; });
 }
 function windFrame() {
   if (!windOn) return;
   windRaf = requestAnimationFrame(windFrame);
   if (map.isMoving() || !windField) return;
   if (windFieldDirty) buildWindField();
-  const g = windCv.getContext('2d'), { gx, gy, FX, FY, FS, w, h } = windField, dpr = devicePixelRatio || 1;
+  const g = windCv.getContext('2d'), { gx, gy, FX, FY, FS, FA, w, h } = windField, dpr = devicePixelRatio || 1;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.globalCompositeOperation = 'destination-in'; g.fillStyle = 'rgba(0,0,0,0.92)'; g.fillRect(0, 0, w, h); // trails fade
-  g.globalCompositeOperation = 'source-over'; g.lineWidth = 1.3; g.lineCap = 'round';
+  g.globalCompositeOperation = 'destination-in'; g.fillStyle = 'rgba(0,0,0,0.95)'; g.fillRect(0, 0, w, h); // trails fade
+  g.globalCompositeOperation = 'source-over'; g.lineWidth = 1.2; g.lineCap = 'round';
   for (const p of windParts) {
     const i = Math.floor(p.x / WCELL), j = Math.floor(p.y / WCELL), o = j * gx + i;
-    const sp = i >= 0 && j >= 0 && i < gx && j < gy ? FS[o] : 0;
-    if (sp < 3 || p.age++ > 90) { p.x = Math.random() * w; p.y = Math.random() * h; p.age = Math.random() * 30; continue; }
-    const step = 0.35 + sp * 0.055, nx = p.x + FX[o] * step, ny = p.y + FY[o] * step; // ~2.5 px a frame at 40 km/h
-    g.strokeStyle = `rgba(235,244,255,${(0.18 + 0.6 * sstep(8, 70, sp)).toFixed(2)})`;
+    const inside = i >= 0 && j >= 0 && i < gx && j < gy, sp = inside ? FS[o] : 0;
+    if (!inside || p.age++ > p.life) { p.x = Math.random() * w; p.y = Math.random() * h; p.age = 0; p.life = 70 + Math.random() * 90; continue; }
+    if (sp < 1) continue;
+    // Gentle: ~0.6 px a frame at 40 km/h (each streak fades in and out over its life, and toward the area's edge).
+    const step = 0.08 + sp * 0.013, nx = p.x + FX[o] * step, ny = p.y + FY[o] * step;
+    const a = (0.12 + 0.55 * sstep(5, 70, sp)) * Math.sin(Math.PI * p.age / p.life) * FA[o];
+    if (a < 0.02) { p.x = nx; p.y = ny; continue; }
+    g.strokeStyle = `rgba(235,244,255,${a.toFixed(3)})`;
     g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(nx, ny); g.stroke();
     p.x = nx; p.y = ny;
   }

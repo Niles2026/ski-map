@@ -70,16 +70,23 @@
   // snow (~25 km/h for fresh snow, more as it settles: ~50 km/h at 200 kg/m³), as much as there is loose snow to take.
   // Where it lands depends on the terrain (opt.ridgeDrop: metres below the nearest crest within ~500 m; below
   // treeline the trees catch most of it): `exposure` 0–1 scales how much a slope gets scoured or loaded.
-  function exposureOf(z, ridgeDrop) {
-    const ridge = ridgeDrop == null ? 0.6 : clamp(1 - ridgeDrop / 250, 0.15, 1); // just below a crest: most; far down: little
+  // Lee deposition by wind speed (U, km/h, the speed that moved the snow): in moderate wind the snow drops just over the
+  // crest; the stronger it blows, the further the flow carries it before it separates from the slope and lets go, so
+  // the deposit moves downslope (peak ~60 m below the crest at 40 km/h, ~120 m at 60, ~210 m at 90) and the slope
+  // right under the crest gets less; past ~60 km/h some of it is blown clear or evaporates.
+  function exposureOf(z, ridgeDrop, U = 40) {
     const ft = z / FT_M, trees = ft < 4500 ? 0.35 : ft < 5500 ? 0.35 + 0.65 * (ft - 4500) / 1000 : 1;
-    return ridge * trees;
+    const ex = Math.max(0, U - 30), peak = 30 + 3 * ex, width = 80 + 1.5 * ex, kept = clamp(1 - Math.max(0, U - 60) / 80, 0.35, 1);
+    const ridge = ridgeDrop == null ? 0.6 : Math.max(0.1, Math.exp(-(((ridgeDrop - peak) / width) ** 2)));
+    return ridge * trees * kept;
   }
+  // Scouring on windward slopes: strongest near the crest, any speed.
+  const scourOf = (z, ridgeDrop) => { const ft = z / FT_M; return (ft < 4500 ? 0.35 : ft < 5500 ? 0.35 + 0.65 * (ft - 4500) / 1000 : 1) * (ridgeDrop == null ? 0.6 : clamp(1 - ridgeDrop / 400, 0.3, 1)); };
   const FT_M = 0.3048;
   function ageSnow(F, iEnd, z, opt = {}) {
     const { az = null, slope = 30, lat = 47.5, lon = -121.5, dayStart = iEnd - 11, ridgeDrop = null } = opt;
     const sl = slope * D2R, n = az == null ? null : [Math.sin(sl) * Math.sin(az * D2R), Math.sin(sl) * Math.cos(az * D2R), Math.cos(sl)];
-    let water = 0, rho = 100, ageH = 999, crust = false, moist = 0, windH = 0, wu = 0, wv = 0, softens = false, moved = 0;
+    let water = 0, rho = 100, ageH = 999, crust = false, moist = 0, windH = 0, wu = 0, wv = 0, softens = false, moved = 0, movedSp = 0;
     for (let i = Math.max(0, iEnd - 120); i <= Math.max(iEnd, dayStart + 15); i++) {
       if (F.P[i] === undefined) break;
       const L = levels(F, i); if (!L) continue;
@@ -100,7 +107,7 @@
         const sp = Math.hypot(w[0], w[1]), ut = clamp(25 + 0.25 * (rho - 100), 25, 60); // km/h that lifts this snow
         if (sp > ut) {
           const loose = water / Math.max(rho, 50) * 100, cm = Math.min(loose * 0.25, 1e-5 * (sp ** 3 - ut ** 3)); // cm of snow moved this hour
-          moved += cm; windH++; wu += w[0] * cm; wv += w[1] * cm; rho = Math.min(350, rho + 3 + cm * 4); // (drifted snow packs denser)
+          moved += cm; movedSp += sp * cm; windH++; wu += w[0] * cm; wv += w[1] * cm; rho = Math.min(350, rho + 3 + cm * 4); // (drifted snow packs denser)
         }
       }
       if (r > 0.3) moist = 6;                                                       // rain on it
@@ -108,12 +115,12 @@
       else if (moist > 0 && heat < -1) { crust = true; moist = 0; }                 // refroze: a crust
     }
     // Snow moved past this slope, and what the terrain does with it: lee slopes gain it (loaded), windward ones lose it.
-    const exposure = exposureOf(z, ridgeDrop), windFrom = moved > 0.05 ? (Math.atan2(wu, wv) / D2R + 360) % 360 : null;
+    const windKmh = moved > 0 ? movedSp / moved : 0, exposure = exposureOf(z, ridgeDrop, windKmh), windFrom = moved > 0.05 ? (Math.atan2(wu, wv) / D2R + 360) % 360 : null;
     const facing = windFrom == null || az == null ? 90 : angDiff(az, windFrom); // <60 windward, >120 lee
     const lee = facing > 120 ? 1 : facing > 60 ? (facing - 60) / 60 * 0.6 : 0, windward = facing < 60 ? 1 : 0;
-    const loadIn = moved * exposure * lee / 2.54, scourIn = moved * exposure * windward / 2.54;
+    const loadIn = moved * exposure * lee / 2.54, scourIn = moved * scourOf(z, ridgeDrop) * windward / 2.54;
     const recentIn = Math.max(0, water / Math.max(rho, 50) * 100 / 2.54 - scourIn * 0.8);
-    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, exposure, facing, loadIn, scourIn, softens };
+    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, driftKmh: windKmh, exposure, facing, loadIn, scourIn, softens };
   }
 
   // One location, one elevation band (lo–hi, m), one day (i0: that day's midnight in the hourly series).
