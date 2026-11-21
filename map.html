@@ -977,7 +977,7 @@ const setLine = (id, coords) => setData(id, coords ? lines([coords]) : EMPTY);
 const visible = (ids, on) => { if (!ready) return; for (const id of ids) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); };
 // Redraw the graded terrain (new day, snow arrived, toggles): the tiles are re-requested under a new address, the old
 // ones staying up until the new ones are in.
-function refreshTiles() { ver++; src('ski')?.setTiles([skiURL()]); src('cloud')?.setTiles([`cloud://{z}/{x}/{y}?v=${ver}`]); src('load-t')?.setTiles([`load://{z}/{x}/{y}?v=${ver}`]); windFieldDirty = true; }
+function refreshTiles() { ver++; src('ski')?.setTiles([skiURL()]); src('cloud')?.setTiles([`cloud://{z}/{x}/{y}?v=${ver}`]); src('load-t')?.setTiles([`load://{z}/{x}/{y}?v=${ver}`]); windFieldDirty = true; if (windOn) solveWind(); }
 
 // Hover tooltips and click popups.
 const tip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: 'tip', offset: 14, maxWidth: '340px' });
@@ -1441,6 +1441,90 @@ function screenAt(lng, lat, elev) { // a place at a given height (m) to screen p
   const X = m[0] * x + m[4] * y + m[8] * elev + m[12], Y = m[1] * x + m[5] * y + m[9] * elev + m[13], W = m[3] * x + m[7] * y + m[11] * elev + m[15];
   return W > 1e-6 ? [X / W, Y / W] : null;
 }
+// ---------- The wind's interaction with the terrain, for the view (zoom 9–13): a mass-conserving layer model. The
+// forecast surface wind (NBM 10 m; else the free wind at each spot's height) flows in a layer whose top sits a few
+// hundred metres over the high ground; air can't pile up, so where the layer thins over a ridge it speeds up, it
+// funnels through passes and along valleys, and it bends round peaks: u = u0 + ∇φ with ∇·(h∇φ) = −∇·(h u0), solved by
+// over-relaxation on a 128² grid over the view. Then two things a layer model can't do: exposed summits poke into the
+// faster free wind above, and behind a crest in strong wind the flow separates and the lee slope sits in slack,
+// eddying air.
+let WSOL = null, wsolSeq = 0;
+function windAtCell(lat, lon, m) { // [free u, v at height m; surface u, v (or null)] from the forecast points (km/h toward)
+  const fl = clamp((m / FT - L0) / LD, 0, NL - 1.001), lv = Math.floor(fl), wl = fl - lv;
+  let u = 0, v = 0, su = 0, sv = 0, sw = 0;
+  for (const [p, wt] of gridW(lat, lon)) {
+    const o = p * NL + lv; u += wt * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); v += wt * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl);
+    if (SURF?.[p]) { su += wt * SURFU[p]; sv += wt * SURFV[p]; sw += wt; }
+  }
+  return [u, v, sw > 0.5 ? [su / sw, sv / sw] : null];
+}
+async function solveWind() {
+  const seq = ++wsolSeq, zoom = map.getZoom();
+  if (!WINDU || zoom < 9 || zoom > 13.5) { WSOL = null; return; }
+  const c = map.getCenter(), kx = Math.cos(c.lat * D2R), mpp = WORLD * kx / (512 * 2 ** zoom); // ground m per screen px at the centre
+  const half = mpp * Math.max(map.getCanvas().clientWidth, map.getCanvas().clientHeight) * 0.9; // m from the centre
+  const n = 128, lat0 = c.lat - half / 110540, lat1 = c.lat + half / 110540, lon0 = c.lng - half / (111320 * kx), lon1 = c.lng + half / (111320 * kx);
+  const dx = (lon1 - lon0) / n * 111320 * kx, dy = (lat1 - lat0) / n * 110540;
+  // Ground heights from the terrain tiles, at about the grid's spacing.
+  const tz = clamp(Math.round(Math.log2(WORLD * kx / (256 * dx))), 7, 14), N2 = 2 ** tz;
+  const mx = (lon) => (lon + 180) / 360 * N2, my = (lat) => { const s = Math.sin(lat * D2R); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * N2; };
+  const tiles = new Map(), need = [];
+  for (let tx = Math.floor(mx(lon0)); tx <= Math.floor(mx(lon1)); tx++) for (let ty = Math.floor(my(lat1)); ty <= Math.floor(my(lat0)); ty++) need.push([tx, ty]);
+  if (need.length > 64) { WSOL = null; return; }
+  await Promise.all(need.map(([tx, ty]) => terrarium(tz, tx, ty).then((E) => tiles.set(`${tx},${ty}`, E), () => {})));
+  if (seq !== wsolSeq) return; // the view moved on
+  const Z = new Float32Array(n * n), U = new Float32Array(n * n), V = new Float32Array(n * n), FU = new Float32Array(n * n), FV = new Float32Array(n * n);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const lat = lat0 + (j + 0.5) / n * (lat1 - lat0), lon = lon0 + (i + 0.5) / n * (lon1 - lon0), fx = mx(lon), fy = my(lat);
+    const E = tiles.get(`${Math.floor(fx)},${Math.floor(fy)}`), e = E ? Math.max(0, E[Math.floor((fy % 1) * 256) * 256 + Math.floor((fx % 1) * 256)]) : 0;
+    const [u, v, s] = windAtCell(lat, lon, e), o = j * n + i;
+    Z[o] = e; FU[o] = u; FV[o] = v; U[o] = s ? s[0] : u * 0.7; V[o] = s ? s[1] : v * 0.7;
+  }
+  // The layer: its top a few hundred metres over the high ground.
+  const zs = Float32Array.from(Z).sort(), top = zs[Math.floor(n * n * 0.97)] + 500, H = new Float32Array(n * n);
+  for (let o = 0; o < n * n; o++) H[o] = Math.max(120, top - Z[o]);
+  const hf = (a, b) => (H[a] + H[b]) / 2; // layer depth on a cell face
+  const B = new Float32Array(n * n), P = new Float32Array(n * n);
+  for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
+    const o = j * n + i;
+    B[o] = (hf(o, o + 1) * (U[o] + U[o + 1]) / 2 - hf(o, o - 1) * (U[o] + U[o - 1]) / 2) / dx + (hf(o, o + n) * (V[o] + V[o + n]) / 2 - hf(o, o - n) * (V[o] + V[o - n]) / 2) / dy;
+  }
+  const ax = 1 / (dx * dx), ay = 1 / (dy * dy), w = 1.85;
+  for (let it = 0; it < 500; it++) for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
+    const o = j * n + i, aE = hf(o, o + 1) * ax, aW = hf(o, o - 1) * ax, aN = hf(o, o + n) * ay, aS = hf(o, o - n) * ay;
+    const p = (aE * P[o + 1] + aW * P[o - 1] + aN * P[o + n] + aS * P[o - n] + B[o]) / (aE + aW + aN + aS);
+    P[o] += w * (p - P[o]);
+  }
+  if (seq !== wsolSeq) return;
+  const OU = new Float32Array(n * n), OV = new Float32Array(n * n);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const o = j * n + i, ip = Math.min(n - 1, i + 1), im = Math.max(0, i - 1), jp = Math.min(n - 1, j + 1), jm = Math.max(0, j - 1);
+    let u = U[o] + (P[j * n + ip] - P[j * n + im]) / ((ip - im) * dx), v = V[o] + (P[jp * n + i] - P[jm * n + i]) / ((jp - jm) * dy);
+    // Exposed summits reach into the free wind: blend toward it by how far the ground stands above its ~1 km surroundings.
+    let around = 0, na = 0; const r = Math.max(1, Math.round(1000 / dx));
+    for (const [a, b] of [[r, 0], [-r, 0], [0, r], [0, -r]]) { const ii = i + a, jj = j + b; if (ii >= 0 && jj >= 0 && ii < n && jj < n) { around += Z[jj * n + ii]; na++; } }
+    const tpi = na ? Z[o] - around / na : 0, ex = sstep(50, 300, tpi);
+    u += (FU[o] - u) * ex; v += (FV[o] - v) * ex;
+    // Lee separation: upwind within ~600 m, ground well above this spot, and wind strong enough to leave the slope.
+    const sp = Math.hypot(u, v);
+    if (sp > 15) {
+      let zup = Z[o]; const sx = -u / sp, sy = -v / sp;
+      for (let d = dx; d <= 600; d += Math.min(dx, dy)) { const ii = Math.round(i + sx * d / dx), jj = Math.round(j + sy * d / dy); if (ii < 0 || jj < 0 || ii >= n || jj >= n) break; zup = Math.max(zup, Z[jj * n + ii]); }
+      const k = 1 - 0.65 * sstep(40, 200, zup - Z[o]) * sstep(15, 45, sp); u *= k; v *= k;
+    }
+    OU[o] = u; OV[o] = v;
+  }
+  WSOL = { lat0, lat1, lon0, lon1, n, U: OU, V: OV };
+  windFieldDirty = true;
+}
+function solvedAt(lat, lon) { // the solved wind (km/h toward east, north) at a place, or null outside the solved area
+  const S = WSOL; if (!S) return null;
+  const fx = (lon - S.lon0) / (S.lon1 - S.lon0) * S.n - 0.5, fy = (lat - S.lat0) / (S.lat1 - S.lat0) * S.n - 0.5;
+  if (fx < 0 || fy < 0 || fx > S.n - 1 || fy > S.n - 1) return null;
+  const i = Math.floor(fx), j = Math.floor(fy), a = fx - i, b = fy - j, o = j * S.n + i, n = S.n, i1 = Math.min(n - 1, i + 1), j1 = Math.min(n - 1, j + 1);
+  const L = (A) => (A[o] * (1 - a) + A[j * n + i1] * a) * (1 - b) + (A[j1 * n + i] * (1 - a) + A[j1 * n + i1] * a) * b;
+  return [L(S.U), L(S.V)];
+}
 function buildWindField() {
   windFieldDirty = false;
   const w = map.getCanvas().clientWidth, h = map.getCanvas().clientHeight, dpr = devicePixelRatio || 1;
@@ -1472,6 +1556,8 @@ function buildWindField() {
       const tpi = na ? (el - around / na) / ex : 0, r = sstep(0, 200, tpi), shelter = 1 - 0.35 * sstep(0, 200, -tpi);
       u = su * shelter * (1 - r) + u * r; v = sv * shelter * (1 - r) + v * r;
     }
+    // Where the terrain solver has run (zoom 9–13), its wind instead.
+    const sol = solvedAt(ll.lat, ll.lng); if (sol) { u = sol[0]; v = sol[1]; }
     const sp = Math.hypot(u, v); if (sp < 1) continue;
     // The wind's direction on screen: this point and one ~200 m downwind, both projected at this point's ground height
     // (projecting the downwind point onto its own ground, a ridge or valley there could flip the arrow on a tilted
@@ -1513,10 +1599,10 @@ function windFrame() {
 function setWindAnim(v) {
   windOn = v; cancelAnimationFrame(windRaf);
   windCv.getContext('2d').clearRect(0, 0, windCv.width, windCv.height);
-  if (v) { windFieldDirty = true; buildWindField(); windFrame(); }
+  if (v) { windFieldDirty = true; buildWindField(); windFrame(); solveWind(); }
 }
 map.on('movestart', () => { if (windOn) windCv.getContext('2d').clearRect(0, 0, windCv.width, windCv.height); });
-map.on('moveend', () => { windFieldDirty = true; });
+map.on('moveend', () => { windFieldDirty = true; if (windOn) solveWind(); });
 map.on('resize', () => { windFieldDirty = true; });
 
 // ---------- Layer switches, and views (Ski quality, Visibility, Avalanche) that set the ones that matter for each.
