@@ -75,7 +75,9 @@ uniform float alpha, edge, contour;
 uniform float glow; uniform vec3 col;
 uniform vec2 fav;      // favoured aspect (east, north)
 uniform vec2 cosw;     // aspect window: cos(inner), cos(outer)
-uniform vec2 band;     // elevation band, m
+uniform vec2 band;     // the day's best band, m (its edges are drawn)
+uniform float q[24];   // the day's grade per band (3) and aspect (N, NE, ... NW): <0.15 nothing, amber, >0.4 green
+uniform vec4 edges;    // the region's band edges, m: bottom of band 1, 1|2, 2|3, top of band 3
 uniform vec2 slope;    // slope range, degrees
 uniform vec2 wOff;     // view centre - region centre (mercator m)
 uniform vec2 wDir;     // storm motion (east, south)
@@ -122,18 +124,30 @@ void main() {
     c += vec3(0.55, 0.65, 0.80) * (minor * 0.03 + major * 0.06) * (1.0 - smoothstep(0.12, 0.5, fw));
   }
   if (glow > 0.0) {
-    vec2 a = vec2(-g.x, g.y); float al = length(a), m = 0.0;   // downhill direction (east, north)
-    if (al > 1e-3) m = clamp((dot(a / al, fav) - cosw.y) / max(cosw.x - cosw.y, 1e-3), 0.0, 1.0);
-    float bm = smoothstep(band.x - 30.0, band.x + 30.0, e) * (1.0 - smoothstep(band.y - 30.0, band.y + 30.0, e));
+    // The day's grade for this slope: 3 bands x 8 aspects, blended across aspect sectors and band edges.
+    vec2 a = vec2(-g.x, g.y); float al = length(a);             // downhill direction (east, north)
+    float Q = 0.0, cover = 0.0;
+    if (al > 1e-3) {
+      float az = mod(degrees(atan(a.x, a.y)) + 360.0, 360.0) / 45.0;
+      int s0 = int(floor(az)) % 8, s1 = (s0 + 1) % 8; float fs = fract(az);
+      float lo[3] = float[3](edges.x, edges.y, edges.z), hi[3] = float[3](edges.y, edges.z, edges.w);
+      for (int b = 0; b < 3; b++) {
+        float w = smoothstep(lo[b] - 30.0, lo[b] + 30.0, e) * (1.0 - smoothstep(hi[b] - 30.0, hi[b] + 30.0, e));
+        Q += w * mix(q[b * 8 + s0], q[b * 8 + s1], fs); cover += w;
+      }
+    }
     float sm = smoothstep(slope.x - 3.0, slope.x + 2.0, sl) * (1.0 - smoothstep(slope.y - 2.0, slope.y + 4.0, sl));
-    float good = m * bm * sm;
+    float good = smoothstep(0.10, 0.18, Q) * min(cover, 1.0) * sm;   // amber from ~0.15, green from ~0.4
+    float gq = smoothstep(0.32, 0.44, Q);
+    vec3 pc = mix(vec3(1.0, 0.69, 0.28), vec3(0.30, 0.92, 0.52), gq);
+    good *= mix(0.42, 0.85, gq);                                    // amber a light wash, green stronger: the relief stays readable
     float dd = dot(p + wOff, wDir);
     float x1 = wave.x - dd, x2 = wave2.x - dd;
     float front = exp(-x1 * x1 / (wave.y * wave.y)), front2 = exp(-x2 * x2 / (wave2.y * wave2.y));
     float trail = smoothstep(-wave.y, wave.y * 0.5, x1) * (0.55 + 0.45 * exp(-max(x1, 0.0) / wave.z));
     float gg = good * (trail * 0.85 + front * 1.2 + front2 * 0.9) * glow;
-    c = mix(c, col * (0.30 + 0.85 * lit), clamp(gg, 0.0, 1.0) * 0.88);
-    c += col * good * (front + front2) * 0.18 * glow;
+    c = mix(c, pc * (0.22 + 0.9 * lit), clamp(gg, 0.0, 1.0));
+    c += pc * good * (front + front2) * 0.18 * glow;
     c += vec3(0.55, 0.65, 0.80) * exp(-x1 * x1 / (wave.y * wave.y * 9.0)) * 0.04 * glow;   // the front itself, faintly
     float fe = max(fwidth(e) * 1.2, 1e-3);
     float be = (1.0 - clamp(abs(e - band.x) / fe, 0.0, 1.0)) + (1.0 - clamp(abs(e - band.y) / fe, 0.0, 1.0));
@@ -384,7 +398,7 @@ function analyse(fc) {
           cloud: mean((r) => r.cloud), dayP: mean((r) => r.dayP), daySnowLine: mean((r) => r.daySnowLine), anyWind: mean((r) => Math.hypot(r.wu, r.wv)) > 0.05 };
       });
       const best = bands.reduce((a, b) => (b.score > a.score ? b : a));
-      return { A, ai, bands, ...pick(A, bands, best) };
+      return { A, ai, bands, ...pick(A, bands, best), q: grade(bands) };
     });
     // Feature: the best region; if it's yesterday's and another is nearly as good, show that one instead.
     const ranked = [...per].sort((a, b) => b.score - a.score);
@@ -412,6 +426,23 @@ function pick(A, bands, best) {
   if (b.depthIn < 1 && sunny && b.daySnowLine > b.lo * FT) return { ...r, band: b, c: 190, hw: 50, slope: [20, 35], note: 'sun-softened by midday' };
   if (b.anyWind && b.windKmh >= 35) return { ...r, band: bands[0], c: lee, hw: 90, slope: [15, 30], note: 'sheltered trees, out of the wind' };
   return { ...r, band: b, c: 0, hw: 70, slope: [20, 35], note: 'shaded north aspects keep the older snow' };
+}
+// Every band and aspect graded for the day (0–1; ~0.15 up is amber, ~0.4 up green): the band's snow score, then
+// per aspect — windward faces scoured and lee faces loaded when it blew, south faces crusted by a sunny day, north kept cold.
+// On a day where nothing reaches amber, the best of it is lifted to amber: that's the least bad.
+const angDiff = (a, b) => Math.abs((((a - b) % 360) + 540) % 360 - 180);
+function grade(bands) {
+  const q = [];
+  for (const b of bands) for (let s = 0; s < 8; s++) {
+    const az = s * 45; let m = 1;
+    if (b.anyWind && b.windKmh >= 20) { const d = angDiff(az, b.windFrom); m *= d < 50 ? 0.55 : d > 120 ? 1.15 : 1; }
+    if (b.cloud < 50) { const d = angDiff(az, 180); m *= d < 60 ? 0.65 : d > 120 ? 1.1 : 1; }
+    if (b.rain > 3) m *= 0.5;
+    q.push(clamp(b.score * m, 0, 1));
+  }
+  const top = Math.max(...q);
+  if (top < 0.16 && top > 0) for (let i = 0; i < q.length; i++) q[i] = q[i] >= top * 0.7 ? 0.2 + 0.08 * (q[i] / top) : 0;
+  return q;
 }
 function circMean(a, wa, b, wb) { const x = Math.sin(a * D2R) * wa + Math.sin(b * D2R) * wb, y = Math.cos(a * D2R) * wa + Math.cos(b * D2R) * wb; return (Math.atan2(x, y) / D2R + 360) % 360; }
 function addDays(iso, n) { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
@@ -522,7 +553,9 @@ function render(cam) {
   gl.uniform3f(U('col'), ...(r.rating === 'good' ? GREEN : AMBER));
   gl.uniform2f(U('fav'), Math.sin(r.c * D2R), Math.cos(r.c * D2R));
   gl.uniform2f(U('cosw'), r.hw >= 175 ? -2 : Math.cos(r.hw * D2R), r.hw >= 175 ? -3 : Math.cos(Math.min(179.9, r.hw + 25) * D2R));
-  gl.uniform2f(U('band'), r.band.lo * FT, r.band.hi * FT); gl.uniform2f(U('slope'), r.slope[0], r.slope[1]);
+  gl.uniform2f(U('band'), r.band.lo * FT, r.band.hi * FT); gl.uniform2f(U('slope'), Math.min(r.slope[0], 22), Math.max(r.slope[1], 40));
+  gl.uniform1fv(U('q'), new Float32Array(r.q ?? new Array(24).fill(0)));
+  gl.uniform4f(U('edges'), A.bands[0][0] * FT, A.bands[1][0] * FT, A.bands[2][0] * FT, A.bands[2][1] * FT);
   gl.uniform2f(U('wOff'), cam.x - mercX(A.lon) * WORLD, cam.y - mercY(A.lat) * WORLD); gl.uniform2f(U('wDir'), Math.sin(to), -Math.cos(to));
   // One storm front crosses in the morning; the slopes it lights stay lit, dimming with the daylight.
   gl.uniform3f(U('wave'), pw(tau, [[3.5, -22], [17, 22]]) * km, 2.2 * km, 30 * km);
@@ -631,8 +664,9 @@ function callout(cam, al) {
   o2.fillText(`${r.note.toUpperCase()}  ·  ${wind}`, tx, ty + 130 * K);
   // Aspect rose and elevation gauge under the text.
   const gy = ty + 162 * K;
-  rose(tx + 46 * K, gy + 52 * K, 42 * K, r.c, r.hw, c);
-  gauge(tx + 130 * K, gy + 2 * K, 104 * K, A, b, c);
+  const qs = r.q ?? new Array(24).fill(0);
+  rose(tx + 46 * K, gy + 52 * K, 42 * K, qs.slice(b.bi * 8, b.bi * 8 + 8));
+  gauge(tx + 130 * K, gy + 2 * K, 104 * K, A, b, qs);
   o2.globalAlpha = 1;
 }
 // Routes (Climber Kyle's ski traverses, your onX exports) coloured by the day: best skiing, wind-scoured crests,
@@ -687,16 +721,25 @@ function drawRoutes(cam, al) {
   }
   o2.restore();
 }
-function rose(x, y, R, c, hw, col) {
+// The grade's colour: nothing, amber (least bad / fair), green (good).
+const gradeCol = (v, a = 0.85) => (v >= 0.38 ? css(GREEN, a) : v >= 0.14 ? css(AMBER, a) : 'rgba(220,230,245,0.10)');
+// Aspect rose for the day's band: each of the 8 aspects coloured by its grade.
+function rose(x, y, R, q8) {
+  for (let s = 0; s < 8; s++) {
+    o2.fillStyle = gradeCol(q8[s], 0.6); o2.beginPath(); o2.moveTo(x, y);
+    o2.arc(x, y, R * 0.92, (s * 45 - 22.5 - 90) * D2R, (s * 45 + 22.5 - 90) * D2R); o2.closePath(); o2.fill();
+  }
   o2.strokeStyle = 'rgba(220,230,245,0.35)'; o2.lineWidth = 1 * K; o2.beginPath(); o2.arc(x, y, R, 0, 7); o2.stroke();
-  for (let i = 0; i < 8; i++) { const t = (i * 45 - 90) * D2R, r0 = i % 2 ? R * 0.86 : R * 0.78; o2.beginPath(); o2.moveTo(x + Math.cos(t) * r0, y + Math.sin(t) * r0); o2.lineTo(x + Math.cos(t) * R, y + Math.sin(t) * R); o2.stroke(); }
-  o2.fillStyle = css(col, 0.5); o2.beginPath(); o2.moveTo(x, y);
-  if (hw >= 175) o2.arc(x, y, R * 0.92, 0, 7); else o2.arc(x, y, R * 0.92, (c - hw - 90) * D2R, (c + hw - 90) * D2R); o2.closePath(); o2.fill();
+  for (let i = 0; i < 8; i++) { const t = (i * 45 - 22.5 - 90) * D2R; o2.beginPath(); o2.moveTo(x + Math.cos(t) * R * 0.2, y + Math.sin(t) * R * 0.2); o2.lineTo(x + Math.cos(t) * R, y + Math.sin(t) * R); o2.stroke(); }
   font(600, 12, 1); o2.textAlign = 'center'; o2.fillStyle = 'rgba(230,236,245,0.9)'; o2.fillText('N', x, y - R - 8 * K); o2.textAlign = 'left';
 }
-function gauge(x, y, h, A, b, col) {
+// Elevation gauge: each band coloured by its best aspect's grade; the day's band outlined.
+function gauge(x, y, h, A, b, q) {
   const lo = A.bands[0][0] - 1000, hi = A.bands[2][1], Y = (f) => y + h - (f - lo) / (hi - lo) * h, w = 10 * K;
-  A.bands.forEach(([a, z], i) => { o2.fillStyle = i === b.bi ? css(col, 0.85) : 'rgba(220,230,245,0.12)'; o2.fillRect(x, Y(z) + 1 * K, w, Y(a) - Y(z) - 2 * K); });
+  A.bands.forEach(([a, z], i) => {
+    o2.fillStyle = gradeCol(Math.max(...q.slice(i * 8, i * 8 + 8))); o2.fillRect(x, Y(z) + 1 * K, w, Y(a) - Y(z) - 2 * K);
+    if (i === b.bi) { o2.strokeStyle = 'rgba(245,248,252,0.9)'; o2.lineWidth = 1.2 * K; o2.strokeRect(x - 2 * K, Y(z) - 1 * K, w + 4 * K, Y(a) - Y(z) + 2 * K); }
+  });
   font(500, 12, 1.5); o2.fillStyle = 'rgba(220,230,245,0.85)';
   o2.fillText(`${ftLabel(b.hi)} FT`, x + w + 10 * K, Y(b.hi) + 4 * K); o2.fillText(`${ftLabel(b.lo)} FT`, x + w + 10 * K, Y(b.lo) + 4 * K);
 }
