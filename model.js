@@ -111,5 +111,29 @@
     return q;
   }
 
-  globalThis.SkiModel = { D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels };
+  // What the snow will be like (b from scoreDay plus sunS, at elevation z in m): key for an icon, and a label.
+  function snowType(b, z) {
+    if (b.rain > 3) return { key: 'rain', label: 'RAIN-SOAKED, CRUST AFTER' };
+    if (b.depthIn >= 4) {
+      if (b.windKmh >= 35) return { key: 'wind', label: 'WIND-AFFECTED NEW SNOW' };
+      if (b.slr >= 12) return { key: 'powder', label: 'POWDER' };
+      if (b.slr >= 9) return { key: 'medium', label: 'MEDIUM-DENSITY NEW SNOW' };
+      return { key: 'heavy', label: 'HEAVY, WET NEW SNOW' };
+    }
+    const warm = b.daySnowLine > z; // above freezing at the run by day
+    if (b.stormIn >= 4) return warm ? { key: 'crust', label: 'STORM SNOW WARMING: CRUST LATER' } : { key: 'settled', label: 'SETTLED POWDER' };
+    if (warm && b.cloud < 50) return (b.sunS ?? 0) > 0.4 ? { key: 'corn', label: 'CORN (SOFTENS MIDDAY)' } : { key: 'crust', label: 'SUN CRUST' };
+    return { key: 'firm', label: 'FIRM, OLD SNOW' };
+  }
+  // Too much snow: deep new snow bogs you down on low angles, and loads steep slopes (avalanche); a high NWAC danger
+  // (3 considerable, 4 high) counts against steep terrain. Multiplies a grade (slope in degrees, depths in inches).
+  function loadFactor(slope, d24, storm, danger = 0) {
+    let f = 1;
+    if (slope < 25 && d24 > 16) f *= 1 - Math.min(0.6, (d24 - 16) / 20);
+    if (slope > 33) { const load = Math.max((d24 - 10) / 14, (storm - 24) / 24); if (load > 0) f *= 1 - Math.min(0.7, load * 0.7); }
+    if (danger >= 3 && slope > 30) f *= danger >= 4 ? 0.15 : 0.5; else if (danger === 2 && slope > 35) f *= 0.8;
+    return f;
+  }
+
+  globalThis.SkiModel = { D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor };
 })();

@@ -16,7 +16,7 @@ import { fallLine, elevAt } from './dem.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BOX = { w: -125.0, e: -116.4, s: 45.0, n: 49.3 }; // Washington (and a little around it)
-const routes = [], labels = [];
+const routes = [], labels = [], accessPts = []; // accessPts: named parking/trailheads/lodges from the route files
 
 // Douglas–Peucker in metres (~12 m tolerance): keeps the shape, drops GPS jitter.
 function simplify(pts, tol = 12) {
@@ -56,7 +56,11 @@ async function addGeojson(j, src) {
   for (const f of F) {
     const p = f.properties ?? {}, g = f.geometry, info = plain(p.description);
     let name = String(p.title ?? p.name ?? '').replace(PREFIX, '').trim();
-    if (g.type === 'Point') { if (name && !NOT_A_LABEL.test(name)) labels.push([name, +g.coordinates[1].toFixed(5), +g.coordinates[0].toFixed(5)]); continue; }
+    if (g.type === 'Point') {
+      if (name && /trail ?head|\bth\b|parking|sno-?park|lodge|nordic center|\blot\b/i.test(name)) accessPts.push([name, g.coordinates[1], g.coordinates[0]]);
+      if (name && !NOT_A_LABEL.test(name)) labels.push([name, +g.coordinates[1].toFixed(5), +g.coordinates[0].toFixed(5)]);
+      continue;
+    }
     if (g.type === 'Polygon' || g.type === 'MultiPolygon') { // a run area: its fall line down the middle
       const ring = g.type === 'Polygon' ? g.coordinates[0] : g.coordinates[0][0];
       try { const line = await fallLine(ring); if (line && line.length > 3) add(name || 'Unnamed run', src, line, info, 'down'); } catch (e) { console.log(`  ${name}: no fall line (${e.message})`); }
@@ -74,7 +78,8 @@ async function addGeojson(j, src) {
         name = own ?? `Unnamed line near ${near}`;
       }
       // Uphill from its name, or notes that say so outright ("7513 ft climb" in a guidebook note is a tour's total).
-      const kind = UPHILL.test(name) || /uphill|skin ?track|boot ?pack/i.test(info) ? 'up' : TOURISH.test(info) || lengthKm(l) > 4 ? 'tour' : 'down';
+      // Mountaineering routes (noted as climbing routes, or buttresses, chimneys, arêtes) are climbs, not ski lines.
+      const kind = UPHILL.test(name) || /uphill|skin ?track|boot ?pack|climbing/i.test(info) || /buttress|chimney|ar[eê]te|\b[nsew]{1,2} ridge\b/i.test(name) ? 'up' : TOURISH.test(info) || lengthKm(l) > 4 ? 'tour' : 'down';
       if (kind === 'down') { try { if ((await elevAt(...l[0])) < (await elevAt(...l[l.length - 1]))) l.reverse(); } catch { /* keep as drawn */ } } // descents run downhill
       add(name, src, l, info, kind);
     }
@@ -130,8 +135,53 @@ if (existsSync(mine)) {
 } else console.log(`(no ${mine} folder: put onX GPX/KML exports there to add them)`);
 
 dedupe();
+// ---- Access and Munter facts for each descent (for Today's Best Run): where you'd park, the drive from Seattle, the
+// climb to the top and the way out. Parking: the nearest known trailhead/parking/lodge/pass within ~12 km of the run's
+// top (the route files' points and the map's trailheads), else the nearest road (which may not be plowed in winter).
+const SEATTLE = [-122.3321, 47.6062];
+const ACCESS = [], accessKey = new Map();
+const accessOf = (name, lon, lat, kind) => { const k = `${lon.toFixed(4)},${lat.toFixed(4)}`; if (!accessKey.has(k)) { accessKey.set(k, ACCESS.length); ACCESS.push({ name, lon, lat, kind }); } return accessKey.get(k); };
+try {
+  const ctxText = readFileSync(join(here, 'context.js'), 'utf8'), ctx = JSON.parse(ctxText.slice(ctxText.indexOf('window.CONTEXT=') + 15).trim().replace(/;\s*$/, ''));
+  for (const [name, lat, lon] of ctx.passes) accessOf(name, lon, lat, 'trailhead');
+} catch (e) { console.log(`(no context.js trailheads: ${e.message})`); }
+for (const [name, lat, lon] of accessPts) accessOf(name, lon, lat, 'parking');
+const osrmGet = async (path) => { for (let i = 0; ; i++) { try { const r = await (await fetch(`https://router.project-osrm.org/${path}`)).json(); await new Promise((res) => setTimeout(res, 1100)); return r; } catch (e) { if (i >= 3) throw e; await new Promise((res) => setTimeout(res, 3000)); } } };
+let n = 0;
+for (const r of routes) {
+  if (r.kind !== 'down') continue;
+  const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]);
+  const top = P[0], bot = P[P.length - 1];
+  try {
+    const zt = await elevAt(...top), zb = await elevAt(...bot), len = lengthKm(P);
+    // Parking: nearest known access within 12 km of the top, else the nearest road to the bottom.
+    let best = -1, bd = 12;
+    ACCESS.forEach((a, i) => { if (a.kind === 'road') return; const d = km(top, [a.lon, a.lat]); if (d < bd) { bd = d; best = i; } });
+    if (best < 0) {
+      const w = (await osrmGet(`nearest/v1/driving/${bot[0]},${bot[1]}`)).waypoints?.[0];
+      if (w) best = accessOf(w.name ? `${w.name} (road; may not be plowed)` : 'Nearest road (may not be plowed)', w.location[0], w.location[1], 'road');
+    }
+    if (best < 0) continue;
+    const a = ACCESS[best]; a.z ??= await elevAt(a.lon, a.lat);
+    const app = km([a.lon, a.lat], top) * 1.25, exit = km(bot, [a.lon, a.lat]) * 1.2;
+    const dx = km(top, bot) * 1000, slope = Math.atan2(Math.max(0, zt - zb), Math.max(1, len * 1000)) * 180 / Math.PI;
+    const aspect = (Math.atan2((bot[0] - top[0]) * Math.cos(top[1] * Math.PI / 180), bot[1] - top[1]) * 180 / Math.PI + 360) % 360;
+    Object.assign(r, { acc: best, zt: Math.round(zt), zb: Math.round(zb), len: +len.toFixed(2), slope: Math.round(slope), aspect: Math.round(aspect),
+      app: +app.toFixed(2), gain: Math.round(Math.max(0, zt - a.z)), exit: +exit.toFixed(2), exitGain: Math.round(Math.max(0, a.z - zb)) });
+    void dx; n++;
+  } catch (e) { console.log(`  ${r.name}: ${e.message}`); }
+}
+// Drive from Seattle to each parking place used.
+const used = new Set(routes.filter((r) => r.acc != null).map((r) => r.acc));
+for (const i of used) {
+  const a = ACCESS[i];
+  try { const d = await osrmGet(`route/v1/driving/${SEATTLE[0]},${SEATTLE[1]};${a.lon},${a.lat}?overview=false`); const rt = d.routes?.[0]; if (rt) { a.min = Math.round(rt.duration / 60); a.mi = +(rt.distance / 1609.344).toFixed(1); } } catch { /* no drive */ }
+  a.z = Math.round(a.z ?? 0);
+}
+console.log(`access: ${n} descents with parking, ${used.size} parking places (${[...used].filter((i) => ACCESS[i].kind === 'road').length} nearest-road)`);
+
 const lbl = [...new Map(labels.map((l) => [l[0].toLowerCase(), l])).values()];
-writeFileSync(join(here, 'routes.js'), `window.ROUTES=${JSON.stringify(routes)};\nwindow.ROUTE_LABELS=${JSON.stringify(lbl)};\n`);
+writeFileSync(join(here, 'routes.js'), `window.ROUTES=${JSON.stringify(routes)};\nwindow.ROUTE_LABELS=${JSON.stringify(lbl)};\nwindow.ROUTE_ACCESS=${JSON.stringify(ACCESS.map((a) => [a.name, +a.lat.toFixed(5), +a.lon.toFixed(5), a.z ?? null, a.min ?? null, a.mi ?? null, a.kind]))};\n`);
 const kinds = {}; for (const r of routes) kinds[r.kind] = (kinds[r.kind] || 0) + 1;
 console.log(`kinds: ${JSON.stringify(kinds)}, labels: ${lbl.length}`);
 console.log(`routes.js: ${routes.length} routes, ${routes.reduce((s, r) => s + r.pts.length / 2, 0)} points`);

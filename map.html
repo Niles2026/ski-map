@@ -17,6 +17,19 @@
   #days button:hover { border-color: #56657a; }
   #status { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 1000; font: 500 12px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 14px; display: none; }
   #passmode a { color: #ffb4aa; pointer-events: auto; cursor: pointer; text-decoration: underline; }
+  #best { position: absolute; right: 16px; bottom: 34px; z-index: 1000; width: 380px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 14px 16px; color: #e8eef8; font-family: Inter, sans-serif; cursor: pointer; display: none; box-shadow: 0 8px 30px #000a; }
+  #best .bh { font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; }
+  #best .bn { font: 600 20px Inter, sans-serif; letter-spacing: 2px; margin-top: 6px; line-height: 1.2; }
+  #best .bs { font: 500 10px Inter, sans-serif; letter-spacing: 1.5px; color: #8e9db2; margin-top: 3px; }
+  #best .ty { display: flex; align-items: center; gap: 10px; margin: 12px 0 10px; font: 600 12px Inter, sans-serif; letter-spacing: 2px; }
+  #best .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; }
+  #best .st { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 1px solid #1a2230; padding-bottom: 3px; }
+  #best .st span, #best .times span { font: 500 9px Inter, sans-serif; letter-spacing: 1.5px; color: #8e9db2; }
+  #best .st b { font: 600 12px Inter, sans-serif; letter-spacing: 1px; }
+  #best .times { display: flex; justify-content: space-between; margin-top: 12px; gap: 8px; }
+  #best .times div { display: flex; flex-direction: column; gap: 2px; }
+  #best .times b { font: 600 14px Inter, sans-serif; letter-spacing: 1px; color: #f1dfb8; }
+  #best .bf { margin-top: 10px; font: 500 9px Inter, sans-serif; letter-spacing: 1.3px; color: #6f7d90; }
   #legend { position: absolute; left: 28px; bottom: 26px; z-index: 1000; color: #cfd8e6; font: 500 11px Inter, sans-serif; letter-spacing: 2px; pointer-events: none; text-shadow: 0 1px 8px #000; }
   #legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin: 0 8px -2px 0; }
   #legend div { margin-top: 6px; }
@@ -63,7 +76,7 @@
 // Ski map: Washington, any of the next 12 days, graded by the wallpaper's model (model.js) on NBM + HRRR/GFS forcing
 // (forcing.js) at every 500 ft and 8 aspects on a 0.25° grid; terrain from AWS Terrain Tiles (USGS 3DEP), shaded and
 // graded per pixel here. The forecast is kept for 3 hours (browser cache), so reopening is quick.
-const { sunOf, scoreDay, gradeBand, clamp, D2R } = SkiModel;
+const { sunOf, scoreDay, gradeBand, clamp, D2R, snowType, loadFactor } = SkiModel;
 const FT = 0.3048, WORLD = 40075016.686, TZ = 'America/Los_Angeles', NDAYS = 12;
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const comp = (a) => COMPASS[Math.round((((a % 360) + 360) % 360) / 45) % 8];
@@ -98,7 +111,7 @@ addEventListener('keydown', (e) => {
 // ---------- Forecast for the grid, then each day's grades: point × level × aspect, 0–255.
 // Whatever forecast is saved is used straight away (any age); if it's over 3 hours old a fresh one is fetched in the
 // background and swapped in when it's ready. Only the very first open waits on Open-Meteo.
-let FORCING = null, QDAY = null;
+let FORCING = null, QDAY = null, NEW24 = null, STORM = null; // the day's grades, and new / storm snow (in) per point and level
 const FKEY = 'https://ski-map.local/forcing/wa';
 let fcache = null;
 async function savedForcing() {
@@ -144,6 +157,7 @@ async function loadForcing(use) {
 }
 function gradesFor(iso) {
   const Q = new Uint8Array(PTS.length * NL * 8);
+  NEW24 = new Uint8Array(PTS.length * NL); STORM = new Uint8Array(PTS.length * NL);
   PTS.forEach(([lat], p) => {
     const F = FORCING[p]; if (!F) return; // a lowland point: not fetched
     const i0 = F.time.indexOf(`${iso}T00:00`), sun = sunOf(iso, lat);
@@ -151,6 +165,7 @@ function gradesFor(iso) {
     LEVELS.forEach((ft, l) => {
       const m = ft * FT, b = { ...scoreDay(F, i0, m, m, sun.s), sunS: sun.s };
       gradeBand(b).forEach((v, a) => { Q[(p * NL + l) * 8 + a] = Math.round(v * 255); });
+      NEW24[p * NL + l] = Math.min(255, Math.round(b.depthIn)); STORM[p * NL + l] = Math.min(255, Math.round(b.stormIn));
     });
   });
   return Q;
@@ -161,7 +176,7 @@ function setDay(iso) {
   const d = new Date(iso + 'T12:00:00Z');
   document.getElementById('wd').textContent = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
   document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
-  if (FORCING) { QDAY = gradesFor(iso); terrain?.redraw(); }
+  if (FORCING) { QDAY = gradesFor(iso); poolState(); terrain?.redraw(); bestRunUpdate?.(); }
   map?.closePopup();
 }
 
@@ -170,6 +185,13 @@ function gridW(lat, lon) {
   const fj = clamp((lat - G.lat0) / G.d, 0, G.nlat - 1.001), fi = clamp((lon - G.lon0) / G.d, 0, G.nlon - 1.001);
   const j = Math.floor(fj), i = Math.floor(fi), v = fj - j, u = fi - i;
   return [[j * G.nlon + i, (1 - u) * (1 - v)], [j * G.nlon + i + 1, u * (1 - v)], [(j + 1) * G.nlon + i, (1 - u) * v], [(j + 1) * G.nlon + i + 1, u * v]];
+}
+// New and storm snow (in) at a place and elevation (for the too-much-snow factor).
+function loadAt(W, ft) {
+  const fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l;
+  let a = 0, s = 0;
+  for (const [p, w] of W) { if (!w) continue; const o = p * NL + l; a += w * (NEW24[o] * (1 - wl) + NEW24[o + 1] * wl); s += w * (STORM[o] * (1 - wl) + STORM[o + 1] * wl); }
+  return [a, s];
 }
 function gradeAt(W, ft, az) {
   const fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l;
@@ -210,6 +232,7 @@ const merc = (x, y, z) => { const n = 2 ** z, s = WORLD / n; return [x * s - WOR
 const SUN = (() => { const az = 315 * D2R, alt = 35 * D2R; return [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)]; })();
 const GREEN = [0.30, 0.92, 0.52], AMBER = [1.0, 0.69, 0.28];
 let SHOW_WATER = true, SHOW_SNOW = true;
+let bestRunUpdate = null; // set once Today's Best Run is ready
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 // Snow on the ground today: NOAA NOHRSC's SNODAS analysis (1 km). Its map paints depth classes in colours; they're
@@ -281,67 +304,104 @@ const Terrain = L.GridLayer.extend({
     const cv = document.createElement('canvas');
     elevation(c).then(({ E, N, z }) => {
       cv.width = cv.height = N;
-      paint(c, cv, E, N, z, null); done(null, cv);
+      paint(c, cv, E, N, z, null).then(() => done(null, cv));
       if (SHOW_SNOW) snowFor(c).then((s) => { if (s) paint(c, cv, E, N, z, s); });
     }, (e) => done(e, cv));
     return cv;
   },
 });
-function paint(c, cv, E, N, z, snowArea) {
-  {
-      const D = snowArea?.fit ?? null, sc = snowArea ? 2 ** snowArea.dz : 1;
-      const g = cv.getContext('2d'), img = g.createImageData(N, N), px = img.data, Q = QDAY;
-      const ex = z <= 9 ? 3 : z <= 11 ? 2 : 1.4;
-      // Zoomed out a pixel averages a lot of ground and slopes read gentler: lower the bar to match (22° from zoom 12).
-      const s0 = [6, 9, 13, 17, 20][z - 7] ?? 22, s1 = s0 - 3;
-      // Snow depth at a pixel from its block fits (blended between blocks) and its own elevation; only depths that are
-      // probably skiable (from ~20") are drawn.
-      const depthAt = (r, k, e) => {
-        // Blocks are one grid across all areas, so the blend carries on over an area's edge into its neighbour.
-        const fx = snowArea.ax * NB + (snowArea.ox + (k + 0.5) / N) / sc * NB - 0.5, fy = snowArea.ay * NB + (snowArea.oy + (r + 0.5) / N) / sc * NB - 0.5;
-        const i0 = Math.floor(fx), j0 = Math.floor(fy), i1 = i0 + 1, j1 = j0 + 1, u = fx - i0, v = fy - j0;
-        const at = (gi, gj) => {
-          const f = snowFits.get(`${snowArea.zs}/${Math.floor(gi / NB)}/${Math.floor(gj / NB)}`) ?? D;
-          const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB);
-          return Math.max(0, f.A[o] + f.B[o] * e);
-        };
-        return Math.min(250, (at(i0, j0) * (1 - u) + at(i1, j0) * u) * (1 - v) + (at(i0, j1) * (1 - u) + at(i1, j1) * u) * v);
-      };
-      for (let r = 0; r < N; r++) {
-        const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
-        const rm = Math.max(0, r - 1), rp = Math.min(N - 1, r + 1);
-        let W = null, wLon = -999;
-        for (let k = 0; k < N; k++) {
-          const km = Math.max(0, k - 1), kp = Math.min(N - 1, k + 1), e = E[r * N + k];
-          const gx = (E[r * N + kp] - E[r * N + km]) / ((kp - km) * cell), gy = (E[rp * N + k] - E[rm * N + k]) / ((rp - rm) * cell);
-          const nl = Math.hypot(gx * ex, gy * ex, 1), nx = -gx * ex / nl, ny = gy * ex / nl, nz = 1 / nl;
-          const lit = clamp(0.5 + (nx * SUN[0] + ny * SUN[1] + nz * SUN[2] - SUN[2]) * 2.4, 0, 1), sh0 = 0.03 + 0.17 * lit * lit;
-          let R = 0.027 + 0.58 * sh0, Gc = 0.039 + 0.70 * sh0, B = 0.063 + 0.95 * sh0;
-          if (D) {
-            const dp = depthAt(r, k, e), a = sstep(16, 30, dp) * (0.45 + 0.2 * sstep(30, 80, dp));
-            if (a > 0) { const w = 0.28 + 0.8 * lit; R += (0.80 * w - R) * a; Gc += (0.86 * w - Gc) * a; B += (0.97 * w - B) * a; }
-          }
-          const sl = Math.atan(Math.hypot(gx, gy)) / D2R;
-          if (Q && sl > s1 && sl < 49 && e > 150) {
-            const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
-            if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
-            const q = gradeAt(W, e / FT, (Math.atan2(-gx, gy) / D2R + 360) % 360);
-            const gq = sstep(0.32, 0.44, q), a = sstep(0.18, 0.25, q) * sstep(s1, s0 + 2, sl) * (1 - sstep(43, 49, sl)) * (0.42 + 0.43 * gq);
-            if (a > 0) {
-              const sh = 0.22 + 0.9 * lit;
-              R += ((AMBER[0] + (GREEN[0] - AMBER[0]) * gq) * sh - R) * a; Gc += ((AMBER[1] + (GREEN[1] - AMBER[1]) * gq) * sh - Gc) * a; B += ((AMBER[2] + (GREEN[2] - AMBER[2]) * gq) * sh - B) * a;
-            }
-          }
-          // Water: the sea (at or below 0 m) and lakes (the elevation data fills them dead flat).
-          if (SHOW_WATER) {
-            const k2 = Math.min(N - 1, k + 2), r2 = Math.min(N - 1, r + 2), k0 = Math.max(0, k - 2), r0 = Math.max(0, r - 2);
-            if (e <= 0.5 || (E[r * N + k2] === e && E[r * N + k0] === e && E[r2 * N + k] === e && E[r0 * N + k] === e)) { R = 0.05; Gc = 0.13; B = 0.24; }
-          }
-          const o = (r * N + k) * 4; px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255;
+
+// The per-pixel work (relief, skiable snow, grades, water) as one self-contained function, run in a pool of workers so
+// panning and zooming stay smooth; if workers aren't available it runs here.
+function paintCore(job) {
+  const { c, E, N, z, snow, showWater } = job, Q = QDAY;
+  const px = new Uint8ClampedArray(N * N * 4);
+  const ex = z <= 9 ? 3 : z <= 11 ? 2 : 1.4;
+  // Zoomed out a pixel averages a lot of ground and slopes read gentler: lower the bar to match (22° from zoom 12).
+  const s0 = [6, 9, 13, 17, 20][z - 7] ?? 22, s1 = s0 - 3;
+  // Snow depth at a pixel from the block fits (blended between blocks, across areas) and its own elevation.
+  const sc = snow ? 2 ** snow.dz : 1;
+  const depthAt = (r, k, e) => {
+    const fx = snow.ax * NB + (snow.ox + (k + 0.5) / N) / sc * NB - 0.5, fy = snow.ay * NB + (snow.oy + (r + 0.5) / N) / sc * NB - 0.5;
+    const i0 = Math.floor(fx), j0 = Math.floor(fy), u = fx - i0, v = fy - j0;
+    const at = (gi, gj) => {
+      const f = snow.fits[`${snow.zs}/${Math.floor(gi / NB)}/${Math.floor(gj / NB)}`] ?? snow.fits[snow.own];
+      const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB);
+      return Math.max(0, f.A[o] + f.B[o] * e);
+    };
+    return Math.min(250, (at(i0, j0) * (1 - u) + at(i0 + 1, j0) * u) * (1 - v) + (at(i0, j0 + 1) * (1 - u) + at(i0 + 1, j0 + 1) * u) * v);
+  };
+  for (let r = 0; r < N; r++) {
+    const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
+    const rm = Math.max(0, r - 1), rp = Math.min(N - 1, r + 1);
+    let W = null, wLon = -999;
+    for (let k = 0; k < N; k++) {
+      const km = Math.max(0, k - 1), kp = Math.min(N - 1, k + 1), e = E[r * N + k];
+      const gx = (E[r * N + kp] - E[r * N + km]) / ((kp - km) * cell), gy = (E[rp * N + k] - E[rm * N + k]) / ((rp - rm) * cell);
+      const nl = Math.hypot(gx * ex, gy * ex, 1), nx = -gx * ex / nl, ny = gy * ex / nl, nz = 1 / nl;
+      const lit = clamp(0.5 + (nx * SUN[0] + ny * SUN[1] + nz * SUN[2] - SUN[2]) * 2.4, 0, 1), sh0 = 0.03 + 0.17 * lit * lit;
+      let R = 0.027 + 0.58 * sh0, Gc = 0.039 + 0.70 * sh0, B = 0.063 + 0.95 * sh0;
+      if (snow) {
+        const dp = depthAt(r, k, e), a = sstep(16, 30, dp) * (0.45 + 0.2 * sstep(30, 80, dp));
+        if (a > 0) { const w = 0.28 + 0.8 * lit; R += (0.80 * w - R) * a; Gc += (0.86 * w - Gc) * a; B += (0.97 * w - B) * a; }
+      }
+      const sl = Math.atan(Math.hypot(gx, gy)) / D2R;
+      if (Q && sl > s1 && sl < 49 && e > 150) {
+        const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
+        if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
+        const [n24, nst] = loadAt(W, e / FT);
+        const q = gradeAt(W, e / FT, (Math.atan2(-gx, gy) / D2R + 360) % 360) * loadFactor(sl, n24, nst); // too much snow: bogging on low angles, loading on steeps
+        const gq = sstep(0.32, 0.44, q), a = sstep(0.18, 0.25, q) * sstep(s1, s0 + 2, sl) * (1 - sstep(43, 49, sl)) * (0.42 + 0.43 * gq);
+        if (a > 0) {
+          const sh = 0.22 + 0.9 * lit;
+          R += ((AMBER[0] + (GREEN[0] - AMBER[0]) * gq) * sh - R) * a; Gc += ((AMBER[1] + (GREEN[1] - AMBER[1]) * gq) * sh - Gc) * a; B += ((AMBER[2] + (GREEN[2] - AMBER[2]) * gq) * sh - B) * a;
         }
       }
-      g.putImageData(img, 0, 0);
+      // Water: the sea (at or below 0 m) and lakes (the elevation data fills them dead flat).
+      if (showWater) {
+        const k2 = Math.min(N - 1, k + 2), r2 = Math.min(N - 1, r + 2), k0 = Math.max(0, k - 2), r0 = Math.max(0, r - 2);
+        if (e <= 0.5 || (E[r * N + k2] === e && E[r * N + k0] === e && E[r2 * N + k] === e && E[r0 * N + k] === e)) { R = 0.05; Gc = 0.13; B = 0.24; }
+      }
+      const o = (r * N + k) * 4; px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255;
+    }
   }
+  return px;
+}
+// The worker pool: each worker gets the painter and its helpers as source, and the day's grades when they change.
+const POOL = [];
+let jobSeq = 0;
+const pending = new Map();
+try {
+  const src = [
+    `let QDAY = null, NEW24 = null, STORM = null; const G = ${JSON.stringify(G)}, NL = ${NL}, L0 = ${L0}, LD = ${LD}, NB = ${NB}, FT = ${FT}, WORLD = ${WORLD}, D2R = ${D2R};`,
+    `const SUN = ${JSON.stringify(SUN)}, GREEN = ${JSON.stringify(GREEN)}, AMBER = ${JSON.stringify(AMBER)};`,
+    `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
+    `const loadFactor = ${SkiModel.loadFactor.toString()};`,
+    gridW.toString(), gradeAt.toString(), loadAt.toString(), paintCore.toString(),
+    `onmessage = (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; return; }
+       const px = paintCore(d.job); postMessage({ id: d.id, px }, [px.buffer]); };`,
+  ].join('\n');
+  const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+  const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+  for (let i = 0; i < n; i++) {
+    const w = new Worker(url);
+    w.onmessage = (m) => { const p = pending.get(m.data.id); if (p) { pending.delete(m.data.id); p(m.data.px); } };
+    POOL.push(w);
+  }
+} catch (e) { console.warn('painting on the main thread:', e); }
+function poolState() { for (const w of POOL) w.postMessage({ state: { Q: QDAY, N24: NEW24, ST: STORM } }); }
+// Paint a tile: the job to a worker (or here), the pixels into its canvas.
+function paint(c, cv, E, N, z, snowArea) {
+  let snow = null;
+  if (snowArea) {
+    const fits = {}; for (const [k, f] of snowFits) if (k.startsWith(`${snowArea.zs}/`)) { const [, x, y] = k.split('/').map(Number); if (Math.abs(x - snowArea.ax) <= 1 && Math.abs(y - snowArea.ay) <= 1) fits[k] = f; }
+    const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= snowArea.fit;
+    snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
+  }
+  const job = { c, E, N, z, snow, showWater: SHOW_WATER };
+  const put = (px) => { const g = cv.getContext('2d'); g.putImageData(new ImageData(px, N, N), 0, 0); };
+  if (!POOL.length) { put(paintCore(job)); return Promise.resolve(); }
+  return new Promise((res) => { const id = ++jobSeq; pending.set(id, (px) => { put(px); res(); }); POOL[id % POOL.length].postMessage({ id, job }); });
 }
 
 const map = L.map('map', { minZoom: 7, maxZoom: 17, zoomSnap: 1 }).fitBounds([[45.55, -124.8], [49.0, -116.9]]);
@@ -516,9 +576,148 @@ const skiRoutes = L.layerGroup((window.ROUTES ?? []).map((r) => {
   return line;
 })).addTo(map);
 
+// ---------- Avalanche forecast: NWAC's zones and danger (avalanche.org's public API). Zone colours are NWAC's
+// danger colours (grey: no rating, as in the early season); hover a zone for its danger by elevation band and travel
+// advice. The danger also counts against steep runs in Today's Best Run.
+const DANGER = ['NO RATING', 'LOW', 'MODERATE', 'CONSIDERABLE', 'HIGH', 'EXTREME'];
+const DANGER_COL = ['#888888', '#50b848', '#fff300', '#f7941e', '#ed1c24', '#231f20'];
+const AVY = { zones: [], byId: new Map() }; // id -> { name, danger: { current: {lower, middle, upper}, tomorrow }, advice, link, ring }
+const avyLayer = L.geoJSON(null, {
+  style: (f) => ({ color: f.properties.color || '#888', weight: 1.4, opacity: 0.8, dashArray: '4 4', fillColor: f.properties.color || '#888', fillOpacity: f.properties.danger_level > 0 ? 0.16 : 0.05 }),
+  onEachFeature: (f, l) => l.bindTooltip(() => avyTip(f.id), { sticky: true, className: 'spot' }),
+}).addTo(map);
+function avyTip(id) {
+  const z = AVY.byId.get(id); if (!z) return '';
+  const d = z.danger?.current, band = (k, lbl) => { const v = d?.[k] ?? 0; return `<span style="color:${DANGER_COL[v]}">■</span> ${lbl} ${DANGER[v] ?? 'NO RATING'}`; };
+  return `<b>${z.name.toUpperCase()} · NWAC</b><br>${d ? `${band('upper', 'ALPINE')}<br>${band('middle', 'NEAR TREELINE')}<br>${band('lower', 'BELOW TREELINE')}<br>` : 'NO RATING YET<br>'}`
+    + `<span style="color:#aab9cd">${(z.advice || '').slice(0, 160)}</span>`;
+}
+const inRing = (lon, lat, ring) => { let c = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const [xi, yi] = ring[i], [xj, yj] = ring[j]; if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) c = !c; } return c; };
+// The danger (0–5) at a place and elevation band (0 below treeline, 1 near, 2 alpine) for a day offset (0 today, 1 tomorrow).
+function avyDanger(lat, lon, band, dayOffset) {
+  const z = AVY.zones.find((q) => q.rings.some((r) => inRing(lon, lat, r))); if (!z) return null;
+  const d = dayOffset === 0 ? z.danger?.current : dayOffset === 1 ? z.danger?.tomorrow : null; if (!d) return null;
+  return d[['lower', 'middle', 'upper'][band]] ?? null;
+}
+fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC').then((r) => r.json()).then(async (j) => {
+  avyLayer.addData(j);
+  for (const f of j.features ?? []) {
+    const g = f.geometry, rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map((p) => p[0]) : [];
+    const z = { id: f.id, name: f.properties.name, advice: f.properties.travel_advice, link: f.properties.link, rings, danger: null };
+    AVY.zones.push(z); AVY.byId.set(f.id, z);
+  }
+  // Each zone's danger by band (today and tomorrow) from its forecast.
+  await Promise.all(AVY.zones.map(async (z) => {
+    try {
+      const p = await (await fetch(`https://api.avalanche.org/v2/public/product?type=forecast&center_id=NWAC&zone_id=${z.id}`)).json();
+      const cur = (p.danger ?? []).find((d) => d.valid_day === 'current'), tom = (p.danger ?? []).find((d) => d.valid_day === 'tomorrow');
+      z.danger = cur ? { current: cur, tomorrow: tom ?? null } : null;
+      z.problems = (p.forecast_avalanche_problems ?? []).map((x) => x.name);
+    } catch { /* no forecast */ }
+  }));
+  bestRunUpdate?.();
+}).catch(() => { /* offline: no overlay */ });
+
+// ---------- Today's Best Run: for the selected day, the best descent you can do as a day trip from Seattle: leave no
+// earlier than 4 am, start skiing at first light at the earliest, finish by sunset, home by 8 pm. Tour time by the
+// Munter method (1 km = 1 unit, 100 m up = 1 unit; 4 units/h skinning, 10 skiing), plus half an hour of transitions.
+// Closed roads: parked at the gate, the closed road skinned both ways.
+const ACC = window.ROUTE_ACCESS ?? [];
+const fmtT = (h) => { const t = Math.round(h * 60), hh = Math.floor(t / 60) % 24, mm = t % 60, h12 = ((hh + 11) % 12) + 1; return `${h12}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`; };
+function sunTimes(iso, lat, lon) { // local hours (NOAA's approximation)
+  const d = new Date(iso + 'T12:00:00Z'), doy = Math.round((d - Date.UTC(d.getUTCFullYear(), 0, 0)) / 864e5), g = 2 * Math.PI / 365 * (doy - 1);
+  const eq = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+  const dec = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g) - 0.002697 * Math.cos(3 * g) + 0.00148 * Math.sin(3 * g);
+  const ha = Math.acos(Math.cos(90.833 * D2R) / (Math.cos(lat * D2R) * Math.cos(dec)) - Math.tan(lat * D2R) * Math.tan(dec)) / D2R;
+  const off = +new Date(iso + 'T12:00:00Z').toLocaleString('en-US', { timeZone: TZ, hour: 'numeric', hour12: false }) - 12;
+  return { rise: (720 - 4 * (lon + ha) - eq) / 60 + off, set: (720 - 4 * (lon - ha) - eq) / 60 + off };
+}
+// The plan for one run on a day: null if it doesn't fit.
+function dayPlan(r, iso) {
+  const a = ACC[r.acc]; if (!a || a[4] == null) return null;
+  let drive = a[4], extraKm = 0, via = a[0];
+  const c = a[6] === 'trailhead' ? closureOf(a[0]) : null;
+  if (c) { const rr = reroute(c, a[0]); drive = rr.gate.min; extraKm = rr.mi * 1.609; via = rr.gate.name; }
+  const up = (r.app + extraKm + r.gain / 100) / 4, down = (r.len + (r.zt - r.zb) / 100) / 10, out = (r.exit + extraKm + r.exitGain / 100) / 4;
+  const tour = up + down + out + 0.5, dh = drive / 60;
+  const lat = r.pts[1], lon = r.pts[0], sun = sunTimes(iso, lat, lon);
+  const start = Math.max(4 + dh, sun.rise - 0.5), finish = start + tour, home = finish + dh;
+  if (finish > sun.set + 0.25 || home > 20) return null;
+  return { depart: start - dh, start, finish, home, tour, drive, via, closed: !!c, sun };
+}
+// How good a run is that day: the grade at its middle height and aspect, less for too much snow and avalanche danger.
+function runScore(r, iso) {
+  if (!QDAY || !FORCING) return null;
+  const lat = (r.pts[1] + r.pts[r.pts.length - 1]) / 2, lon = (r.pts[0] + r.pts[r.pts.length - 2]) / 2, W = gridW(lat, lon);
+  const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
+  const band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, off = DAYS.indexOf(iso), danger = avyDanger(lat, lon, band, off);
+  return { q: gradeAt(W, ft, r.aspect) * loadFactor(r.slope, n24, nst, danger ?? 0), n24, nst, danger, lat, lon, zmid };
+}
+const SNOW_ICON = {
+  powder: '<path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M12 2l-2 2m2-2l2 2M12 22l-2-2m2 2l2-2"/>',
+  medium: '<path d="M12 4v16M5 8l14 8M5 16l14-8"/>',
+  heavy: '<path d="M12 3c3 4 5 7 5 10a5 5 0 0 1-10 0c0-3 2-6 5-10z"/>',
+  wind: '<path d="M3 8h11a3 3 0 1 0-3-3M3 12h15a3 3 0 1 1-3 3M3 16h8"/>',
+  rain: '<path d="M7 4l-2 5M12 4l-2 5M17 4l-2 5M8 13l-2 5M13 13l-2 5M18 13l-2 5"/>',
+  crust: '<path d="M3 9h18M3 13h18M3 17h18M6 9l2-3M14 9l2-3"/>',
+  corn: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
+  settled: '<path d="M12 5v14M6 8.5l12 7M6 15.5l12-7"/><path d="M4 21h16"/>',
+  firm: '<path d="M12 3l8 5v8l-8 5-8-5V8z"/>',
+};
+const GOOD = '#4deb85', OKC = '#ffb048', BAD = '#ff6b5a', DIM = '#8e9db2';
+const panel = document.createElement('div'); panel.id = 'best'; document.body.append(panel);
+let bestShown = null;
+function bestRun() {
+  if (!QDAY || !FORCING) { panel.style.display = 'none'; return; }
+  let best = null, n = 0;
+  for (const r of window.ROUTES ?? []) {
+    if (r.kind !== 'down' || r.acc == null) continue;
+    const plan = dayPlan(r, day); if (!plan) continue; n++;
+    const s = runScore(r, day); if (!s) continue;
+    // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it.
+    s.q *= (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - 4)) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
+    if (!best || s.q > best.s.q + 0.01 || (Math.abs(s.q - best.s.q) <= 0.01 && plan.tour + plan.drive / 30 < best.plan.tour + best.plan.drive / 30)) best = { r, plan, s };
+  }
+  if (!best) { panel.style.display = 'block'; panel.innerHTML = `<div class="bh">TODAY'S BEST RUN</div><div class="bn" style="font-size:15px">No run fits a 4 AM – 8 PM day this date</div>`; return; }
+  const { r, plan, s } = best, p = PTS.reduce((bi, q, i) => (Math.hypot(q[0] - s.lat, q[1] - s.lon) < Math.hypot(PTS[bi][0] - s.lat, PTS[bi][1] - s.lon) ? i : bi), 0);
+  const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1, sun = sunOf(day, s.lat);
+  const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null, ty = b ? snowType(b, s.zmid) : { key: 'firm', label: 'UNKNOWN' };
+  const col = (v, g, o) => (v ? GOOD : o ? OKC : BAD);
+  const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
+  const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
+  const stat = (label, value, c) => `<div class="st"><span>${label}</span><b style="color:${c}">${value}</b></div>`;
+  const dangerTxt = s.danger == null ? 'NO RATING' : DANGER[s.danger];
+  panel.style.display = 'block';
+  panel.innerHTML = `<div class="bh">TODAY'S BEST RUN · ${document.getElementById('wd').textContent.slice(0, 3)} ${document.getElementById('md').textContent}</div>
+    <div class="bn">${r.name.toUpperCase()}</div><div class="bs">${r.src}${plan.closed ? ' · <span style="color:#ff9d90">VIA WINTER GATE</span>' : ''}</div>
+    <div class="ty" style="color:${qcol}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SNOW_ICON[ty.key] ?? SNOW_ICON.firm}</svg><span>${ty.label}</span></div>
+    <div class="grid">
+      ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
+      ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
+      ${stat('SLR', b ? `${b.slr}:1` : '–', b ? (b.slr >= 12 ? GOOD : b.slr >= 9 ? OKC : BAD) : DIM)}
+      ${stat('WIND', b ? `${mph} MPH` : '–', b ? (mph < 12 ? GOOD : mph < 25 ? OKC : BAD) : DIM)}
+      ${stat('SNOW LINE BY DAY', snowLineFt != null ? `${snowLineFt.toLocaleString('en-US')} FT` : '–', b ? (b.daySnowLine < r.zb ? GOOD : b.daySnowLine < r.zt ? OKC : BAD) : DIM)}
+      ${stat('AVALANCHE (NWAC)', dangerTxt, s.danger == null ? DIM : DANGER_COL[s.danger])}
+      ${stat('SLOPE · ASPECT', `${r.slope}° ${comp(r.aspect)}`, r.slope >= 25 && r.slope <= 38 ? GOOD : OKC)}
+      ${stat('RUN', `${vert.toLocaleString('en-US')} FT DOWN`, GOOD)}
+      ${stat('TOUR (MUNTER)', `${plan.tour.toFixed(1)} HR · ${climb.toLocaleString('en-US')} FT UP`, plan.tour < 5 ? GOOD : plan.tour < 8 ? OKC : BAD)}
+      ${stat('DRIVE EACH WAY', `${hm(plan.drive)}`, plan.drive < 120 ? GOOD : plan.drive < 180 ? OKC : BAD)}
+    </div>
+    <div class="times"><div><span>LEAVE SEATTLE</span><b>${fmtT(plan.depart)}</b></div><div><span>SKIING</span><b>${fmtT(plan.start)} – ${fmtT(plan.finish)}</b></div><div><span>HOME</span><b>${fmtT(plan.home)}</b></div></div>
+    <div class="bf">PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)} · ${n} RUNS FIT THE DAY · CLICK TO SHOW</div>`;
+  bestShown = r;
+}
+panel.onclick = () => {
+  if (!bestShown) return;
+  const line = L.polyline(ll(bestShown.pts), { color: '#ffffff', weight: 5, opacity: 0.95 }).addTo(map);
+  map.fitBounds(line.getBounds().pad(1.5), { maxZoom: 14 });
+  setTimeout(() => line.remove(), 6000);
+};
+bestRunUpdate = bestRun;
+
 // ---------- Peaks by isolation: the dominant ones zoomed out, more as you zoom in.
 const peakLayer = L.layerGroup().addTo(map), PEAKS = window.PEAKS ?? [];
-L.control.layers(null, { 'SKIABLE SNOW TODAY (≥20″)': snow, 'WATER': water, 'CITY LIGHTS': lights, 'PEAKS': peakLayer, 'SKI ROUTES': skiRoutes, 'ROADS TO TRAILHEADS': roads, 'STATE LINES': stateLines }, { position: 'topright', collapsed: false }).addTo(map);
+L.control.layers(null, { 'SKIABLE SNOW TODAY (≥20″)': snow, 'WATER': water, 'CITY LIGHTS': lights, 'PEAKS': peakLayer, 'SKI ROUTES': skiRoutes, 'AVALANCHE FORECAST (NWAC)': avyLayer, 'ROADS TO TRAILHEADS': roads, 'STATE LINES': stateLines }, { position: 'topright', collapsed: false }).addTo(map);
 // Zoomed out, only high ones (an isolated low hill in the Columbia Basin isn't a ski peak); most important first,
 // and a label that would overlap one already placed is skipped.
 // Sparse on purpose: at most ~25 on screen, well spaced.

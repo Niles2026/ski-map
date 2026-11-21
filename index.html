@@ -75,6 +75,8 @@ uniform float shadows; // 1: cast shadows and direct-sun warmth (the day's view)
 uniform float minK;    // least sample spacing in texels (2 on the close-ups: smooths the tiles' 1-texel noise)
 uniform vec3 sun; uniform float light;
 uniform float alpha, edge, contour;
+uniform vec2 tilt;     // parallax: how far (mercator m) a metre of height above href shifts on screen (east, south)
+uniform float href;    // the scene's reference height (m): ground at this height doesn't move
 uniform float glow; uniform vec3 col;
 uniform vec2 fav;      // favoured aspect (east, north)
 uniform vec2 cosw;     // aspect window: cos(inner), cos(outer)
@@ -91,6 +93,9 @@ void main() {
   vec2 sp = gl_FragCoord.xy - 0.5 * res;
   vec2 p = vec2(sp.x, -sp.y) * mpp;
   vec2 uv = (p + off) / size;
+  // Parallax: the ground seen at p is the point s with s + tilt·(h(s) − href) = p (a few fixed-point steps), so
+  // ridges slide further than valleys as the view tilts.
+  for (int i = 0; i < 6; i++) { float h = texture(elev, clamp(uv, 0.0, 1.0)).r; uv = (p - tilt * (h - href) + off) / size; }
   if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) discard;
   vec2 eg = smoothstep(vec2(0.0), vec2(edge), uv) * smoothstep(vec2(0.0), vec2(edge), 1.0 - uv);
   float k = max(minK, mpp / mcell);          // sample spacing follows the zoom, so zoomed-out layers don't shimmer
@@ -208,7 +213,8 @@ async function buildLayer(z, x0, y0, cols, rows, lat, opts) {
   const f = floatLinear ? gl.LINEAR : gl.NEAREST;
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return { tex, W, H, E: opts.keep ? E : null, ox: x0 / n * WORLD, oy: y0 / n * WORLD, sx: cols / n * WORLD, sy: rows / n * WORLD, cell: WORLD * Math.cos(lat * D2R) / (256 * n), ...opts };
+  let hs = 0, hn = 0; for (let i = 0; i < E.length; i += 97) if (E[i] > -100) { hs += E[i]; hn++; }
+  return { tex, W, H, E: opts.keep ? E : null, href: hn ? hs / hn : 0, ox: x0 / n * WORLD, oy: y0 / n * WORLD, sx: cols / n * WORLD, sy: rows / n * WORLD, cell: WORLD * Math.cos(lat * D2R) / (256 * n), ...opts };
 }
 const layerAround = (lat, lon, z, cols, rows, opts) => { const n = 2 ** z; return buildLayer(z, Math.floor(mercX(lon) * n - cols / 2), Math.floor(mercY(lat) * n - rows / 2), cols, rows, lat, opts); };
 // The whole range at zoom 10 (~70 m), each region at 13 (~13 m) and its close-ups at 15 (~3 m, 3DEP lidar where flown).
@@ -316,7 +322,8 @@ function frameFor(F, mid, routes) {
   let mk = [best[3] + ww / 2, best[4] + wh / 2], mv = -1;
   for (let y = best[4]; y < best[4] + wh; y++) for (let x = best[3] + Math.floor(ww * 0.42); x < best[3] + Math.floor(ww * 0.9); x++) if (G[y * gw + x] > mv) { mv = G[y * gw + x]; mk = [x + 0.5, y + 0.5]; }
   const c = llOf(best[1], best[2]);
-  return { c, c2: offLL({ lat: c[0], lon: c[1] }, [0.6, -0.2]), mark: llOf(...mk) };
+  const markZ = E[Math.min(MH - 1, Math.floor(mk[1] * s * cs)) * MW + Math.min(MW - 1, Math.floor(mk[0] * s * cs))];
+  return { c, c2: offLL({ lat: c[0], lon: c[1] }, [0.6, -0.2]), mark: llOf(...mk), markZ };
 }
 
 // ---------- Forecast: NBM precipitation with the HRRR/GFS temperature profile (forcing.js), scored per band by model.js;
@@ -475,16 +482,30 @@ function sunAt(tau, intro) {
 }
 
 // ---------- Draw
+// Parallax tilt: as the camera drifts through the day, the terrain is seen a little more from where it came from, so
+// heights slide against the valleys (up to ~0.25 m on screen per metre of height), plus a slow sway that never stops.
+let TILT = [0, 0];
+function parallaxTilt(cam) {
+  const sway = [0.05 * Math.sin(T * 0.11), 0.04 * Math.cos(T * 0.083)];
+  if (cam.intro) return sway;
+  const c0 = camAt(T - cam.tau + 0.001);
+  let tx = (cam.x - c0.x) / 5000 + sway[0], ty = (cam.y - c0.y) / 5000 + sway[1];
+  const m = Math.hypot(tx, ty); if (m > 0.25) { tx *= 0.25 / m; ty *= 0.25 / m; }
+  return [tx, ty];
+}
+// Where a point at height z (m) appears on screen, with the parallax (layer reference height href).
+const shiftPx = (z, href) => [TILT[0] * (z - href), TILT[1] * (z - href)];
 function setLayer(L, cam, alpha) {
   gl.bindTexture(gl.TEXTURE_2D, L.tex);
   gl.uniform2f(U('off'), cam.x - L.ox, cam.y - L.oy); gl.uniform2f(U('size'), L.sx, L.sy);
   gl.uniform2f(U('texel'), 1 / L.W, 1 / L.H); gl.uniform1f(U('cell'), L.cell); gl.uniform1f(U('mcell'), L.sx / L.W);
-  gl.uniform1f(U('ex'), L.ex); gl.uniform1f(U('minK'), L.minK ?? 1); gl.uniform1f(U('edge'), L.edge); gl.uniform1f(U('contour'), L.contour); gl.uniform1f(U('alpha'), alpha);
+  gl.uniform1f(U('href'), L.href ?? 0); gl.uniform1f(U('ex'), L.ex); gl.uniform1f(U('minK'), L.minK ?? 1); gl.uniform1f(U('edge'), L.edge); gl.uniform1f(U('contour'), L.contour); gl.uniform1f(U('alpha'), alpha);
 }
 function render(cam) {
   const { F, A, tau } = cam, sun = sunAt(tau, cam.intro), r = F;
   gl.clear(gl.COLOR_BUFFER_BIT);
   gl.uniform2f(U('res'), W, H); gl.uniform1f(U('mpp'), cam.mpp);
+  TILT = parallaxTilt(cam); gl.uniform2f(U('tilt'), TILT[0], TILT[1]);
   gl.uniform3f(U('sun'), ...sun.dir); gl.uniform1f(U('light'), sun.light);
   // Highlight: which slopes, and the storm front crossing them in the direction the storm moves.
   const cosLat = Math.cos(A.lat * D2R), km = 1000 / cosLat;
@@ -568,7 +589,8 @@ function aspectLabel(c, hw) { if (hw >= 100) return 'MOST ASPECTS'; return `${co
 function callout(cam, al) {
   const r = cam.F, A = cam.A, c = r.rating === 'good' ? GREEN : AMBER, tau = cam.tau;
   const mark = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS)?.frame?.mark ?? [A.lat, A.lon];
-  const [ax, ay] = toScreen(...mark, cam);
+  let [ax, ay] = toScreen(...mark, cam);
+  { const sd = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS), z = sd?.frame?.markZ; if (z != null && sd.view) { const [dx, dy] = shiftPx(z, sd.view.href); ax += dx / cam.mpp; ay += dy / cam.mpp; } }
   const a = tau - 3;
   o2.globalAlpha = al;
   // Marker on the ground and a leader to the text.
@@ -619,7 +641,12 @@ function drawRoutes(cam, al) {
   for (const { r, cls, el } of s.routes) {
     const n = cls.length, P = new Array(n);
     let vis = 0;
-    for (let i = 0; i < n; i++) { P[i] = toScreen(r.pts[2 * i + 1], r.pts[2 * i], cam); if (P[i][0] > 0 && P[i][0] < W && P[i][1] > 0 && P[i][1] < H) vis++; }
+    const href = s.view?.href ?? 0;
+    for (let i = 0; i < n; i++) {
+      P[i] = toScreen(r.pts[2 * i + 1], r.pts[2 * i], cam);
+      if (cls[i] >= 0) { const [dx, dy] = shiftPx(el[i], href); P[i][0] += dx / cam.mpp; P[i][1] += dy / cam.mpp; } // with the terrain's parallax
+      if (P[i][0] > 0 && P[i][0] < W && P[i][1] > 0 && P[i][1] < H) vis++;
+    }
     if (vis < 3) continue;
     // The line, then the day's colours over it.
     o2.strokeStyle = 'rgba(235,240,250,0.55)'; o2.lineWidth = 1.6 * K; o2.setLineDash([]);
