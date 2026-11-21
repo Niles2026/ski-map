@@ -84,23 +84,58 @@ addEventListener('keydown', (e) => {
   if (n) { e.preventDefault(); setDay(DAYS[n - 1]); }
 });
 
-// ---------- Forecast for the grid (cached 3 h), then each day's grades: point × level × aspect, 0–255.
+// ---------- Forecast for the grid, then each day's grades: point × level × aspect, 0–255.
+// Whatever forecast is saved is used straight away (any age); if it's over 3 hours old a fresh one is fetched in the
+// background and swapped in when it's ready. Only the very first open waits on Open-Meteo.
 let FORCING = null, QDAY = null;
-async function loadForcing() {
-  const key = `https://ski-map.local/forcing/${today}`;
-  let cache = null; try { cache = await caches.open('ski-forcing'); } catch { /* no cache */ }
-  try { const r = cache && await cache.match(key); if (r && Date.now() - +r.headers.get('x-at') < 3 * 3600e3) return await r.json(); } catch { /* refetch */ }
-  status('LOADING FORECAST  0%');
+const FKEY = 'https://ski-map.local/forcing/wa';
+let fcache = null;
+async function savedForcing() {
+  try { fcache ??= await caches.open('ski-forcing'); const r = await fcache.match(FKEY); if (r) return { F: await r.json(), at: +r.headers.get('x-at') }; } catch { /* none */ }
+  return null;
+}
+// Only grid points with ski terrain (anything above 3,000 ft in their cell) are fetched: lowlands can't grade, and
+// Open-Meteo's free tier counts every point. Relief from the zoom-7 elevation tiles (a handful, cached).
+async function skiPoints() {
+  const z = 7, n = 2 ** z, mx = (lon) => (lon + 180) / 360 * n, my = (lat) => { const s = Math.sin(lat * D2R); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n; };
+  const tiles = new Map();
+  const tileOf = async (tx, ty) => { const k = `${tx},${ty}`; if (!tiles.has(k)) tiles.set(k, terrarium(z, tx, ty).catch(() => null)); return tiles.get(k); };
+  const keep = [];
+  for (let p = 0; p < PTS.length; p++) {
+    const [lat, lon] = PTS[p]; let max = -1e9;
+    for (let a = -0.125; a <= 0.125; a += 0.0625) for (let b = -0.125; b <= 0.125; b += 0.0625) {
+      const fx = mx(lon + b), fy = my(lat + a), E = await tileOf(Math.floor(fx), Math.floor(fy)); if (!E) { max = 1e9; continue; }
+      max = Math.max(max, E[Math.floor((fy % 1) * 256) * 256 + Math.floor((fx % 1) * 256)]);
+    }
+    if (max > 3000 * FT) keep.push(p);
+  }
+  return keep;
+}
+async function fetchFresh(quiet) {
   // 14 days (2 back for storm totals, 12 ahead): past 14 days Open-Meteo charges double.
-  const F = await SkiForcing.fetchForcing(PTS, { start: addDays(today, -2), end: addDays(today, NDAYS - 1), tz: TZ,
-    onProgress: (n, t) => status(`LOADING FORECAST  ${Math.round(n / t * 100)}%`), onWait: () => status('OPEN-METEO RATE LIMIT: WAITING A MINUTE') });
-  try { await cache?.put(key, new Response(JSON.stringify(F), { headers: { 'x-at': String(Date.now()), 'content-type': 'application/json' } })); } catch { /* too big or blocked */ }
+  const say = (t) => status(quiet ? `UPDATING FORECAST  ${t}` : `LOADING FORECAST  ${t}`);
+  const keep = await skiPoints();
+  const got = await SkiForcing.fetchForcing(keep.map((p) => PTS[p]), { start: addDays(today, -2), end: addDays(today, NDAYS - 1), tz: TZ,
+    onProgress: (n, t) => say(`${Math.round(n / t * 100)}%`), onWait: () => say('(OPEN-METEO RATE LIMIT: WAITING A MINUTE)') });
+  const F = new Array(PTS.length).fill(null); keep.forEach((p, k) => { F[p] = got[k]; });
+  try { await fcache?.put(FKEY, new Response(JSON.stringify(F), { headers: { 'x-at': String(Date.now()), 'content-type': 'application/json' } })); } catch { /* too big or blocked */ }
   return F;
+}
+async function loadForcing(use) {
+  const s = await savedForcing();
+  if (s && s.F.find(Boolean)?.time?.includes(`${today}T00:00`)) {
+    use(s.F);
+    if (Date.now() - s.at > 3 * 3600e3) fetchFresh(true).then((F) => { use(F); status(''); }, () => status(''));
+    return;
+  }
+  status('LOADING FORECAST  0%');
+  use(await fetchFresh(false)); status('');
 }
 function gradesFor(iso) {
   const Q = new Uint8Array(PTS.length * NL * 8);
   PTS.forEach(([lat], p) => {
-    const F = FORCING[p], i0 = F.time.indexOf(`${iso}T00:00`), sun = sunOf(iso, lat);
+    const F = FORCING[p]; if (!F) return; // a lowland point: not fetched
+    const i0 = F.time.indexOf(`${iso}T00:00`), sun = sunOf(iso, lat);
     if (i0 < 0) return;
     LEVELS.forEach((ft, l) => {
       const m = ft * FT, b = { ...scoreDay(F, i0, m, m, sun.s), sunS: sun.s };
@@ -288,7 +323,9 @@ map.on('click', async (ev) => {
   let body = `<b>${Math.round(ft).toLocaleString('en-US')} FT · ${comp(az)} ${Math.round(sl)}°</b><br>`;
   if (FORCING) {
     const j = Math.round(clamp((ev.latlng.lat - G.lat0) / G.d, 0, G.nlat - 1)), i = Math.round(clamp((ev.latlng.lng - G.lon0) / G.d, 0, G.nlon - 1)), p = j * G.nlon + i;
-    const F = FORCING[p], i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, ev.latlng.lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s };
+    const F = FORCING[p];
+    if (!F) { L.popup({ maxWidth: 360 }).setLatLng(ev.latlng).setContent(body + '<span style="color:#8e9db2">lowland: no forecast fetched here (no terrain above 3,000 ft nearby)</span>').openOn(map); return; }
+    const i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, ev.latlng.lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s };
     const q = gradeBand(b)[Math.round(az / 45) % 8];
     const label = (q >= 0.38 ? '<span style="color:#4deb85">GOOD</span>' : q >= 0.22 ? '<span style="color:#ffb048">FAIR</span>' : 'POOR')
       + (sl < 22 ? ' <span style="color:#8e9db2">(gentler than 22°: not shaded)</span>' : sl > 45 ? ' <span style="color:#8e9db2">(steeper than 45°: not shaded)</span>' : '');
@@ -304,6 +341,6 @@ map.on('click', async (ev) => {
 
 // ---------- Go.
 setDay(day);
-loadForcing().then((F) => { FORCING = F; status(''); setDay(day); }, (e) => status(`FORECAST FAILED: ${e.message}`));
+loadForcing((F) => { FORCING = F; setDay(day); }).catch((e) => status(`FORECAST FAILED: ${e.message}`));
 </script>
 </body></html>

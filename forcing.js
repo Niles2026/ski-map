@@ -19,7 +19,12 @@
       let r;
       try { r = await fetch(url); } catch (e) { if (i >= 5) throw e; await sleep(2000 * (i + 1)); continue; }
       if (r.ok) { const j = await r.json(); return Array.isArray(j) ? j : [j]; }
-      if (r.status === 429 && i < 15) { onWait?.(); await sleep(61000); continue; }
+      if (r.status === 429) {
+        const why = (await r.text().catch(() => '')).toLowerCase();
+        // The per-minute limit passes in a minute; the hourly and daily ones don't: give up and say so.
+        if (/hourly|daily/.test(why)) throw new Error(/daily/.test(why) ? 'Open-Meteo daily limit reached (free tier): try again tomorrow' : 'Open-Meteo hourly limit reached (free tier): try again within the hour');
+        if (i < 15) { onWait?.(); await sleep(61000); continue; }
+      }
       throw new Error(`Open-Meteo ${r.status}: ${(await r.text()).slice(0, 120)}`);
     }
   }
