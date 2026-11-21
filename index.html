@@ -7,6 +7,8 @@
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 </style>
 <script src="routes.js"></script>
+<script src="model.js"></script>
+<script src="forcing.js"></script>
 </head>
 <body>
 <canvas id="gl"></canvas>
@@ -14,7 +16,8 @@
 <script>
 // PNW ski forecast wallpaper.
 // Terrain: AWS Terrain Tiles (Terrarium; USGS 3DEP in the US), lit and analysed per pixel on the GPU (slope, aspect, elevation).
-// Forecast: ECMWF IFS ensemble (51 runs, 15 days) from Open-Meteo, scored per region, elevation band and aspect.
+// Forecast: NBM precipitation with the HRRR/GFS temperature profile, from Open-Meteo (forcing.js), scored per region,
+// elevation band and aspect with Kuchera snow-to-liquid ratios (model.js).
 // Each of the next 12 days: fly to the day's best region, a storm front crosses it and lights the slopes that ski best
 // (green), or the least bad ones on a poor day (amber), with the date, region, band, aspects and snow called out.
 // URL options: ?speed=4 (faster), ?t=40 (start at second 40), ?still (draw one frame), ?fps=30.
@@ -316,93 +319,37 @@ function frameFor(F, mid, routes) {
   return { c, c2: offLL({ lat: c[0], lon: c[1] }, [0.6, -0.2]), mark: llOf(...mk) };
 }
 
-// ---------- Forecast: ECMWF ensemble, every run scored per band; the band with the best mean score is the day's pick.
+// ---------- Forecast: NBM precipitation with the HRRR/GFS temperature profile (forcing.js), scored per band by model.js;
+// the band with the best score is the day's pick.
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
 async function fetchForecast() {
   if (q.has('demo')) return demoForecast();
-  const url = 'https://ensemble-api.open-meteo.com/v1/ensemble?latitude=' + AREAS.map((a) => a.lat) + '&longitude=' + AREAS.map((a) => a.lon)
-    + '&hourly=precipitation,temperature_850hPa,wind_speed_850hPa,wind_direction_850hPa,cloud_cover&models=ecmwf_ifs025&past_days=5&forecast_days=14&timezone=' + encodeURIComponent(TZ);
-  const r = await fetch(url); if (!r.ok) throw new Error(`forecast ${r.status}`);
-  const j = await r.json(); return Array.isArray(j) ? j : [j];
+  return SkiForcing.fetchForcing(AREAS.map((a) => [a.lat, a.lon]), { start: addDays(today(), -5), end: addDays(today(), NDAYS), tz: TZ });
 }
 // ?demo: a made-up storm cycle (for seeing the green): warm SW onset that cools to NW flow, then clearing; repeats every 4 days.
 function demoForecast() {
-  const d0 = today(), hours = 24 * 16, time = [], hr = { precipitation: [], temperature_850hPa: [], wind_speed_850hPa: [], wind_direction_850hPa: [], cloud_cover: [] };
+  const d0 = today(), hours = 24 * (NDAYS + 6), F = { time: [], P: [], cloud: [], pop: [], fl: [], t850: [], t700: [], t500: [], z850: [], z700: [], z500: [], ws850: [], wd850: [], ws700: [], wd700: [] };
   for (let i = 0; i < hours; i++) {
-    time.push(`${addDays(d0, Math.floor(i / 24) - 1)}T${String(i % 24).padStart(2, '0')}:00`);
-    const c = ((i - 24) / 24 + 4) % 4;                       // position in the 4-day cycle
-    const storm = c > 0.5 && c < 2.2, f = clamp((c - 0.5) / 1.7, 0, 1);
-    hr.precipitation.push(storm ? 1.6 + Math.sin(f * Math.PI) * 1.8 : 0);
-    hr.temperature_850hPa.push(storm ? 1 - 11 * f : c < 0.5 ? -2 : -8 + (c - 2.2) * 2);
-    hr.wind_direction_850hPa.push(storm ? 225 + 90 * f : 300); hr.wind_speed_850hPa.push(storm ? 45 - 20 * f : 15);
-    hr.cloud_cover.push(storm ? 100 : c < 3 ? 10 : 60);
+    F.time.push(addDays(d0, Math.floor(i / 24) - 5) + 'T' + String(i % 24).padStart(2, '0') + ':00');
+    const c = ((i - 120) / 24 + 4) % 4, storm = c > 0.5 && c < 2.2, f = clamp((c - 0.5) / 1.7, 0, 1);
+    const t = storm ? 1 - 11 * f : c < 0.5 ? -2 : -8 + (c - 2.2) * 2;
+    F.P.push(storm ? 1.6 + Math.sin(f * Math.PI) * 1.8 : 0); F.cloud.push(storm ? 100 : c < 3 ? 10 : 60); F.pop.push(storm ? 90 : 10);
+    F.t850.push(t); F.t700.push(t - 10); F.t500.push(t - 30); F.z850.push(1450); F.z700.push(3000); F.z500.push(5600); F.fl.push(1450 + t / 0.0065);
+    F.wd850.push(storm ? 225 + 90 * f : 300); F.ws850.push(storm ? 45 - 20 * f : 15); F.wd700.push(storm ? 225 + 90 * f : 300); F.ws700.push(storm ? 60 - 25 * f : 25);
   }
-  return AREAS.map((A, ai) => ({ hourly: { time, ...Object.fromEntries(Object.entries(hr).map(([k, v]) => [k, v.map((x) => x * (k === 'precipitation' ? 1 - ai * 0.07 : 1))])) } }));
+  return AREAS.map((A, ai) => ({ ...F, P: F.P.map((x) => x * (1 - ai * 0.07)) }));
 }
-// One run, one band, one day. Snow level from the 850 hPa temperature (freezing level ≈ 1450 m + T850 / 6.2 °C per km, snow 300 m below).
-// How much the sun can do to the snow that day: its noon height at that date and latitude. Near the winter solstice
-// at 47°N it's only ~19–21° up and barely touches the snow (0); ~35° (late Feb) is half; ~50° (April) and up is full.
-function sunOf(iso, lat) {
-  const d = new Date(iso + 'T12:00:00Z'), doy = Math.round((d - Date.UTC(d.getUTCFullYear(), 0, 0)) / 864e5);
-  const alt = 90 - lat + 23.44 * Math.sin(2 * Math.PI * (284 + doy) / 365);
-  return { alt, s: clamp((alt - 21) / 28, 0, 1) };
-}
-function scoreRun(h, sfx, i0, lo, hi, sunS) {
-  const mid = (lo + hi) / 2, v = (k, i) => h[k + sfx]?.[i];
-  const snowHrs = []; let water = 0, rain = 0, wu = 0, wv = 0, ws = 0;
-  for (let i = i0 - 10; i < i0 + 14; i++) {
-    const P = v('precipitation', i); if (P == null || P <= 0.05) continue;
-    const t8 = v('temperature_850hPa', i) ?? 0, fl = 1450 + t8 / 0.0062, f = clamp((mid - (fl - 300)) / 300 + 0.5, 0, 1), s = P * f;
-    const t = t8 - 0.0062 * (mid - 1450); // at the band's height (850 hPa is ~1,450 m), which sets how fluffy the snow is
-    water += s; rain += P - s;
-    if (s > 0) snowHrs.push([s, t]);
-    const wd = v('wind_direction_850hPa', i), sp = v('wind_speed_850hPa', i);
-    if (wd != null && sp != null && s > 0) { wu += Math.sin(wd * D2R) * s; wv += Math.cos(wd * D2R) * s; ws += sp * s; }
-  }
-  let tMean = 0, early = 0, late = 0, ew = 0, lw = 0, acc = 0;
-  for (const [s, t] of snowHrs) { tMean += t * s; if (acc + s / 2 < water / 2) { early += t * s; ew += s; } else { late += t * s; lw += s; } acc += s; }
-  tMean = water > 0 ? tMean / water : 0;
-  const rsu = ew > 0 && lw > 0 ? late / lw - early / ew : 0;      // negative: cooled as it snowed (right-side-up)
-  const slr = clamp(7 + (-tMean - 1) * 0.95, 6, 18), depth = water * slr / 10;  // cm
-  let cloud = 0, cn = 0, dayP = 0, dayT = -99;
-  for (let i = i0 + 9; i < i0 + 15; i++) { const c = v('cloud_cover', i); if (c != null) { cloud += c; cn++; } dayP += v('precipitation', i) ?? 0; dayT = Math.max(dayT, v('temperature_850hPa', i) ?? -99); }
-  cloud = cn ? cloud / cn : 60;
-  const windKmh = water > 0 ? ws / water : 0;
-  const daySnowLine = 1450 + dayT / 0.0062 - 300;
-  // Storm total: fresh snow back to the last full dry day (24 h without precipitation), at most 5 days, each hour at
-  // its own snow-to-liquid ratio. No settlement: it's what fell, not the depth you'd measure.
-  let stormCm = 0;
-  for (let i = i0 + 13, dry = 0; i >= Math.max(0, i0 + 13 - 120) && dry < 24; i--) {
-    const P = v('precipitation', i); if (P == null) break;
-    if (P <= 0.1) { dry++; continue; } dry = 0;
-    const t8 = v('temperature_850hPa', i) ?? 0, f = clamp((mid - (1450 + t8 / 0.0062 - 300)) / 300 + 0.5, 0, 1), t = t8 - 0.0062 * (mid - 1450);
-    stormCm += P * f * clamp(7 + (-t - 1) * 0.95, 6, 18) / 10;
-  }
-  // Density: 12:1 (8%) or drier is full marks, Cascade-typical 9:1 (11%) about half, 6:1 (17%) cement.
-  // Snow that counts: the last 24 h, plus half of what fell earlier in the storm (it has settled some, but it's there).
-  const fresh = depth + 0.5 * Math.max(0, stormCm - depth);
-  const score = (1 - Math.exp(-fresh / 22)) * clamp((slr - 5) / 7, 0.3, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
-    * (rain > 4 ? 0.25 : rain > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1) * (daySnowLine > mid && cloud < 50 ? 1 - 0.08 - 0.17 * sunS : 1); // above freezing and clear: warms the snow, more so with a high sun
-  return { score, depth, slr, rsu, rain, wu, wv, windKmh, cloud, dayP, daySnowLine, stormCm: Math.max(stormCm, depth) };
-}
-const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+const { sunOf, scoreDay, grade, angDiff } = SkiModel;
 function analyse(fc) {
   const day0 = today();
-  if (fc[0].hourly.time.indexOf(`${day0}T00:00`) < 10) throw new Error(`forecast doesn't start before ${day0}`);
-  const runs =Object.keys(fc[0].hourly).filter((k) => k === 'precipitation' || k.startsWith('precipitation_member')).map((k) => k.slice('precipitation'.length));
+  if (fc[0].time.indexOf(day0 + 'T00:00') < 10) throw new Error('forecast doesn\'t start before ' + day0);
   const days = [];
   for (let d = 0; d < NDAYS; d++) {
     const per = AREAS.map((A, ai) => {
-      const h = fc[ai].hourly, i0 = h.time.indexOf(`${day0}T00:00`) + 24 * d, sun = sunOf(addDays(day0, d), A.lat);
+      const F = fc[ai], i0 = F.time.indexOf(day0 + 'T00:00') + 24 * d, sun = sunOf(addDays(day0, d), A.lat);
       const bands = A.bands.map(([lo, hi], bi) => {
-        const rs = runs.map((sfx) => scoreRun(h, sfx, i0, lo * FT, hi * FT, sun.s));
-        const mean = (f) => rs.reduce((s, r) => s + f(r), 0) / rs.length;
-        const sc = mean((r) => r.score), depthIn = median(rs.map((r) => r.depth)) / 2.54;
-        const slr = median(rs.map((r) => r.slr));
-        return { bi, lo, hi, score: sc + bi * 1e-4, depthIn, slr: Math.round(slr), dens: Math.round(100 / slr), stormIn: median(rs.map((r) => r.stormCm)) / 2.54, rsu: median(rs.map((r) => r.rsu)),
-          rain: median(rs.map((r) => r.rain)), pGood: rs.filter((r) => r.score >= 0.45 && (r.depth >= 10 || r.stormCm >= 15)).length / rs.length,
-          windFrom: (Math.atan2(mean((r) => r.wu), mean((r) => r.wv)) / D2R + 360) % 360, windKmh: mean((r) => r.windKmh),
-          sunS: sun.s, sunAlt: sun.alt, cloud: mean((r) => r.cloud), dayP: mean((r) => r.dayP), daySnowLine: mean((r) => r.daySnowLine), anyWind: mean((r) => Math.hypot(r.wu, r.wv)) > 0.05 };
+        const b = scoreDay(F, i0, lo * FT, hi * FT, sun.s);
+        return { ...b, sunS: sun.s, sunAlt: sun.alt, bi, lo, hi, score: b.score + bi * 1e-4 };
       });
       const best = bands.reduce((a, b) => (b.score > a.score ? b : a));
       return { A, ai, bands, ...pick(A, bands, best), q: grade(bands) };
@@ -434,23 +381,7 @@ function pick(A, bands, best) {
   if (b.anyWind && b.windKmh >= 35) return { ...r, band: bands[0], c: lee, hw: 90, slope: [15, 30], note: 'sheltered trees, out of the wind' };
   return { ...r, band: b, c: 0, hw: 70, slope: [20, 35], note: 'shaded north aspects keep the older snow' };
 }
-// Every band and aspect graded for the day (0–1; ~0.22 up is amber, ~0.4 up green): the band's snow score, then
-// per aspect — windward faces scoured and lee faces loaded when it blew, south faces crusted by a sunny day, north kept cold.
-// On a day where nothing reaches amber, the best of it is lifted to amber: that's the least bad.
-const angDiff = (a, b) => Math.abs((((a - b) % 360) + 540) % 360 - 180);
-function grade(bands) {
-  const q = [];
-  for (const b of bands) for (let s = 0; s < 8; s++) {
-    const az = s * 45; let m = 1;
-    if (b.anyWind && b.windKmh >= 20) { const d = angDiff(az, b.windFrom); m *= d < 50 ? 0.55 : d > 120 ? 1.15 : 1; }
-    if (b.cloud < 50) { const d = angDiff(az, 180), s = b.sunS ?? 1; m *= d < 60 ? 1 - 0.35 * s : d > 120 ? 1 + 0.1 * s : 1; }
-    if (b.rain > 3) m *= 0.5;
-    q.push(clamp(b.score * m, 0, 1));
-  }
-  const top = Math.max(...q);
-  if (top < 0.22 && top > 0) for (let i = 0; i < q.length; i++) q[i] = q[i] >= top * 0.75 ? 0.25 + 0.06 * (q[i] / top) : 0;
-  return q;
-}
+// Grading per band and aspect: SkiModel.grade (model.js).
 function circMean(a, wa, b, wb) { const x = Math.sin(a * D2R) * wa + Math.sin(b * D2R) * wb, y = Math.cos(a * D2R) * wa + Math.cos(b * D2R) * wb; return (Math.atan2(x, y) / D2R + 360) % 360; }
 function addDays(iso, n) { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
 
@@ -495,7 +426,7 @@ function drawLoading() {
   o2.fillText(`LOADING TERRAIN  ${tilesWanted ? Math.round(tilesDone / tilesWanted * 100) : 0}%`, 110 * K, H - 90 * K);
   if (fcError && !DAYS) { o2.fillStyle = 'rgba(255,140,140,0.8)'; o2.fillText(`NO FORECAST: ${fcError.message}`, 110 * K, H - 60 * K); }
 }
-if (!DAYS) { drawLoading(); throw new Error('No forecast available (Open-Meteo ensemble API unreachable, none saved).'); }
+if (!DAYS) { drawLoading(); throw new Error('No forecast available (Open-Meteo unreachable, none saved).'); }
 
 const feat = (d) => DAYS[((d % NDAYS) + NDAYS) % NDAYS].feat;
 // Timeline: a slow pan down the range calling out the regions, then each day at one spot, sunrise to dark.
@@ -629,7 +560,7 @@ function overlay(cam) {
   // Sources and age, bottom right.
   font(500, 11, 2); o2.textAlign = 'right'; o2.fillStyle = 'rgba(140,155,175,0.45)'; o2.shadowBlur = 0;
   const age = updated ? `UPDATED ${updated.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}${fcError ? ' (OFFLINE)' : ''}` : '';
-  o2.fillText(`FORECAST ECMWF ENSEMBLE, 51 RUNS (OPEN-METEO)  ·  TERRAIN USGS 3DEP  ·  ${age}`, W - 60 * K, H - 40 * K);
+  o2.fillText(`FORECAST NBM + HRRR/GFS (OPEN-METEO) · KUCHERA SLR  ·  TERRAIN USGS 3DEP  ·  ${age}`, W - 60 * K, H - 40 * K);
   o2.restore();
 }
 const fmtIn = (i) => (i < 1 ? 'TRACE' : `${Math.round(i)}"`);
@@ -664,7 +595,7 @@ function callout(cam, al) {
   // New in the last 24 h, the storm's total so far, and how fluffy it is (snow-to-liquid ratio, and the same as % water).
   const snow = [`+${fmtIn(r.depthIn)} IN 24 HR`, r.stormIn >= 1 ? `${fmtIn(r.stormIn)} STORM TOTAL` : '', r.depthIn >= 1 || r.stormIn >= 1 ? `SLR ${r.slr}:1 (${r.dens}%)` : ''];
   const line3 = r.rating === 'good'
-    ? [...snow, rsu, `${Math.round(r.pGood * 100)}% OF RUNS`].filter(Boolean).join('  ·  ')
+    ? [...snow, rsu, r.pGood > 0 ? `${Math.round(r.pGood * 100)}% CHANCE` : ''].filter(Boolean).join('  ·  ')
     : ['LEAST BAD', ...(r.depthIn >= 1 || r.stormIn >= 1 ? snow : [])].filter(Boolean).join('  ·  ');
   o2.fillText(line3, tx, ty + 102 * K);
   font(400, 16, 2); o2.fillStyle = 'rgba(190,202,218,0.85)';

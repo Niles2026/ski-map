@@ -1,0 +1,247 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ski Map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  html, body, #map { margin: 0; height: 100%; background: #070a10; }
+  .leaflet-container { background: #070a10; font-family: Inter, 'Segoe UI', sans-serif; }
+  #hud { position: absolute; left: 28px; top: 20px; z-index: 1000; color: #eef2f8; text-shadow: 0 1px 10px #000, 0 0 3px #000; }
+  #hud .wd { font: 500 14px Inter, sans-serif; letter-spacing: 6px; color: #aab9cd; pointer-events: none; }
+  #hud .md { font: 300 60px Inter, sans-serif; letter-spacing: 2px; line-height: 1.05; pointer-events: none; }
+  #hud .sub { font: 500 11px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; margin-top: 6px; pointer-events: none; }
+  #days { display: flex; gap: 5px; margin-top: 14px; }
+  #days button { font: 600 11px Inter, sans-serif; letter-spacing: 1.5px; color: #aab9cd; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 6px 8px; cursor: pointer; min-width: 44px; }
+  #days button small { display: block; font-weight: 400; color: #6f7d90; letter-spacing: 1px; margin-top: 2px; }
+  #days button.on { color: #fff; border-color: #8e9db2; background: #1a2230; }
+  #days button:hover { border-color: #56657a; }
+  #status { position: absolute; left: 50%; top: 20px; transform: translateX(-50%); z-index: 1000; font: 500 12px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 14px; display: none; }
+  #legend { position: absolute; left: 28px; bottom: 26px; z-index: 1000; color: #cfd8e6; font: 500 11px Inter, sans-serif; letter-spacing: 2px; pointer-events: none; text-shadow: 0 1px 8px #000; }
+  #legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin: 0 8px -2px 0; }
+  #legend div { margin-top: 6px; }
+  .peak { white-space: nowrap; color: #eef2f8; font: 600 11px Inter, sans-serif; letter-spacing: 1.6px; text-shadow: 0 0 3px #000, 0 0 8px #000, 0 0 14px #000; pointer-events: none; }
+  .peak .t { display: inline-block; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 8px solid #f2f5fa; margin-right: 6px; }
+  .peak .e { font-weight: 400; color: #aab9cd; margin-left: 6px; letter-spacing: 1px; }
+  .peak.big { font-size: 13px; }
+  .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: #0e141e; color: #e8eef8; box-shadow: 0 4px 20px #000a; }
+  .leaflet-popup-content { font: 400 12px Inter, sans-serif; letter-spacing: 0.4px; line-height: 1.65; margin: 12px 16px; }
+  .leaflet-popup-content b { font-weight: 600; letter-spacing: 1.5px; }
+  .leaflet-control-attribution { background: #070a10cc !important; color: #6f7d90 !important; font: 10px Inter, sans-serif; }
+  .leaflet-control-attribution a { color: #8e9db2 !important; }
+  .leaflet-control-zoom a { background: #0e141e !important; color: #cfd8e6 !important; border-color: #1c2533 !important; }
+</style>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="model.js"></script>
+<script src="forcing.js"></script>
+<script src="peaks.js"></script>
+</head>
+<body>
+<div id="map"></div>
+<div id="hud"><div class="wd" id="wd"></div><div class="md" id="md"></div><div class="sub">WASHINGTON  ·  NBM + HRRR/GFS  ·  KUCHERA SLR</div><div id="days"></div></div>
+<div id="status"></div>
+<div id="legend">
+  <div><i style="background:#4deb85"></i>GOOD</div>
+  <div><i style="background:#ffb048"></i>FAIR</div>
+  <div style="color:#8e9db2">SLOPES 22–45° · BY ELEVATION AND ASPECT · CLICK FOR DETAIL · ALT+1…9, 0, −, = FOR DAYS</div>
+</div>
+<script>
+// Ski map: Washington, any of the next 12 days, graded by the wallpaper's model (model.js) on NBM + HRRR/GFS forcing
+// (forcing.js) at every 500 ft and 8 aspects on a 0.25° grid; terrain from AWS Terrain Tiles (USGS 3DEP), shaded and
+// graded per pixel here. The forecast is kept for 3 hours (browser cache), so reopening is quick.
+const { sunOf, scoreDay, gradeBand, clamp, D2R } = SkiModel;
+const FT = 0.3048, WORLD = 40075016.686, TZ = 'America/Los_Angeles', NDAYS = 12;
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const comp = (a) => COMPASS[Math.round((((a % 360) + 360) % 360) / 45) % 8];
+const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const today = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+const status = (t) => { const s = document.getElementById('status'); s.textContent = t || ''; s.style.display = t ? 'block' : 'none'; };
+
+// Grid and levels.
+const G = { lat0: 45.5, lon0: -124.75, d: 0.25, nlat: 15, nlon: 33 };
+const PTS = []; for (let j = 0; j < G.nlat; j++) for (let i = 0; i < G.nlon; i++) PTS.push([G.lat0 + j * G.d, G.lon0 + i * G.d]);
+const LEVELS = []; for (let f = 1000; f <= 14000; f += 500) LEVELS.push(f);
+const NL = LEVELS.length, L0 = LEVELS[0], LD = 500;
+
+// ---------- Day picker (remembers the last day picked; first time, next Wednesday).
+const DAYS = Array.from({ length: NDAYS }, (_, i) => addDays(today, i));
+let day = (() => { try { const s = localStorage.getItem('ski-map-day'); if (DAYS.includes(s)) return s; } catch { /* none */ }
+  const d = new Date(today + 'T12:00:00Z'); return addDays(today, ((3 - d.getUTCDay()) + 7) % 7 || 7); })();
+const btns = DAYS.map((iso, i) => {
+  const d = new Date(iso + 'T12:00:00Z'), b = document.createElement('button');
+  b.innerHTML = `${d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }).toUpperCase()}<small>${d.getUTCDate()}</small>`;
+  b.title = `Alt+${i < 9 ? i + 1 : ['0', '−', '='][i - 9]}`; b.onclick = () => setDay(iso);
+  document.getElementById('days').append(b); return b;
+});
+// In the desktop app, Alt+day is a system-wide hotkey (for the wallpaper), so it arrives as an event here too.
+window.__TAURI__?.event?.listen('goto-day', (e) => { const n = +e.payload; if (n >= 1 && n <= NDAYS) setDay(DAYS[n - 1]); });
+addEventListener('keydown', (e) => {
+  if (!e.altKey || e.ctrlKey || e.shiftKey) return;
+  const n = { Digit0: 10, Minus: 11, Equal: 12 }[e.code] ?? (/^Digit[1-9]$/.test(e.code) ? +e.code.slice(5) : 0);
+  if (n) { e.preventDefault(); setDay(DAYS[n - 1]); }
+});
+
+// ---------- Forecast for the grid (cached 3 h), then each day's grades: point × level × aspect, 0–255.
+let FORCING = null, QDAY = null;
+async function loadForcing() {
+  const key = `https://ski-map.local/forcing/${today}`;
+  let cache = null; try { cache = await caches.open('ski-forcing'); } catch { /* no cache */ }
+  try { const r = cache && await cache.match(key); if (r && Date.now() - +r.headers.get('x-at') < 3 * 3600e3) return await r.json(); } catch { /* refetch */ }
+  status('LOADING FORECAST  0%');
+  // 14 days (2 back for storm totals, 12 ahead): past 14 days Open-Meteo charges double.
+  const F = await SkiForcing.fetchForcing(PTS, { start: addDays(today, -2), end: addDays(today, NDAYS - 1), tz: TZ,
+    onProgress: (n, t) => status(`LOADING FORECAST  ${Math.round(n / t * 100)}%`), onWait: () => status('OPEN-METEO RATE LIMIT: WAITING A MINUTE') });
+  try { await cache?.put(key, new Response(JSON.stringify(F), { headers: { 'x-at': String(Date.now()), 'content-type': 'application/json' } })); } catch { /* too big or blocked */ }
+  return F;
+}
+function gradesFor(iso) {
+  const Q = new Uint8Array(PTS.length * NL * 8);
+  PTS.forEach(([lat], p) => {
+    const F = FORCING[p], i0 = F.time.indexOf(`${iso}T00:00`), sun = sunOf(iso, lat);
+    if (i0 < 0) return;
+    LEVELS.forEach((ft, l) => {
+      const m = ft * FT, b = { ...scoreDay(F, i0, m, m, sun.s), sunS: sun.s };
+      gradeBand(b).forEach((v, a) => { Q[(p * NL + l) * 8 + a] = Math.round(v * 255); });
+    });
+  });
+  return Q;
+}
+function setDay(iso) {
+  day = iso; try { localStorage.setItem('ski-map-day', iso); } catch { /* fine */ }
+  btns.forEach((b, i) => b.classList.toggle('on', DAYS[i] === iso));
+  const d = new Date(iso + 'T12:00:00Z');
+  document.getElementById('wd').textContent = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
+  document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
+  if (FORCING) { QDAY = gradesFor(iso); terrain?.redraw(); }
+  map?.closePopup();
+}
+
+// Grade (0–1) at a place, elevation and aspect: bilinear across the grid, linear between levels and aspect sectors.
+function gridW(lat, lon) {
+  const fj = clamp((lat - G.lat0) / G.d, 0, G.nlat - 1.001), fi = clamp((lon - G.lon0) / G.d, 0, G.nlon - 1.001);
+  const j = Math.floor(fj), i = Math.floor(fi), v = fj - j, u = fi - i;
+  return [[j * G.nlon + i, (1 - u) * (1 - v)], [j * G.nlon + i + 1, u * (1 - v)], [(j + 1) * G.nlon + i, (1 - u) * v], [(j + 1) * G.nlon + i + 1, u * v]];
+}
+function gradeAt(W, ft, az) {
+  const fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l;
+  const fa = (((az % 360) + 360) % 360) / 45, s0 = Math.floor(fa) % 8, s1 = (s0 + 1) % 8, wa = fa - Math.floor(fa);
+  let q = 0;
+  for (const [p, w] of W) {
+    if (!w) continue;
+    const o0 = (p * NL + l) * 8, o1 = o0 + 8;
+    q += w * ((QDAY[o0 + s0] * (1 - wa) + QDAY[o0 + s1] * wa) * (1 - wl) + (QDAY[o1 + s0] * (1 - wa) + QDAY[o1 + s1] * wa) * wl);
+  }
+  return q / 255;
+}
+
+// ---------- Terrain tiles (shared cache with the wallpaper), shaded and graded.
+let tileCache = null; caches.open('terrarium-v1').then((c) => { tileCache = c; }, () => {});
+async function terrarium(z, x, y) {
+  const url = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+  let res = null; try { res = tileCache && await tileCache.match(url); } catch { res = null; }
+  if (!res) { res = await fetch(url); if (!res.ok) throw new Error(res.status); tileCache?.put(url, res.clone()).catch(() => {}); }
+  const bmp = await createImageBitmap(await res.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  const c = new OffscreenCanvas(256, 256), x2 = c.getContext('2d', { willReadFrequently: true }); x2.drawImage(bmp, 0, 0); bmp.close();
+  const d = x2.getImageData(0, 0, 256, 256).data, E = new Float32Array(65536);
+  for (let i = 0, j = 0; i < 65536; i++, j += 4) E[i] = d[j] * 256 + d[j + 1] + d[j + 2] / 256 - 32768;
+  return E;
+}
+const tile2lat = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) / D2R;
+const tile2lon = (x, z) => x / 2 ** z * 360 - 180;
+const SUN = (() => { const az = 315 * D2R, alt = 35 * D2R; return [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)]; })();
+const GREEN = [0.30, 0.92, 0.52], AMBER = [1.0, 0.69, 0.28];
+const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+const Terrain = L.GridLayer.extend({
+  createTile(c, done) {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+    c = { x: c.x, y: c.y, z: Math.round(c.z) }; // the elevation tiles only exist at whole zooms
+    terrarium(c.z, c.x, c.y).then((E) => {
+      const g = cv.getContext('2d'), img = g.createImageData(256, 256), px = img.data, Q = QDAY;
+      const ex = c.z <= 9 ? 3 : c.z <= 11 ? 2 : 1.4;
+      // Zoomed out a pixel averages a lot of ground and slopes read gentler: lower the bar to match (22° from zoom 12).
+      const s0 = [6, 9, 13, 17, 20][c.z - 7] ?? 22, s1 = s0 - 3;
+      for (let r = 0; r < 256; r++) {
+        const lat = tile2lat(c.y + (r + 0.5) / 256, c.z), cell = WORLD * Math.cos(lat * D2R) / (256 * 2 ** c.z);
+        const rm = Math.max(0, r - 1), rp = Math.min(255, r + 1);
+        let W = null, wLon = -999;
+        for (let k = 0; k < 256; k++) {
+          const km = Math.max(0, k - 1), kp = Math.min(255, k + 1), e = E[r * 256 + k];
+          const gx = (E[r * 256 + kp] - E[r * 256 + km]) / ((kp - km) * cell), gy = (E[rp * 256 + k] - E[rm * 256 + k]) / ((rp - rm) * cell);
+          const nl = Math.hypot(gx * ex, gy * ex, 1), nx = -gx * ex / nl, ny = gy * ex / nl, nz = 1 / nl;
+          const lit = clamp(0.5 + (nx * SUN[0] + ny * SUN[1] + nz * SUN[2] - SUN[2]) * 2.4, 0, 1), sh0 = 0.03 + 0.17 * lit * lit;
+          let R = 0.027 + 0.58 * sh0, Gc = 0.039 + 0.70 * sh0, B = 0.063 + 0.95 * sh0;
+          const sl = Math.atan(Math.hypot(gx, gy)) / D2R;
+          if (Q && sl > s1 && sl < 49 && e > 150) {
+            const lon = tile2lon(c.x + (k + 0.5) / 256, c.z);
+            if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
+            const q = gradeAt(W, e / FT, (Math.atan2(-gx, gy) / D2R + 360) % 360);
+            const gq = sstep(0.32, 0.44, q), a = sstep(0.18, 0.25, q) * sstep(s1, s0 + 2, sl) * (1 - sstep(43, 49, sl)) * (0.42 + 0.43 * gq);
+            if (a > 0) {
+              const sh = 0.22 + 0.9 * lit;
+              R += ((AMBER[0] + (GREEN[0] - AMBER[0]) * gq) * sh - R) * a; Gc += ((AMBER[1] + (GREEN[1] - AMBER[1]) * gq) * sh - Gc) * a; B += ((AMBER[2] + (GREEN[2] - AMBER[2]) * gq) * sh - B) * a;
+            }
+          }
+          const o = (r * 256 + k) * 4; px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255;
+        }
+      }
+      g.putImageData(img, 0, 0); done(null, cv);
+    }, (e) => done(e, cv));
+    return cv;
+  },
+});
+
+const map = L.map('map', { minZoom: 7, maxZoom: 17, zoomSnap: 1 }).fitBounds([[45.55, -124.8], [49.0, -116.9]]);
+map.zoomControl.setPosition('topright');
+const terrain = new Terrain({ maxNativeZoom: 15, maxZoom: 17, minZoom: 7, keepBuffer: 4,
+  attribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
+
+// ---------- Peaks by isolation: the dominant ones zoomed out, more as you zoom in.
+const peakLayer = L.layerGroup().addTo(map), PEAKS = window.PEAKS ?? [];
+// Zoomed out, only high ones (an isolated low hill in the Columbia Basin isn't a ski peak); most important first,
+// and a label that would overlap one already placed is skipped.
+const ISO = { 7: 45, 8: 25, 9: 12, 10: 6, 11: 3.5, 12: 2, 13: 1.5 }, MINFT = { 7: 5500, 8: 4500, 9: 3000, 10: 2000, 11: 0, 12: 0, 13: 0 };
+function drawPeaks() {
+  peakLayer.clearLayers();
+  const z = clamp(Math.floor(map.getZoom()), 7, 13), min = ISO[z], b = map.getBounds().pad(0.1);
+  const panel = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return [r.left - 10, r.top - 10, r.right + 10, r.bottom + 10]; };
+  const boxes = [panel('hud'), panel('legend')]; // labels stay out from under the date panel and legend
+  for (const [n, lat, lon, ft, iso] of PEAKS) { // already sorted by isolation
+    if (iso < min || ft < MINFT[z] || !b.contains([lat, lon])) continue;
+    const big = iso >= min * 3, p = map.latLngToContainerPoint([lat, lon]), w = (n.length + 10) * (big ? 9 : 7.6), box = [p.x - 6, p.y - 12, p.x + w, p.y + 8];
+    if (boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
+    boxes.push(box);
+    peakLayer.addLayer(L.marker([lat, lon], { interactive: false, icon: L.divIcon({ className: '', iconSize: [0, 0], iconAnchor: [5, 8],
+      html: `<div class="peak${big ? ' big' : ''}"><span class="t"></span>${n.toUpperCase()}<span class="e">${ft.toLocaleString('en-US')} FT</span></div>` }) }));
+  }
+}
+map.on('zoomend moveend', drawPeaks); drawPeaks();
+
+// ---------- Click: the model at that exact spot (nearest forecast point, that elevation and aspect).
+map.on('click', async (ev) => {
+  const z = 14, n = 2 ** z, fx = (ev.latlng.lng + 180) / 360 * n, sy = Math.sin(ev.latlng.lat * D2R), fy = (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n;
+  const tx = Math.floor(fx), ty = Math.floor(fy), px = clamp(Math.floor((fx - tx) * 256), 1, 254), py = clamp(Math.floor((fy - ty) * 256), 1, 254);
+  let E; try { E = await terrarium(z, tx, ty); } catch { return; }
+  const cell = WORLD * Math.cos(ev.latlng.lat * D2R) / (256 * n), e = E[py * 256 + px];
+  const gx = (E[py * 256 + px + 1] - E[py * 256 + px - 1]) / (2 * cell), gy = (E[(py + 1) * 256 + px] - E[(py - 1) * 256 + px]) / (2 * cell);
+  const sl = Math.atan(Math.hypot(gx, gy)) / D2R, az = (Math.atan2(-gx, gy) / D2R + 360) % 360, ft = e / FT;
+  let body = `<b>${Math.round(ft).toLocaleString('en-US')} FT · ${comp(az)} ${Math.round(sl)}°</b><br>`;
+  if (FORCING) {
+    const j = Math.round(clamp((ev.latlng.lat - G.lat0) / G.d, 0, G.nlat - 1)), i = Math.round(clamp((ev.latlng.lng - G.lon0) / G.d, 0, G.nlon - 1)), p = j * G.nlon + i;
+    const F = FORCING[p], i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, ev.latlng.lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s };
+    const q = gradeBand(b)[Math.round(az / 45) % 8];
+    const label = (q >= 0.38 ? '<span style="color:#4deb85">GOOD</span>' : q >= 0.22 ? '<span style="color:#ffb048">FAIR</span>' : 'POOR')
+      + (sl < 22 ? ' <span style="color:#8e9db2">(gentler than 22°: not shaded)</span>' : sl > 45 ? ' <span style="color:#8e9db2">(steeper than 45°: not shaded)</span>' : '');
+    const inch = (v) => (v < 1 ? 'trace' : `${Math.round(v)}"`);
+    const rsu = b.rsu < -1.5 ? ' · right-side-up' : b.rsu > 1.5 ? ' · upside-down' : '';
+    body += `${label} (${Math.round(q * 100)})<br>${inch(b.depthIn)} in 24 hr · ${inch(b.stormIn)} storm total · SLR ${b.slr}:1 (${b.dens}%)${rsu}<br>`
+      + `${b.rain > 0.2 ? `rain ${b.rain.toFixed(1)} mm · ` : ''}wind from ${comp(b.windFrom)} ${Math.round(b.windKmh * 0.621)} mph · cloud ${Math.round(b.cloud)}%`
+      + `${b.daySnowLine > 0 ? ` · snow line ${Math.round((b.daySnowLine) / FT / 100) * 100} ft by day` : ''}<br>`
+      + `<span style="color:#8e9db2">forecast point ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)</span>`;
+  } else body += '<span style="color:#8e9db2">forecast still loading</span>';
+  L.popup({ maxWidth: 360 }).setLatLng(ev.latlng).setContent(body).openOn(map);
+});
+
+// ---------- Go.
+setDay(day);
+loadForcing().then((F) => { FORCING = F; status(''); setDay(day); }, (e) => status(`FORECAST FAILED: ${e.message}`));
+</script>
+</body></html>

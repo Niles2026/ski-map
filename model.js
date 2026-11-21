@@ -1,0 +1,115 @@
+// The ski-quality model, shared by the wallpaper (index.html) and the ski map (map.html).
+// Plain script: sets globalThis.SkiModel. Its input is one location's merged hourly forcing from forcing.js
+// (NBM precipitation; HRRR then GFS temperature profile, freezing level and winds).
+(() => {
+  const D2R = Math.PI / 180;
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const angDiff = (a, b) => Math.abs((((a - b) % 360) + 540) % 360 - 180);
+
+  // How much the sun can do to the snow that day: its noon height at that date and latitude. Near the winter solstice
+  // at 47°N it's only ~19–21° up and barely touches the snow (0); ~35° (late Feb) is half; ~50° (April) and up is full.
+  function sunOf(iso, lat) {
+    const d = new Date(iso + 'T12:00:00Z'), doy = Math.round((d - Date.UTC(d.getUTCFullYear(), 0, 0)) / 864e5);
+    const alt = 90 - lat + 23.44 * Math.sin(2 * Math.PI * (284 + doy) / 365);
+    return { alt, s: clamp((alt - 21) / 28, 0, 1) };
+  }
+
+  // Temperature (°C) at height z (m) from the 850/700/500 hPa levels (their real heights when the model gives them);
+  // below 850 hPa, 6.5 °C/km warmer going down.
+  function levels(F, i) {
+    const t = [F.t850[i], F.t700[i], F.t500[i]]; if (t[0] == null) return null;
+    return [[F.z850[i] ?? 1450, t[0]], [F.z700[i] ?? 3000, t[1] ?? t[0] - 10], [F.z500[i] ?? 5600, t[2] ?? t[0] - 28]];
+  }
+  function tempAt(L, z) {
+    if (z <= L[0][0]) return L[0][1] + 0.0065 * (L[0][0] - z);
+    for (let k = 1; k < 3; k++) if (z <= L[k][0]) return L[k - 1][1] + (L[k][1] - L[k - 1][1]) * (z - L[k - 1][0]) / (L[k][0] - L[k - 1][0]);
+    return L[2][1];
+  }
+  // Kuchera snow-to-liquid ratio: from the warmest temperature between the slope and 500 hPa (a warm layer aloft
+  // makes denser snow even when it's cold at the slope). 12:1 at −2 °C; +1 per degree colder; −2 per degree warmer.
+  function kuchera(L, z) {
+    let tmax = tempAt(L, z); for (const [hz, t] of L) if (hz > z) tmax = Math.max(tmax, t);
+    const d = -2 - tmax;
+    return clamp(d >= 0 ? 12 + d : 12 + 2 * d, 5, 22);
+  }
+  // Wind at height z: 850 hPa below its height, 700 hPa above its height, blended between (as a vector).
+  function windAt(F, i, z) {
+    const z8 = F.z850[i] ?? 1450, z7 = F.z700[i] ?? 3000, w = clamp((z - z8) / (z7 - z8), 0, 1);
+    const s8 = F.ws850[i], d8 = F.wd850[i], s7 = F.ws700[i] ?? s8, d7 = F.wd700[i] ?? d8;
+    if (s8 == null || d8 == null) return null;
+    const u = (1 - w) * s8 * Math.sin(d8 * D2R) + w * s7 * Math.sin(d7 * D2R), v = (1 - w) * s8 * Math.cos(d8 * D2R) + w * s7 * Math.cos(d7 * D2R);
+    return [u, v];
+  }
+  const snowFrac = (F, i, L, z) => { const fl = F.fl[i] ?? (L ? L[0][0] + L[0][1] / 0.0065 : null); return fl == null ? 0 : clamp((z - (fl - 300)) / 300 + 0.5, 0, 1); };
+
+  // One location, one elevation band (lo–hi, m), one day (i0: that day's midnight in the hourly series).
+  function scoreDay(F, i0, lo, hi, sunS) {
+    const mid = (lo + hi) / 2;
+    let water = 0, rain = 0, wu = 0, wv = 0, ws = 0, popW = 0, popN = 0;
+    const snowHrs = [];
+    for (let i = i0 - 10; i < i0 + 14; i++) {                  // 2 PM the day before to 2 PM
+      const P = F.P[i]; if (P == null || P <= 0.05) continue;
+      const L = levels(F, i), f = snowFrac(F, i, L, mid), s = P * f;
+      water += s; rain += P - s;
+      if (s > 0 && L) {
+        snowHrs.push([s, tempAt(L, mid), kuchera(L, mid)]);
+        const w = windAt(F, i, mid); if (w) { wu += w[0] * s; wv += w[1] * s; ws += Math.hypot(w[0], w[1]) * s; }
+        if (F.pop[i] != null) { popW += F.pop[i] * s; popN += s; }
+      }
+    }
+    let early = 0, late = 0, ew = 0, lw = 0, acc = 0, slrW = 0;
+    for (const [s, t, k] of snowHrs) { slrW += k * s; if (acc + s / 2 < water / 2) { early += t * s; ew += s; } else { late += t * s; lw += s; } acc += s; }
+    const rsu = ew > 0 && lw > 0 ? late / lw - early / ew : 0;      // negative: cooled as it snowed (right-side-up)
+    const slr = water > 0 ? slrW / water : (() => { const L = levels(F, i0 + 12); return L ? kuchera(L, mid) : 10; })();
+    let depth = 0; for (const [s, , k] of snowHrs) depth += s * k / 10; // cm, each hour at its own ratio
+    let cloud = 0, cn = 0, dayP = 0, dayFl = -1e9;
+    for (let i = i0 + 9; i < i0 + 15; i++) { const c = F.cloud[i]; if (c != null) { cloud += c; cn++; } dayP += F.P[i] ?? 0; dayFl = Math.max(dayFl, F.fl[i] ?? -1e9); }
+    cloud = cn ? cloud / cn : 60;
+    const windKmh = water > 0 ? ws / water : 0, daySnowLine = dayFl - 300;
+    // Storm total: fresh snow back to the last full dry day (24 h without precipitation), at most 5 days. No settlement.
+    let stormCm = 0;
+    for (let i = i0 + 13, dry = 0; i >= Math.max(0, i0 + 13 - 120) && dry < 24; i--) {
+      const P = F.P[i]; if (P == null) break;
+      if (P <= 0.1) { dry++; continue; } dry = 0;
+      const L = levels(F, i); if (!L) continue;
+      stormCm += P * snowFrac(F, i, L, mid) * kuchera(L, mid) / 10;
+    }
+    stormCm = Math.max(stormCm, depth);
+    // Density: 12:1 (8%) or drier is full marks, 9:1 (11%) about half, 6:1 (17%) cement.
+    // Snow that counts: the last 24 h, plus half of what fell earlier in the storm (settled some, but it's there).
+    const fresh = depth + 0.5 * Math.max(0, stormCm - depth);
+    const score = (1 - Math.exp(-fresh / 22)) * clamp((slr - 5) / 7, 0.3, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
+      * (rain > 4 ? 0.25 : rain > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1)
+      * (daySnowLine > mid && cloud < 50 ? 1 - 0.08 - 0.17 * sunS : 1); // above freezing and clear: warms the snow, more so with a high sun
+    // Confidence: NBM's chance of precipitation while it snowed (when the snow is enough to matter).
+    const pGood = score >= 0.45 && (depth >= 10 || stormCm >= 15) ? (popN ? popW / popN / 100 : 0.5) : 0;
+    return {
+      score, depthIn: depth / 2.54, stormIn: stormCm / 2.54, slr: Math.round(slr), dens: Math.round(100 / slr), rsu, rain, pGood,
+      windFrom: (Math.atan2(wu, wv) / D2R + 360) % 360, // averaged as "from" vectors, so this is where it blew from
+      windKmh, cloud, dayP, daySnowLine, anyWind: Math.hypot(wu, wv) > 0.05,
+    };
+  }
+
+  // One band's 8 aspects (N, NE, … NW) graded 0–1 (~0.22 up is amber/fair, ~0.4 up green/good): the band's snow score,
+  // then windward faces scoured and lee faces loaded when it blew, south faces crusted on a clear day (by the sun's
+  // height), north kept cold, and rain halving it.
+  function gradeBand(b) {
+    const q = [];
+    for (let s = 0; s < 8; s++) {
+      const az = s * 45; let m = 1;
+      if (b.anyWind && b.windKmh >= 20) { const d = angDiff(az, b.windFrom); m *= d < 50 ? 0.55 : d > 120 ? 1.15 : 1; }
+      if (b.cloud < 50) { const d = angDiff(az, 180), k = b.sunS ?? 1; m *= d < 60 ? 1 - 0.35 * k : d > 120 ? 1 + 0.1 * k : 1; }
+      if (b.rain > 3) m *= 0.5;
+      q.push(clamp(b.score * m, 0, 1));
+    }
+    return q;
+  }
+  // A region's bands together; on a day where nothing reaches amber, the best of it is lifted to amber: the least bad.
+  function grade(bands) {
+    const q = bands.flatMap(gradeBand), top = Math.max(...q);
+    if (top < 0.22 && top > 0) for (let i = 0; i < q.length; i++) q[i] = q[i] >= top * 0.75 ? 0.25 + 0.06 * (q[i] / top) : 0;
+    return q;
+  }
+
+  globalThis.SkiModel = { D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels };
+})();
