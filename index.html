@@ -88,7 +88,13 @@ uniform vec2 wOff;     // view centre - region centre (mercator m)
 uniform vec2 wDir;     // storm motion (east, south)
 uniform vec3 wave;     // front position, front width, trail length (mercator m)
 uniform vec2 wave2;    // second (close-up) front: position, width
+uniform vec4 cloud;    // low cloud for the day (9–3): deck base, top (m), how thick (0–1), flat light (0–1: no sun reaches the band)
+uniform vec2 org;      // this layer's origin relative to the region's centre (mercator m): drifting cloud lines up across layers
+uniform float time;    // seconds (cloud drift)
 out vec4 o;
+float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * vnoise(p); p *= 2.03; a *= 0.5; } return s; }
 void main() {
   vec2 sp = gl_FragCoord.xy - 0.5 * res;
   vec2 p = vec2(sp.x, -sp.y) * mpp;
@@ -119,17 +125,30 @@ void main() {
       if (vis <= 0.0) break;
     }
   }
+  // Flat light (overcast above the band: no shadow to read the snow by): the shading and cast shadows fade out.
+  vis = mix(vis, 1.0, cloud.w);
   float rel = dot(n, sun) - sun.z;
-  float lit = clamp(0.5 + rel * 2.4, 0.0, 1.0) * mix(0.35, 1.0, vis);
+  float lit = mix(clamp(0.5 + rel * 2.4, 0.0, 1.0) * mix(0.35, 1.0, vis), 0.5, cloud.w * 0.45); // (some relief kept: it's a wallpaper)
   vec3 tint = mix(vec3(0.80, 0.72, 0.66), vec3(0.58, 0.70, 0.95), smoothstep(0.05, 0.25, sun.z));
   vec3 c = vec3(0.027, 0.039, 0.063) + tint * (0.022 + 0.15 * lit * lit) * light;
   // Direct sun on snow: a warm wash where the low sun actually reaches (faces turned to it, not in shadow).
-  c += vec3(1.0, 0.78, 0.55) * vis * max(dot(n, sun), 0.0) * smoothstep(0.0, 0.08, sun.z) * 0.06 * shadows;
+  c += vec3(1.0, 0.78, 0.55) * vis * max(dot(n, sun), 0.0) * smoothstep(0.0, 0.08, sun.z) * 0.06 * shadows * (1.0 - cloud.w);
   if (contour > 0.0) {
     float cc = e / contour, fw = max(fwidth(cc), 1e-4);
     float minor = 1.0 - clamp(abs(fract(cc - 0.5) - 0.5) / fw, 0.0, 1.0);
     float major = 1.0 - clamp(abs(fract(cc / 5.0 - 0.5) - 0.5) / (fw / 5.0), 0.0, 1.0);
     c += vec3(0.55, 0.65, 0.80) * (minor * 0.03 + major * 0.06) * (1.0 - smoothstep(0.12, 0.5, fw));
+  }
+  // Low cloud seen from above: the deck fills the valleys up to its top (ragged, drifting); peaks and ridges above it
+  // stand clear. A veil, not a wall, so the ground (and the day's grades, drawn over it) still read through.
+  if (cloud.z > 0.0) {
+    vec2 w = (uv * size + org) / 2200.0;
+    float nz = fbm(w + vec2(time * 0.010, time * 0.004)), nz2 = fbm(w * 2.7 - vec2(time * 0.016, 0.0));
+    float topE = cloud.y + (nz - 0.5) * 300.0;
+    float under = 1.0 - smoothstep(topE - 50.0, topE + 110.0, e);
+    float a = clamp(cloud.z * under * (0.45 + 0.35 * nz2), 0.0, 0.62);
+    vec3 cc = vec3(0.06, 0.075, 0.10) + tint * (0.09 + 0.26 * nz * nz2 + 0.08 * nz2) * light;
+    c = mix(c, cc, a);
   }
   if (glow > 0.0) {
     // The day's grade for this slope: 3 bands x 8 aspects, blended across aspect sectors and band edges.
@@ -346,7 +365,14 @@ function demoForecast() {
   }
   return AREAS.map((A, ai) => ({ ...F, P: F.P.map((x) => x * (1 - ai * 0.07)) }));
 }
-const { sunOf, scoreDay, grade, angDiff } = SkiModel;
+const { sunOf, scoreDay, grade, angDiff, lightDay } = SkiModel;
+// The day's low cloud and light for a band (model.js lightDay): the deck (base, top, how thick) and how flat the light
+// is in the band (1: no shadow all day). The light's verdict goes in the callout.
+function skyOf(F, i0, band) {
+  const L = lightDay(F, i0, (band.lo + band.hi) / 2 * FT); if (!L) return null;
+  const deck = L.base != null ? lightDay(F, i0, (L.base + L.top) / 2) : null;
+  return { base: L.base ?? 0, top: L.top ?? 0, thick: deck ? clamp(deck.inCloud * 1.3, 0, 1) : 0, flat: clamp(1 - L.shadow, 0, 1), L };
+}
 function analyse(fc) {
   const day0 = today();
   if (fc[0].time.indexOf(day0 + 'T00:00') < 10) throw new Error('forecast doesn\'t start before ' + day0);
@@ -359,7 +385,9 @@ function analyse(fc) {
         return { ...b, sunS: sun.s, sunAlt: sun.alt, bi, lo, hi, score: b.score + bi * 1e-4 };
       });
       const best = bands.reduce((a, b) => (b.score > a.score ? b : a));
-      return { A, ai, bands, ...pick(A, bands, best), q: grade(bands) };
+      const out = { A, ai, bands, ...pick(A, bands, best), q: grade(bands) };
+      out.sky = skyOf(F, i0, out.band);
+      return out;
     });
     // Feature: the best region; if it's yesterday's and another is nearly as good, show that one instead.
     const ranked = [...per].sort((a, b) => b.score - a.score);
@@ -413,7 +441,8 @@ window.skiBands = () => DAYS?.flatMap((d) => d.per.flatMap((p) => p.bands.map((b
   score: +b.score.toFixed(2), inches: +b.depthIn.toFixed(1), storm: +b.stormIn.toFixed(1), slr: b.slr, rainMm: +b.rain.toFixed(1), pGood: Math.round(b.pGood * 100) }))));
 // For checking from the console: the 12 days as a table.
 window.skiDays = () => DAYS?.map((d) => ({ date: d.date, region: d.feat.A.name, rating: d.feat.rating, band: BANDN[d.feat.band.bi], inches: +d.feat.depthIn.toFixed(1),
-  pct: Math.round(d.feat.pGood * 100), density: d.feat.dens, aspect: `${Math.round(d.feat.c)}±${d.feat.hw}`, wind: `${Math.round(d.feat.windFrom)} ${Math.round(d.feat.windKmh)}`, note: d.feat.note }));
+  pct: Math.round(d.feat.pGood * 100), density: d.feat.dens, aspect: `${Math.round(d.feat.c)}±${d.feat.hw}`, wind: `${Math.round(d.feat.windFrom)} ${Math.round(d.feat.windKmh)}`, note: d.feat.note,
+  light: d.feat.sky ? `${d.feat.sky.L.label} · deck ${d.feat.sky.base}–${d.feat.sky.top} m, thick ${d.feat.sky.thick.toFixed(2)} · flat ${d.feat.sky.flat.toFixed(2)}` : null }));
 
 // ---------- Size
 let W = 0, H = 0, K = 1;
@@ -499,6 +528,7 @@ function setLayer(L, cam, alpha) {
   gl.bindTexture(gl.TEXTURE_2D, L.tex);
   gl.uniform2f(U('off'), cam.x - L.ox, cam.y - L.oy); gl.uniform2f(U('size'), L.sx, L.sy);
   gl.uniform2f(U('texel'), 1 / L.W, 1 / L.H); gl.uniform1f(U('cell'), L.cell); gl.uniform1f(U('mcell'), L.sx / L.W);
+  gl.uniform2f(U('org'), L.ox - mercX(cam.A.lon) * WORLD, L.oy - mercY(cam.A.lat) * WORLD);
   gl.uniform1f(U('href'), L.href ?? 0); gl.uniform1f(U('ex'), L.ex); gl.uniform1f(U('minK'), L.minK ?? 1); gl.uniform1f(U('edge'), L.edge); gl.uniform1f(U('contour'), L.contour); gl.uniform1f(U('alpha'), alpha);
 }
 function render(cam) {
@@ -516,6 +546,8 @@ function render(cam) {
   gl.uniform2f(U('band'), r.band.lo * FT, r.band.hi * FT); gl.uniform2f(U('slope'), Math.min(r.slope[0], 22), Math.max(r.slope[1], 45));
   gl.uniform1fv(U('q'), new Float32Array(r.q ?? new Array(24).fill(0)));
   gl.uniform4f(U('edges'), A.bands[0][0] * FT, A.bands[1][0] * FT, A.bands[2][0] * FT, A.bands[2][1] * FT);
+  const sky = r.sky ?? { base: 0, top: 0, thick: 0, flat: 0 }, skyOn = cam.intro ? 0 : 1; // the range overview stays clear
+  gl.uniform4f(U('cloud'), sky.base, sky.top, sky.thick * skyOn, sky.flat * skyOn); gl.uniform1f(U('time'), performance.now() / 1000);
   gl.uniform2f(U('wOff'), cam.x - mercX(A.lon) * WORLD, cam.y - mercY(A.lat) * WORLD); gl.uniform2f(U('wDir'), Math.sin(to), -Math.cos(to));
   // One storm front crosses in the morning; the slopes it lights stay lit, dimming with the daylight.
   gl.uniform3f(U('wave'), pw(tau, [[3.5, -22], [17, 22]]) * km, 2.2 * km, 30 * km);
@@ -634,7 +666,9 @@ function callout(cam, al) {
   o2.fillText(line3, tx, ty + 102 * K);
   font(400, 16, 2); o2.fillStyle = 'rgba(190,202,218,0.85)';
   const wind = r.windKmh >= 8 ? `WIND FROM ${comp(r.windFrom)} ${Math.round(r.windKmh * 0.621)} MPH` : 'LIGHT WIND';
-  o2.fillText(`${r.note.toUpperCase()}  ·  ${wind}`, tx, ty + 130 * K);
+  const Lt = r.sky?.L, see = Lt ? (Lt.visKm >= 20 ? '' : Lt.visKm >= 1 ? `SEE ~${Math.round(Lt.visKm)} KM` : `SEE ~${Math.round(Lt.visKm * 1000 / 50) * 50} M`) : '';
+  const light = Lt ? [Lt.label, see].filter(Boolean).join(', ') : '';
+  o2.fillText([r.note.toUpperCase(), wind, light].filter(Boolean).join('  ·  '), tx, ty + 130 * K);
   // Aspect rose and elevation gauge under the text.
   const gy = ty + 162 * K;
   const qs = r.q ?? new Array(24).fill(0);

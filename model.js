@@ -135,5 +135,53 @@
     return f;
   }
 
-  globalThis.SkiModel = { D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor };
+  // ---------- Light: what a skier sees at height z. Two things matter: whether the sun reaches you (you can see your
+  // shadow, so the snow has definition) and how far you can see (inside the cloud deck, or in heavy snowfall, the
+  // distant features go).
+  // The cloud deck from the humidity profile (standard heights of 925/850/700/600 hPa): cloud where it's near
+  // saturated, its thickness scaled by the model's low/mid cloud amount.
+  const RH_Z = [760, 1450, 3000, 4200];
+  const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  function rhAt(F, i, z) {
+    const R = [F.rh925?.[i], F.rh850?.[i], F.rh700?.[i], F.rh600?.[i]];
+    if (R.some((v) => v == null)) return null;
+    if (z <= RH_Z[0]) return R[0];
+    for (let k = 1; k < 4; k++) if (z <= RH_Z[k]) return R[k - 1] + (R[k] - R[k - 1]) * (z - RH_Z[k - 1]) / (RH_Z[k] - RH_Z[k - 1]);
+    return R[3] - (z - RH_Z[3]) * 0.01; // drying above 600 hPa
+  }
+  function cloudAt(F, i, z) { // 0–1: how much you're in cloud at z
+    const rh = rhAt(F, i, z); if (rh == null) return null;
+    const amt = Math.max(F.cl?.[i] ?? 0, z > 2500 ? F.cm?.[i] ?? 0 : 0) / 100;
+    return sstep(88, 98, rh) * clamp(0.25 + 0.9 * amt, 0, 1);
+  }
+  // One hour at height z: inCloud (0–1), shadow (0–1: direct sun reaches you), visKm (how far you can see).
+  function lightHour(F, i, z, sunUp = 1) {
+    const inC = cloudAt(F, i, z); if (inC == null) return null;
+    let above = 0; for (let h = z + 150; h <= 5500; h += 250) above = Math.max(above, cloudAt(F, i, h) ?? 0);
+    const P = F.P?.[i] ?? 0, hi = (F.ch?.[i] ?? 0) / 100;
+    const shadow = sunUp * (1 - inC) * (1 - above) * (1 - 0.45 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a faint shadow
+    let vis = inC > 0.15 ? 0.06 + 3 * (1 - inC) ** 2 : 30;                      // in cloud: tens of metres to a few hundred
+    if (P > 0.1) vis = Math.min(vis, clamp(1.2 / P, 0.2, 20));                    // snowfall: ~1 km at 1 mm/h
+    if (F.vis?.[i] != null && z < (F.elevation ?? 0) + 400) vis = Math.min(vis, F.vis[i] / 1000); // the model's own, near its ground
+    return { inCloud: inC, shadow, visKm: vis };
+  }
+  // The ski day (9 am–3 pm) at height z: means of the hours, the deck's base and top, and a plain verdict.
+  function lightDay(F, i0, z) {
+    let n = 0, inC = 0, sh = 0, lv = 0; const bases = [], tops = [];
+    for (let i = i0 + 9; i <= i0 + 15; i++) {
+      const L = lightHour(F, i, z); if (!L) continue;
+      n++; inC += L.inCloud; sh += L.shadow; lv += Math.log(L.visKm);
+      let base = null, top = null; for (let h = 300; h <= 5000; h += 100) { const c = cloudAt(F, i, h) ?? 0; if (c > 0.4) { base ??= h; top = h; } else if (base != null) break; }
+      if (base != null) { bases.push(base); tops.push(top); }
+    }
+    if (!n) return null;
+    const med = (a) => (a.length >= Math.ceil(n / 2) ? a.sort((x, y) => x - y)[a.length >> 1] : null);
+    const r = { inCloud: inC / n, shadow: sh / n, visKm: Math.exp(lv / n), base: med(bases), top: med(tops) };
+    r.below = r.top != null && z > r.top + 50; // above the deck: a sea of clouds below
+    r.label = r.visKm < 0.3 ? 'WHITEOUT' : r.visKm < 1.5 ? 'POOR VISIBILITY' : r.shadow >= 0.55 ? (r.below ? 'ABOVE THE CLOUDS' : 'SHADOWS, GOOD DEFINITION')
+      : r.shadow >= 0.25 ? 'SOME SUN, SOME FLAT LIGHT' : 'FLAT LIGHT';
+    r.q = r.visKm < 0.3 ? 0 : r.visKm < 1.5 ? 1 : r.shadow >= 0.55 ? 3 : r.shadow >= 0.25 ? 2 : 1.5; // 0 worst … 3 best
+    return r;
+  }
+  globalThis.SkiModel = { D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor, cloudAt, lightHour, lightDay };
 })();

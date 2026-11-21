@@ -13,6 +13,10 @@
   const PROFILE = 'temperature_850hPa,temperature_700hPa,temperature_500hPa,'
     + 'freezing_level_height,wind_speed_850hPa,wind_direction_850hPa,wind_speed_700hPa,wind_direction_700hPa';
   const GFS = PROFILE + ',precipitation,cloud_cover'; // 10
+  // Cloud layers for the light: humidity through the low and middle levels (where the cloud deck sits), the model's
+  // low / mid / high cloud and its visibility. HRRR for the first ~48 h, GFS after (Open-Meteo's seamless blend).
+  const SKY = 'relative_humidity_925hPa,relative_humidity_850hPa,relative_humidity_700hPa,relative_humidity_600hPa,'
+    + 'cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility'; // 8
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function get(url, onWait) {
     for (let i = 0; ; i++) {
@@ -29,7 +33,8 @@
     }
   }
   // pts: [[lat, lon], ...]. Returns one merged hourly record per point: { time, elevation, P, cloud, pop, fl, t850, t700,
-  // t500, z850, z700, z500, ws850, wd850, ws700, wd700 } (arrays; null where nothing has data).
+  // t500, z850, z700, z500, ws850, wd850, ws700, wd700, rh925, rh850, rh700, rh600 (%), cl, cm, ch (low/mid/high cloud
+  // %), vis (m) } (arrays; null where nothing has data).
   async function fetchForcing(pts, { start, end, tz = 'America/Los_Angeles', batch = 50, onProgress, onWait } = {}) {
     const out = new Array(pts.length);
     const span = `&start_date=${start}&end_date=${end}&timezone=${encodeURIComponent(tz)}`;
@@ -40,8 +45,9 @@
       const nbm = await get(`${base}&models=ncep_nbm_conus&hourly=${NBM}`, onWait);
       const hrrr = await get(`${base}&models=gfs_hrrr&hourly=${PROFILE}`, onWait);
       const gfs = await get(`${base}&models=gfs_seamless&hourly=${GFS}`, onWait);
+      const sky = await get(`${base}&models=gfs_seamless&hourly=${SKY}`, onWait).catch(() => null); // optional: the light
       B.forEach((_, k) => {
-        const n = nbm[k].hourly, h = hrrr[k].hourly, g = gfs[k].hourly, len = g.time.length;
+        const n = nbm[k].hourly, h = hrrr[k].hourly, g = gfs[k].hourly, len = g.time.length, s = sky?.[k]?.hourly ?? {};
         const pick = (...srcs) => Array.from({ length: len }, (_, i) => { for (const [s, key] of srcs) { const v = s[key]?.[i]; if (v != null) return v; } return null; });
         const prof = (key) => pick([h, key], [g, key]);
         out[b0 + k] = {
@@ -50,6 +56,8 @@
           fl: prof('freezing_level_height'), t850: prof('temperature_850hPa'), t700: prof('temperature_700hPa'), t500: prof('temperature_500hPa'),
           z850: [], z700: [], z500: [],
           ws850: prof('wind_speed_850hPa'), wd850: prof('wind_direction_850hPa'), ws700: prof('wind_speed_700hPa'), wd700: prof('wind_direction_700hPa'),
+          rh925: pick([s, 'relative_humidity_925hPa']), rh850: pick([s, 'relative_humidity_850hPa']), rh700: pick([s, 'relative_humidity_700hPa']), rh600: pick([s, 'relative_humidity_600hPa']),
+          cl: pick([s, 'cloud_cover_low']), cm: pick([s, 'cloud_cover_mid']), ch: pick([s, 'cloud_cover_high']), vis: pick([s, 'visibility']),
         };
       });
       done += B.length; onProgress?.(done, pts.length);

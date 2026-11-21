@@ -88,6 +88,7 @@
 <div id="legend">
   <div style="margin-top:0"><i style="background:#4deb85"></i>GOOD</div>
   <div><i style="background:#ffb048"></i>FAIR</div>
+  <div><i style="background:#8f99a8"></i>LOW CLOUD (GROUND IN THE DECK, 9 AM–3 PM) · FLATTENED RELIEF: FLAT LIGHT, NO SHADOW</div>
   <div><i style="background:#dfe6f2"></i>SKIABLE SNOW TODAY (≥20″, NOAA, SHAPED BY TERRAIN)</div>
   <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI DESCENTS · DOTTED: TRAVERSES, <span style="color:#7fe0d8">APPROACHES AND CLIMBS</span> · CLICK A RUN</div>
   <div class="slopes" id="slopeleg" style="display:none"><i style="background:#f5dc28"></i>27–29° <i style="background:#fa8c1e"></i>30–34° <i style="background:#eb322d"></i>35–45° <i style="background:#aa5ae6"></i>45°+ · IMAGERY NASA HLS, LAST 2 WEEKS · ESC TO CLOSE</div>
@@ -100,7 +101,7 @@
 // (forcing.js) at every 500 ft and 8 aspects on a 0.25° grid; terrain from AWS Terrain Tiles (USGS 3DEP), shaded and
 // graded per pixel in workers and draped over MapLibre's 3D terrain (GPU). The forecast is kept for 3 hours (browser
 // cache), so reopening is quick.
-const { sunOf, scoreDay, gradeBand, clamp, D2R, snowType, loadFactor } = SkiModel;
+const { sunOf, scoreDay, gradeBand, clamp, D2R, snowType, loadFactor, lightHour, lightDay } = SkiModel;
 const FT = 0.3048, WORLD = 40075016.686, TZ = 'America/Los_Angeles', NDAYS = 12;
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const comp = (a) => COMPASS[Math.round((((a % 360) + 360) % 360) / 45) % 8];
@@ -138,6 +139,7 @@ addEventListener('keydown', (e) => {
 // Whatever forecast is saved is used straight away (any age); if it's over 3 hours old a fresh one is fetched in the
 // background and swapped in when it's ready. Only the very first open waits on Open-Meteo.
 let FORCING = null, QDAY = null, NEW24 = null, STORM = null; // the day's grades, and new / storm snow (in) per point and level
+let INC = null, SHD = null; // the day's light per point and level (9 am–3 pm, 0–255): in cloud, and direct sun (your shadow)
 const FKEY = 'https://ski-map.local/forcing/wa';
 let fcache = null;
 async function savedForcing() {
@@ -175,7 +177,8 @@ async function loadForcing(use) {
   const s = await savedForcing();
   if (s && s.F.find(Boolean)?.time?.includes(`${today}T00:00`)) {
     use(s.F);
-    if (Date.now() - s.at > 3 * 3600e3) fetchFresh(true).then((F) => { use(F); status(''); }, () => status(''));
+    // Stale, or saved before the cloud layers were fetched: refresh in the background.
+    if (Date.now() - s.at > 3 * 3600e3 || !s.F.find(Boolean)?.rh850) fetchFresh(true).then((F) => { use(F); status(''); }, () => status(''));
     return;
   }
   status('LOADING FORECAST  0%');
@@ -184,6 +187,7 @@ async function loadForcing(use) {
 function gradesFor(iso) {
   const Q = new Uint8Array(PTS.length * NL * 8);
   NEW24 = new Uint8Array(PTS.length * NL); STORM = new Uint8Array(PTS.length * NL);
+  INC = new Uint8Array(PTS.length * NL); SHD = new Uint8Array(PTS.length * NL).fill(255);
   PTS.forEach(([lat], p) => {
     const F = FORCING[p]; if (!F) return; // a lowland point: not fetched
     const i0 = F.time.indexOf(`${iso}T00:00`), sun = sunOf(iso, lat);
@@ -192,6 +196,8 @@ function gradesFor(iso) {
       const m = ft * FT, b = { ...scoreDay(F, i0, m, m, sun.s), sunS: sun.s };
       gradeBand(b).forEach((v, a) => { Q[(p * NL + l) * 8 + a] = Math.round(v * 255); });
       NEW24[p * NL + l] = Math.min(255, Math.round(b.depthIn)); STORM[p * NL + l] = Math.min(255, Math.round(b.stormIn));
+      let c = 0, s = 0, n = 0; for (let i = i0 + 9; i <= i0 + 15; i++) { const L = lightHour(F, i, m); if (L) { c += L.inCloud; s += L.shadow; n++; } }
+      if (n) { INC[p * NL + l] = Math.round(c / n * 255); SHD[p * NL + l] = Math.round(s / n * 255); }
     });
   });
   return Q;
@@ -218,6 +224,13 @@ function loadAt(W, ft) {
   let a = 0, s = 0;
   for (const [p, w] of W) { if (!w) continue; const o = p * NL + l; a += w * (NEW24[o] * (1 - wl) + NEW24[o + 1] * wl); s += w * (STORM[o] * (1 - wl) + STORM[o + 1] * wl); }
   return [a, s];
+}
+// The day's light at a place and elevation: [in cloud, direct sun], each 0–1.
+function skyAt(W, ft) {
+  const fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l;
+  let c = 0, s = 0, wt = 0;
+  for (const [p, w] of W) { if (!w) continue; const o = p * NL + l; c += w * (INC[o] * (1 - wl) + INC[o + 1] * wl); s += w * (SHD[o] * (1 - wl) + SHD[o + 1] * wl); wt += w; }
+  return wt ? [c / 255, s / 255] : [0, 1];
 }
 function gradeAt(W, ft, az) {
   const fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l;
@@ -268,7 +281,7 @@ const tile2lon = (x, z) => x / 2 ** z * 360 - 180;
 const merc = (x, y, z) => { const n = 2 ** z, s = WORLD / n; return [x * s - WORLD / 2, WORLD / 2 - (y + 1) * s, (x + 1) * s - WORLD / 2, WORLD / 2 - y * s]; };
 const SUN = (() => { const az = 315 * D2R, alt = 35 * D2R; return [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)]; })();
 const GREEN = [0.30, 0.92, 0.52], AMBER = [1.0, 0.69, 0.28];
-let SHOW_WATER = true, SHOW_SNOW = true;
+let SHOW_WATER = true, SHOW_SNOW = true, SHOW_CLOUD = true;
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 // Snow on the ground today: NOAA NOHRSC's SNODAS analysis (1 km). Its map paints depth classes in colours; they're
@@ -361,7 +374,15 @@ function paintCore(job) {
       const km = Math.max(0, k - 1), kp = Math.min(N - 1, k + 1), e = E[r * N + k];
       const gx = (E[r * N + kp] - E[r * N + km]) / ((kp - km) * cell), gy = (E[rp * N + k] - E[rm * N + k]) / ((rp - rm) * cell);
       const nl = Math.hypot(gx * ex, gy * ex, 1), nx = -gx * ex / nl, ny = gy * ex / nl, nz = 1 / nl;
-      const lit = clamp(0.5 + (nx * SUN[0] + ny * SUN[1] + nz * SUN[2] - SUN[2]) * 2.4, 0, 1), sh0 = 0.03 + 0.17 * lit * lit;
+      let lit = clamp(0.5 + (nx * SUN[0] + ny * SUN[1] + nz * SUN[2] - SUN[2]) * 2.4, 0, 1);
+      // Flat light: where no sun reaches, the relief loses its shading (as the snow does to the eye). (The cloud deck
+      // itself is its own layer, over lakes and the avalanche shading: cloudCore.)
+      if (job.showCloud && INC) {
+        const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
+        if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
+        const cs = skyAt(W, e / FT)[1]; lit = 0.5 + (lit - 0.5) * (0.3 + 0.7 * cs);
+      }
+      const sh0 = 0.03 + 0.17 * lit * lit;
       let R = 0.027 + 0.58 * sh0, Gc = 0.039 + 0.70 * sh0, B = 0.063 + 0.95 * sh0;
       if (snow) {
         const dp = depthAt(r, k, e), a = sstep(16, 30, dp) * (0.45 + 0.2 * sstep(30, 80, dp));
@@ -385,6 +406,21 @@ function paintCore(job) {
         if (e <= 0.5 || (E[r * N + k2] === e && E[r * N + k0] === e && E[r2 * N + k] === e && E[r0 * N + k] === e)) { R = 0.05; Gc = 0.13; B = 0.24; }
       }
       const o = (r * N + k) * 4; px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255;
+    }
+  }
+  return px;
+}
+// The low cloud deck for the day (9 am–3 pm): ground inside it greyed out, as thick as the cloud is.
+function cloudCore(job) {
+  const { c, E, N } = job, px = new Uint8ClampedArray(N * N * 4);
+  if (!INC) return px;
+  for (let r = 0; r < N; r++) {
+    const lat = tile2lat(c.y + (r + 0.5) / N, c.z); let W = null, wLon = -999;
+    for (let k = 0; k < N; k++) {
+      const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
+      if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
+      const ci = skyAt(W, E[r * N + k] / FT)[0]; if (ci < 0.03) continue;
+      const o = (r * N + k) * 4; px[o] = 143; px[o + 1] = 153; px[o + 2] = 168; px[o + 3] = 255 * sstep(0.05, 0.9, ci) * 0.82;
     }
   }
   return px;
@@ -443,13 +479,13 @@ let jobSeq = 0;
 const pending = new Map();
 try {
   const src = [
-    `let QDAY = null, NEW24 = null, STORM = null; const G = ${JSON.stringify(G)}, NL = ${NL}, L0 = ${L0}, LD = ${LD}, NB = ${NB}, FT = ${FT}, WORLD = ${WORLD}, D2R = ${D2R};`,
+    `let QDAY = null, NEW24 = null, STORM = null, INC = null, SHD = null; const G = ${JSON.stringify(G)}, NL = ${NL}, L0 = ${L0}, LD = ${LD}, NB = ${NB}, FT = ${FT}, WORLD = ${WORLD}, D2R = ${D2R};`,
     `const SUN = ${JSON.stringify(SUN)}, GREEN = ${JSON.stringify(GREEN)}, AMBER = ${JSON.stringify(AMBER)};`,
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
-    gridW.toString(), gradeAt.toString(), loadAt.toString(), paintCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), encode.toString(),
-    `onmessage = async (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; return; }
-       const j = d.job, px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : paintCore(j);
+    gridW.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), encode.toString(),
+    `onmessage = async (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; INC = d.state.IC; SHD = d.state.SH; return; }
+       const j = d.job, px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : paintCore(j);
        const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
   ].join('\n');
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
@@ -460,9 +496,9 @@ try {
     POOL.push(w);
   }
 } catch (e) { console.warn('painting on the main thread:', e); }
-function poolState() { for (const w of POOL) w.postMessage({ state: { Q: QDAY, N24: NEW24, ST: STORM } }); }
+function poolState() { for (const w of POOL) w.postMessage({ state: { Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD } }); }
 function runJob(job) {
-  if (!POOL.length) return encode(job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : paintCore(job), job.N, job.kind === 'grade' ? 'jpeg' : 'png');
+  if (!POOL.length) return encode(job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : job.kind === 'cloud' ? cloudCore(job) : paintCore(job), job.N, job.kind === 'grade' ? 'jpeg' : 'png');
   return new Promise((res) => { const id = ++jobSeq; pending.set(id, res); POOL[id % POOL.length].postMessage({ id, job }); });
 }
 // Paint a graded tile (image bytes).
@@ -473,7 +509,7 @@ function paint(c, E, N, z, snowArea) {
     const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= snowArea.fit;
     snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
   }
-  return runJob({ kind: 'grade', c, E, N, z, snow, showWater: SHOW_WATER });
+  return runJob({ kind: 'grade', c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD });
 }
 const tileOf = (url, scheme) => { const [z, x, y] = url.slice(scheme.length + 3).split(/[?.]/)[0].split('/').map(Number); return { z, x, y }; };
 const gone = (ac) => { if (ac?.signal?.aborted) throw new DOMException('aborted', 'AbortError'); };
@@ -523,6 +559,13 @@ maplibregl.addProtocol('slope', async (p, ac) => {
   const px = WORLD * Math.cos(tile2lat(c.y + 0.5, c.z) * D2R) / (t.N * 2 ** c.z), step = Math.max(1, Math.round(5 / px));
   return { data: await runJob({ kind: 'slope', c, E: t.E, N: t.N, step }) };
 });
+// cloud:// the low cloud deck (see cloudCore).
+maplibregl.addProtocol('cloud', async (p, ac) => {
+  const c = tileOf(p.url, 'cloud');
+  if (!INC) return { data: await encode(new Uint8ClampedArray(256 * 256 * 4), 256, 'png') };
+  const t = await elevation(c); gone(ac);
+  return { data: await runJob({ kind: 'cloud', c, E: t.E, N: t.N }) };
+});
 // avy:// avalanche danger by aspect and elevation (see avyCore).
 maplibregl.addProtocol('avy', async (p, ac) => {
   const c = tileOf(p.url, 'avy'), off = DAYS.indexOf(day);
@@ -552,6 +595,15 @@ maplibregl.addProtocol('water', async (p) => {
   for (let i = 0; i < 65536; i++) {
     const o = i * 4, R = d[o], G = d[o + 1], B = d[o + 2]; if (d[o + 3] < 60) continue;
     if (B > 200 && G > 185 && R > 140 && B - R > 25) K[i] = 1; else if (B > 140 && B - R > 50) K[i] = 2;
+  }
+  // Solid fills only: an opening (erode, then grow back) drops dotted fills (glaciers, marsh) and thin specks.
+  const raw = (x, y) => x < 0 || y < 0 || x > 255 || y > 255 || K[y * 256 + x] === 1;
+  const core = new Uint8Array(65536);
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) if (K[y * 256 + x] === 1 && raw(x - 1, y) && raw(x + 1, y) && raw(x, y - 1) && raw(x, y + 1) && raw(x - 1, y - 1) && raw(x + 1, y + 1) && raw(x - 1, y + 1) && raw(x + 1, y - 1)) core[y * 256 + x] = 1;
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+    const i = y * 256 + x; if (K[i] !== 1) continue;
+    let any = false; for (let dy = -1; dy <= 1 && !any; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < 256 && yy < 256 && core[yy * 256 + xx]) { any = true; break; } }
+    if (!any) K[i] = 0;
   }
   const lake = (x, y) => x >= 0 && y >= 0 && x < 256 && y < 256 && K[y * 256 + x] === 1;
   const near = (x, y, dx, dy) => { for (let s = 1; s <= 9; s++) if (lake(x + dx * s, y + dy * s)) return true; return false; };
@@ -640,6 +692,7 @@ const map = new maplibregl.Map({
       slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: TS, minzoom: 9, maxzoom: 16 },
       water: { type: 'raster', tiles: ['water://{z}/{x}/{y}'], tileSize: 256, maxzoom: 16 },
       'avy-t': { type: 'raster', tiles: ['avy://{z}/{x}/{y}?v=0'], tileSize: TS, minzoom: 9, maxzoom: 14 },
+      cloud: { type: 'raster', tiles: ['cloud://{z}/{x}/{y}?v=0'], tileSize: TS, minzoom: 5, maxzoom: 13 },
       lights: { type: 'raster', tiles: ['lights://{z}/{x}/{y}'], tileSize: 256, maxzoom: 17 },
       avy: { type: 'geojson', data: EMPTY },
       borders: { type: 'geojson', data: lines(CTX.borders.map(co)) },
@@ -653,6 +706,7 @@ const map = new maplibregl.Map({
       { id: 'ski', type: 'raster', source: 'ski', paint: { 'raster-fade-duration': 120 } },
       { id: 'water', type: 'raster', source: 'water', paint: { 'raster-fade-duration': 0 } },
       { id: 'avy-terrain', type: 'raster', source: 'avy-t', minzoom: 9, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0, 9.7, 0.7], 'raster-fade-duration': 150 } },
+      { id: 'cloud', type: 'raster', source: 'cloud', paint: { 'raster-fade-duration': 200 } },
       { id: 'hls', type: 'raster', source: 'hls', layout: { visibility: 'none' }, paint: { 'raster-fade-duration': 250, 'raster-contrast': 0.15 } },
       { id: 'slope', type: 'raster', source: 'slope', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5, 'raster-fade-duration': 150 } },
       { id: 'lights', type: 'raster', source: 'lights', paint: { 'raster-opacity': 0.95, 'raster-fade-duration': 0 } },
@@ -691,7 +745,7 @@ const setLine = (id, coords) => setData(id, coords ? lines([coords]) : EMPTY);
 const visible = (ids, on) => { if (!ready) return; for (const id of ids) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'); };
 // Redraw the graded terrain (new day, snow arrived, toggles): the tiles are re-requested under a new address, the old
 // ones staying up until the new ones are in.
-function refreshTiles() { ver++; src('ski')?.setTiles([skiURL()]); }
+function refreshTiles() { ver++; src('ski')?.setTiles([skiURL()]); src('cloud')?.setTiles([`cloud://{z}/{x}/{y}?v=${ver}`]); }
 
 // Hover tooltips and click popups.
 const tip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: 'tip', offset: 14, maxWidth: '340px' });
@@ -909,6 +963,16 @@ function runProblems(r, s) {
   return problemsAt(z, Math.round((((r.aspect % 360) + 360) % 360) / 45) % 8, bandOf(s.zmid / FT));
 }
 
+// The light for a skier (model.js lightDay): a colour, and a line for popups.
+const LIGHT_COL = (L) => (L.q >= 3 ? '#4deb85' : L.q >= 2 ? '#ffb048' : L.q >= 1 ? '#ff9d6a' : '#ff6b5a');
+const ftR = (m) => `${(Math.round(m / FT / 100) * 100).toLocaleString('en-US')}`;
+const visTxt = (km) => (km >= 20 ? 'FAR' : km >= 2 ? `~${Math.round(km)} KM` : km >= 0.3 ? `~${Math.round(km * 10) / 10} KM` : `~${Math.round(km * 1000 / 50) * 50} M`);
+function lightHTML(L) {
+  const sh = L.shadow >= 0.55 ? 'your shadow most of the day' : L.shadow >= 0.25 ? 'your shadow on and off' : 'no shadow';
+  const deck = L.base != null ? ` · cloud deck ${ftR(L.base)}–${ftR(L.top)} ft${L.below ? ' (below you)' : L.inCloud > 0.4 ? ' (you\'re in it)' : ''}` : '';
+  return `<b style="color:${LIGHT_COL(L)}">LIGHT: ${L.label}</b><br>${sh} · see ${visTxt(L.visKm).toLowerCase()}${deck}<br>`;
+}
+
 // ---------- Run cards. Today's Best Run: for the selected day, the best descent you can do as a day trip from
 // Seattle: leave no earlier than 4 am, start skiing at first light at the earliest, finish by sunset, home by 8 pm.
 // Tour time by the Munter method (1 km = 1 unit, 100 m up = 1 unit; 4 units/h skinning, 10 skiing), plus half an
@@ -944,6 +1008,7 @@ function runScore(r, iso) {
   const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
   const band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, off = DAYS.indexOf(iso), danger = avyDanger(lat, lon, band, off);
   const s = { q: gradeAt(W, ft, r.aspect) * loadFactor(r.slope, n24, nst, danger ?? 0), n24, nst, danger, lat, lon, zmid };
+  const [inC, shd] = skyAt(W, ft); s.q *= (0.8 + 0.2 * shd) * (1 - 0.45 * inC); // flat light and cloud: less fun, and harder to read the slope
   if (r.slope > 30 && runProblems(r, s).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
   return s;
 }
@@ -971,6 +1036,7 @@ function card(r, plan, s, head, foot) {
     const p = PTS.reduce((bi, q, i) => (Math.hypot(q[0] - s.lat, q[1] - s.lon) < Math.hypot(PTS[bi][0] - s.lat, PTS[bi][1] - s.lon) ? i : bi), 0);
     const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1, sun = sunOf(day, s.lat);
     const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null, ty = b ? snowType(b, s.zmid) : { key: 'firm', label: 'UNKNOWN' };
+    const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid) : null;
     const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
     const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
     const avyLbl = `AVALANCHE${AVY_SAMPLE ? ' (SAMPLE)' : ' (NWAC)'}`, dangerTxt = s.danger == null ? 'NO RATING' : DANGER[s.danger], probs = runProblems(r, s);
@@ -982,6 +1048,8 @@ function card(r, plan, s, head, foot) {
       ${stat('WIND', b ? `${mph} MPH` : '–', b ? (mph < 12 ? GOOD : mph < 25 ? OKC : BAD) : DIM)}
       ${stat('SNOW LINE BY DAY', snowLineFt != null ? `${snowLineFt.toLocaleString('en-US')} FT` : '–', b ? (b.daySnowLine < r.zb ? GOOD : b.daySnowLine < r.zt ? OKC : BAD) : DIM)}
       ${stat(avyLbl, dangerTxt, s.danger == null ? DIM : DANGER_COL[s.danger])}
+      ${Lt ? stat('LIGHT', Lt.label.replace('SHADOWS, GOOD DEFINITION', 'GOOD DEFINITION').replace('SOME SUN, SOME FLAT LIGHT', 'PART FLAT'), LIGHT_COL(Lt)) : ''}
+      ${Lt ? stat('VISIBILITY', visTxt(Lt.visKm), Lt.visKm >= 5 ? GOOD : Lt.visKm >= 1.5 ? OKC : BAD) : ''}
       ${stat('SLOPE · ASPECT', `${r.slope}° ${comp(r.aspect)}`, r.slope >= 25 && r.slope <= 38 ? GOOD : OKC)}
       ${stat('RUN', `${vert.toLocaleString('en-US')} FT DOWN`, GOOD)}
       ${stat('TOUR (MUNTER)', plan ? `${plan.tour.toFixed(1)} HR · ${climb.toLocaleString('en-US')} FT UP` : '–', plan ? (plan.tour < 5 ? GOOD : plan.tour < 8 ? OKC : BAD) : DIM)}
@@ -1031,7 +1099,7 @@ for (const ev of ['mousedown', 'wheel', 'touchstart']) document.getElementById('
 function selectRun(r) {
   stopTour(); SEL = r;
   setLine('sel', co(r.pts));
-  visible(['hls', 'slope'], true); visible(['avy-terrain'], false); document.getElementById('slopeleg').style.display = '';
+  visible(['hls', 'slope'], true); visible(['avy-terrain', 'cloud'], false); document.getElementById('slopeleg').style.display = '';
   showCard();
   const P = co(r.pts), Ls = [0];
   const dist = (a, b) => Math.hypot((b[0] - a[0]) * 111320 * Math.cos(a[1] * D2R), (b[1] - a[1]) * 110540);
@@ -1063,7 +1131,7 @@ function selectRun(r) {
 function clearRun() {
   if (!SEL) return;
   stopTour(); SEL = null; setLine('sel', null);
-  visible(['hls', 'slope'], false); visible(['avy-terrain'], SHOW_AVY); document.getElementById('slopeleg').style.display = 'none';
+  visible(['hls', 'slope'], false); visible(['avy-terrain'], SHOW_AVY); visible(['cloud'], SHOW_CLOUD); document.getElementById('slopeleg').style.display = 'none';
   if (map.getTerrain()) map.setTerrain(TERRAIN);
   showCard();
 }
@@ -1073,6 +1141,7 @@ const PEAKS = window.PEAKS ?? [];
 let SHOW_PEAKS = true, SHOW_ROUTES = true;
 const LAYERS = [
   ['SKIABLE SNOW TODAY (≥20″)', true, (v) => { SHOW_SNOW = v; refreshTiles(); }],
+  ['LOW CLOUD & FLAT LIGHT', true, (v) => { SHOW_CLOUD = v; visible(['cloud'], v && !SEL); refreshTiles(); }],
   ['WATER', true, (v) => { SHOW_WATER = v; visible(['water'], v); refreshTiles(); }],
   ['CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
@@ -1154,7 +1223,7 @@ map.on('click', async (ev) => {
     const F = FORCING[p];
     if (!F) body += '<span style="color:#8e9db2">lowland: no forecast fetched here (no terrain above 3,000 ft nearby)</span>';
     else {
-      const i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s };
+      const i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s }, Lt = lightDay(F, i0, e);
       const q = gradeBand(b)[Math.round(az / 45) % 8];
       const lbl = (q >= 0.38 ? '<span style="color:#4deb85">GOOD</span>' : q >= 0.22 ? '<span style="color:#ffb048">FAIR</span>' : 'POOR')
         + (sl < 22 ? ' <span style="color:#8e9db2">(gentler than 22°: not shaded)</span>' : sl > 45 ? ' <span style="color:#8e9db2">(steeper than 45°: not shaded)</span>' : '');
@@ -1163,6 +1232,7 @@ map.on('click', async (ev) => {
       body += `${lbl} (${Math.round(q * 100)})<br>${inch(b.depthIn)} in 24 hr · ${inch(b.stormIn)} storm total · SLR ${b.slr}:1 (${b.dens}%)${rsu}<br>`
         + `${b.rain > 0.2 ? `rain ${b.rain.toFixed(1)} mm · ` : ''}wind from ${comp(b.windFrom)} ${Math.round(b.windKmh * 0.621)} mph · cloud ${Math.round(b.cloud)}%`
         + `${b.daySnowLine > 0 ? ` · snow line ${Math.round((b.daySnowLine) / FT / 100) * 100} ft by day` : ''}<br>`
+        + (Lt ? lightHTML(Lt) : '')
         + `<span style="color:#8e9db2">forecast point ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)</span>`;
     }
   } else body += '<span style="color:#8e9db2">forecast still loading</span>';
