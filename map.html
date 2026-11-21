@@ -690,6 +690,18 @@ maplibregl.addProtocol('water', async (p) => {
     let any = false; for (let dy = -1; dy <= 1 && !any; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < 256 && yy < 256 && core[yy * 256 + xx]) { any = true; break; } }
     if (!any) K[i] = 0;
   }
+  // Streams are long lines; glaciers are drawn as fields of separate dots in the same blue: keep only stream pieces
+  // of 15+ connected pixels.
+  const seenS = new Uint8Array(65536), stack = [], piece = [];
+  for (let s = 0; s < 65536; s++) {
+    if (K[s] !== 2 || seenS[s]) continue;
+    stack.length = 0; piece.length = 0; stack.push(s); seenS[s] = 1;
+    while (stack.length) {
+      const i = stack.pop(); piece.push(i); const x = i & 255, y = i >> 8;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx > 255 || yy > 255) continue; const j = yy * 256 + xx; if (K[j] === 2 && !seenS[j]) { seenS[j] = 1; stack.push(j); } }
+    }
+    if (piece.length < 15) for (const i of piece) K[i] = 0;
+  }
   const lake = (x, y) => x >= 0 && y >= 0 && x < 256 && y < 256 && K[y * 256 + x] === 1;
   const near = (x, y, dx, dy) => { for (let s = 1; s <= 9; s++) if (lake(x + dx * s, y + dy * s)) return true; return false; };
   const streams = c.z >= 10 ? clamp((c.z - 9) / 3, 0, 1) : 0;
