@@ -31,7 +31,7 @@
   .leaflet-control-zoom a { background: #0e141e !important; color: #cfd8e6 !important; border-color: #1c2533 !important; }
   .leaflet-control-layers { background: #0e141ee6 !important; color: #cfd8e6; border: 1px solid #1c2533 !important; font: 500 11px Inter, sans-serif; letter-spacing: 1.5px; }
   /* Overlays drawn over the dark relief: lights and water glow (screen blend), snow a white glaze. */
-  .lights { mix-blend-mode: screen; filter: contrast(3.2) brightness(0.85) sepia(0.4) saturate(1.6); } /* its dark-blue land goes black */
+  .lights { mix-blend-mode: screen; }
   .leaflet-tooltip.spot { background: #0e141ef0; color: #e8eef8; border: 1px solid #2a3647; box-shadow: 0 4px 16px #000a; font: 500 11px Inter, sans-serif; letter-spacing: 1.2px; line-height: 1.6; }
   .leaflet-tooltip.spot b { font-weight: 600; letter-spacing: 1.8px; }
   .leaflet-tooltip.spot::before { display: none; }
@@ -345,8 +345,38 @@ const terrain = new Terrain({ maxNativeZoom: 15, maxZoom: 17, minZoom: 7, keepBu
 // Layers drawn in the terrain itself are toggled by these (empty) layers.
 const toggle = (set) => { const l = L.layerGroup().addTo(map); l.on('add remove', () => { set(map.hasLayer(l)); terrain.redraw(); }); return l; };
 const snow = toggle((v) => { SHOW_SNOW = v; }), water = toggle((v) => { SHOW_WATER = v; });
-const lights = L.tileLayer('https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png',
-  { className: 'lights', opacity: 0.9, maxNativeZoom: 8, maxZoom: 17, zIndex: 5, attribution: 'Lights: NASA Black Marble' }).addTo(map);
+// City lights. NASA's Black Marble (VIIRS) says how bright each place glows, but only at ~500 m; zoomed in, the glow is
+// put onto the actual streets (Esri's World Transportation roads): each street lit as brightly as the satellite says that spot is.
+const BM = (z, x, y) => `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/${z}/${y}/${x}.png`;
+const imgCache = new Map();
+const bitmap = (url) => { if (!imgCache.has(url)) { imgCache.set(url, fetch(url).then((r) => (r.ok ? r.blob() : Promise.reject(r.status))).then((b) => createImageBitmap(b))); if (imgCache.size > 300) imgCache.delete(imgCache.keys().next().value); } return imgCache.get(url); };
+const Lights = L.GridLayer.extend({
+  createTile(c, done) {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 256;
+    const z8 = Math.min(c.z, 8), dz = c.z - z8, n = 2 ** dz, bx = c.x >> dz, by = c.y >> dz, sub = 256 / n;
+    Promise.all([bitmap(BM(z8, bx, by)), c.z > 8 ? bitmap(`https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/${c.z}/${c.y}/${c.x}`).catch(() => null) : null]).then(([bm, roads]) => {
+      const g = cv.getContext('2d', { willReadFrequently: true });
+      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+      g.drawImage(bm, (c.x - (bx << dz)) * sub, (c.y - (by << dz)) * sub, sub, sub, 0, 0, 256, 256);
+      const glow = g.getImageData(0, 0, 256, 256);
+      let R = null; if (roads) { g.clearRect(0, 0, 256, 256); g.drawImage(roads, 0, 0); R = g.getImageData(0, 0, 256, 256).data; }
+      const d = glow.data;
+      // Mid zooms show only the bigger roads, so more of the satellite's own glow is kept there; from zoom 12 it's streets.
+      const base = c.z >= 12 ? 0.04 : [0.35, 0.2, 0.1][c.z - 9] ?? 1;
+      for (let i = 0; i < d.length; i += 4) {
+        // Satellite brightness, with its dark-blue land taken out.
+        const lum = (0.3 * d[i] + 0.55 * d[i + 1] + 0.15 * d[i + 2]) / 255, L0 = clamp((lum - 0.2) / 0.6, 0, 1);
+        let v = L0;
+        if (R) { const road = clamp((R[i] - R[i + 2]) / 110, 0, 1) * R[i + 3] / 255; v = L0 * (base + 1.15 * road); } // the light is on the streets (Esri draws roads orange; its labels, black and white, don't count)
+        v = clamp(v, 0, 1);
+        d[i] = 255; d[i + 1] = 190 + 50 * v; d[i + 2] = 110 + 80 * v; d[i + 3] = 255 * Math.min(1, v * 1.2);
+      }
+      g.putImageData(glow, 0, 0); done(null, cv);
+    }, (e) => done(e, cv));
+    return cv;
+  },
+});
+const lights = new Lights({ className: 'lights', maxZoom: 17, zIndex: 5, attribution: 'Lights: NASA Black Marble, streets Esri' }).addTo(map);
 
 // ---------- State lines, the roads to the major trailheads, and the trailheads/passes (drive time from Seattle on hover).
 const CTX = window.CONTEXT ?? { borders: [], roads: [], passes: [] };
