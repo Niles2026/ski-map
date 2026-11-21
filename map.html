@@ -57,8 +57,6 @@
   #keybtn { position: absolute; left: 28px; bottom: 26px; z-index: 5; font: 500 11px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ee6; border: 1px solid #1c2533; border-radius: 6px; padding: 7px 12px; }
   #legend { display: none; }
   #legend.open { display: block; bottom: 66px; }
-  .rose { width: 46px; height: 46px; cursor: pointer; position: relative; }
-  .rose span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 600 9px Inter, sans-serif; letter-spacing: 0.2px; pointer-events: none; text-shadow: 0 0 3px #000; }
   #layers label { display: flex; gap: 8px; align-items: center; cursor: pointer; padding: 2px 0; white-space: nowrap; }
   #layers input { accent-color: #8e9db2; margin: 0; }
   #layers hr { border: 0; border-top: 1px solid #1c2533; margin: 5px 0; }
@@ -896,6 +894,7 @@ const map = new maplibregl.Map({
   container: 'map', attributionControl: false, center: [-120.85, 47.3], zoom: startZoom, pitch: 40, maxPitch: 70, // (steeper puts mostly far-off horizon on screen: lots to load for little to see) minZoom: 5.5, maxZoom: 17,
   style: {
     version: 8,
+    glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf', // (for the text lying flat in the wind roses)
     sources: {
       ski: { type: 'raster', tiles: [skiURL()], tileSize: TS, minzoom: 5, maxzoom: 14 },
       dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 16, encoding: 'terrarium' },
@@ -910,6 +909,7 @@ const map = new maplibregl.Map({
       borders: { type: 'geojson', data: lines(CTX.borders.map(co)) },
       roads: { type: 'geojson', data: EMPTY }, closed: { type: 'geojson', data: EMPTY }, gates: { type: 'geojson', data: EMPTY }, spots: { type: 'geojson', data: EMPTY },
       stations: { type: 'geojson', data: EMPTY }, stationArrows: { type: 'geojson', data: EMPTY }, lakes: { type: 'geojson', data: EMPTY },
+      rosePetals: { type: 'geojson', data: EMPTY }, roseHubs: { type: 'geojson', data: EMPTY }, roseLabels: { type: 'geojson', data: EMPTY },
       drive: { type: 'geojson', data: EMPTY }, driveClosed: { type: 'geojson', data: EMPTY },
       routes: { type: 'geojson', data: lines(ROUTES.map((r) => co(r.pts)), (i) => ({ kind: ROUTES[i].kind })) },
       sel: { type: 'geojson', data: EMPTY },
@@ -954,6 +954,13 @@ const map = new maplibregl.Map({
       { id: 'r-hit', type: 'line', source: 'routes', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 14, 'line-opacity': 0 } },
       // Weather stations: an arrow the way the wind blows (longer the harder), a dot coloured by wind speed (grey: no wind sensor).
       { id: 'st-arrow', type: 'line', source: 'stationArrows', layout: { 'line-cap': 'round' }, paint: { 'line-color': ['get', 'col'], 'line-width': 2.4, 'line-opacity': 0.95 } },
+      // Wind roses on the ground (zoom 8.5 and in): a dim disc, the petals, a dark hub, and flat text in it.
+      { id: 'rose-bg', type: 'fill', source: 'roseHubs', minzoom: 8.5, filter: ['==', ['get', 'kind'], 'bg'], paint: { 'fill-color': '#070a10', 'fill-opacity': 0.45, 'fill-outline-color': 'rgba(142,157,178,0.5)' } },
+      { id: 'rose-petal', type: 'fill', source: 'rosePetals', minzoom: 8.5, paint: { 'fill-color': ['get', 'col'], 'fill-opacity': 0.9 } },
+      { id: 'rose-hub', type: 'fill', source: 'roseHubs', minzoom: 8.5, filter: ['==', ['get', 'kind'], 'hub'], paint: { 'fill-color': '#0b1018', 'fill-outline-color': '#2a3647' } },
+      { id: 'rose-text', type: 'symbol', source: 'roseLabels', minzoom: 8.5,
+        layout: { 'text-field': ['get', 'temp'], 'text-font': ['Open Sans Semibold'], 'text-size': 10, 'text-pitch-alignment': 'map', 'text-rotation-alignment': 'map', 'text-allow-overlap': true, 'text-ignore-placement': true },
+        paint: { 'text-color': '#dfe6f2', 'text-halo-color': '#070a10', 'text-halo-width': 1 } },
       { id: 'st-dot', type: 'circle', source: 'stations', filter: ['any', ['!', ['get', 'rose']], ['<', ['zoom'], 8.5]] /* from 8.5 the wind stations are roses (ROSE_ZOOM) */, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 3, 12, 5.5], 'circle-color': ['get', 'col'], 'circle-stroke-color': '#070a10', 'circle-stroke-width': 1.5 } },
       { id: 'gates', type: 'circle', source: 'gates', paint: { 'circle-radius': 4.5, 'circle-color': '#ff6b5a', 'circle-stroke-color': '#ff6b5a', 'circle-stroke-width': 2 } },
       { id: 'spots', type: 'circle', source: 'spots', paint: { 'circle-radius': 5, 'circle-color': '#070a10', 'circle-stroke-width': 2, 'circle-stroke-color': ['get', 'col'] } },
@@ -1105,8 +1112,12 @@ const windCol = (mph) => (mph == null ? '#8e9db2' : mph < 10 ? '#9fd8ff' : mph <
 async function loadStations() {
   try {
     const j = await (await fetch(`${SNOWOBS}/current/?token=${SNOWOBS_KEY}&calc_diff=true&units=default`)).json();
+    // Only the useful ones: in the forecast area (Washington; Oregon's Mt Hood sites drop out), 2,500 ft and up, not
+    // decommissioned, and with a wind, temperature or snow reading in the last 6 hours (stale or battery-only drop out).
+    const fresh = (o) => o.date_time && Date.now() - Date.parse(o.date_time) < 6 * 3600e3 && (o.wind_speed != null || o.air_temp != null || o.snow_depth != null);
     STATIONS.list = (j.STATION ?? []).map((s) => ({ id: s.stid, name: s.name, lat: +s.latitude, lon: +s.longitude, ft: +s.elevation, partner: s.meta?.weather_station_partner, o: s.observations?.[0] ?? {} }))
-      .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon));
+      .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon) && s.lat >= G.lat0 && s.lat <= G.lat0 + (G.nlat - 1) * G.d + 0.2 && s.lon >= G.lon0 && s.lon <= G.lon0 + (G.nlon - 1) * G.d
+        && s.ft >= 2500 && !/decommis/i.test(s.name) && fresh(s.o));
     STATIONS.at = Date.now(); drawStations(); loadRoses();
   } catch (e) { console.warn('stations', e); }
 }
@@ -1158,7 +1169,7 @@ map.on('load', () => { loadLakes(); });
 // Wind roses (zoom 8.5 and in): at each station with wind, the last 24 hours - a petal for each of 16 directions, as
 // long as the share of hours it blew from there (square-rooted so light directions still show), coloured by its mean
 // speed there; in the middle the current temperature and the 24-hour new snow take turns. Click for the charts.
-const ROSE_ZOOM = 8.5, roses = new Map(); // id -> { marker, el }
+const ROSE_ZOOM = 8.5;
 let roseFlip = false, roseLoading = false;
 async function loadRoses() {
   if (roseLoading) return; roseLoading = true;
@@ -1171,42 +1182,42 @@ async function loadRoses() {
     drawRoses();
   } catch (e) { console.warn('roses', e); } finally { roseLoading = false; }
 }
-function roseSVG(s) {
-  const o = s.h24 ?? {}, ws = o.wind_speed ?? [], wd = o.wind_direction ?? [], N = 16, cnt = new Array(N).fill(0), sum = new Array(N).fill(0);
-  let n = 0; ws.forEach((v, i) => { if (v == null || wd[i] == null || v < 1) return; const k = Math.round(wd[i] / (360 / N)) % N; cnt[k]++; sum[k] += v; n++; });
-  const R = 21, r0 = 9, c = 23, max = Math.max(1, ...cnt);
-  let petals = '';
-  for (let k = 0; k < N; k++) {
-    if (!cnt[k]) continue;
-    const len = r0 + (R - r0) * Math.sqrt(cnt[k] / max), a0 = (k * 360 / N - 9.5) * D2R, a1 = (k * 360 / N + 9.5) * D2R;
-    const P = (a, rr) => `${(c + rr * Math.sin(a)).toFixed(1)},${(c - rr * Math.cos(a)).toFixed(1)}`;
-    petals += `<path d="M${P(a0, r0)} L${P(a0, len)} A${len},${len} 0 0 1 ${P(a1, len)} L${P(a1, r0)} Z" fill="${windCol(sum[k] / cnt[k])}" fill-opacity="0.9"/>`;
-  }
-  return `<svg width="46" height="46" viewBox="0 0 46 46"><circle cx="23" cy="23" r="${R}" fill="#070a10" fill-opacity="0.35" stroke="#8e9db2" stroke-opacity="0.35"/>${petals}<circle cx="23" cy="23" r="${r0 - 0.5}" fill="#0b1018" stroke="#2a3647"/></svg>`;
-}
-function roseText(s) { // the temperature, or the new snow, by turns
-  const o = s.o, hs = s.h24?.snow_depth, a = hs?.find((v) => v != null), b = hs ? [...hs].reverse().find((v) => v != null) : null;
-  const snow = a != null && b != null ? Math.round(b - a) : (o.snow_depth_24h != null ? Math.round(o.snow_depth_24h) : null);
-  if (roseFlip && snow != null) return [`${snow > 0 ? '+' : ''}${snow}″`, '#dfe6f2'];
-  return [o.air_temp != null ? `${Math.round(o.air_temp)}°` : '', '#9fd8ff'];
-}
-function drawRoses() {
-  const on = layerState.stations !== false && map.getZoom() >= ROSE_ZOOM;
+// The roses are drawn on the ground (fill shapes around each station, sized to ~46 px at the current zoom, rebuilt
+// when the zoom settles): they lie flat, turn and tilt with the map, and hills in front hide them. The middle text
+// lies flat too (a map symbol), switching between temperature and new snow.
+function roseFeatures() {
+  const petals = [], hubs = [], labels = [], z = map.getZoom();
   for (const s of STATIONS.list) {
     if (s.o.wind_speed == null || !s.h24) continue;
-    let R = roses.get(s.id);
-    if (!R) {
-      const el = document.createElement('div'); el.className = 'rose'; el.title = s.name;
-      el.onclick = (e) => { e.stopPropagation(); stationPopup(s.id); };
-      R = { el, marker: new maplibregl.Marker({ element: el }).setLngLat([s.lon, s.lat]) }; roses.set(s.id, R);
+    const o = s.h24, ws = o.wind_speed ?? [], wd = o.wind_direction ?? [], N = 16, cnt = new Array(N).fill(0), sum = new Array(N).fill(0);
+    ws.forEach((v, i) => { if (v == null || wd[i] == null || v < 1) return; const k = Math.round(wd[i] / (360 / N)) % N; cnt[k]++; sum[k] += v; });
+    const mpp = WORLD * Math.cos(s.lat * D2R) / (512 * 2 ** z), R = 21 * mpp, r0 = 9 * mpp, max = Math.max(1, ...cnt);
+    const P = (a, rr) => [s.lon + rr * Math.sin(a) / (111320 * Math.cos(s.lat * D2R)), s.lat + rr * Math.cos(a) / 110540];
+    const ring = (rr, a0 = 0, a1 = 2 * Math.PI, steps = 32) => Array.from({ length: steps + 1 }, (_, i) => P(a0 + (a1 - a0) * i / steps, rr));
+    hubs.push({ type: 'Feature', properties: { id: s.id, kind: 'bg' }, geometry: { type: 'Polygon', coordinates: [ring(R)] } });
+    for (let k = 0; k < N; k++) {
+      if (!cnt[k]) continue;
+      const len = r0 + (R - r0) * Math.sqrt(cnt[k] / max), a0 = (k * 22.5 - 9.5) * D2R, a1 = (k * 22.5 + 9.5) * D2R;
+      petals.push({ type: 'Feature', properties: { id: s.id, col: windCol(sum[k] / cnt[k]) }, geometry: { type: 'Polygon', coordinates: [[...ring(len, a0, a1, 4), ...ring(r0, a1, a0, 4), P(a0, len)]] } });
     }
-    R.el.innerHTML = `${roseSVG(s)}<span></span>`; roseLabel(s, R.el);
-    if (on) R.marker.addTo(map); else R.marker.remove();
+    hubs.push({ type: 'Feature', properties: { id: s.id, kind: 'hub' }, geometry: { type: 'Polygon', coordinates: [ring(r0 - 0.5 * mpp)] } });
+    const hs = o.snow_depth, a = hs?.find((v) => v != null), b = hs ? [...hs].reverse().find((v) => v != null) : null;
+    const snow = a != null && b != null ? Math.round(b - a) : (s.o.snow_depth_24h != null ? Math.round(s.o.snow_depth_24h) : null);
+    const temp = s.o.air_temp != null ? `${Math.round(s.o.air_temp)}°` : '';
+    labels.push({ type: 'Feature', properties: { id: s.id, temp, snow: snow != null ? `${snow > 0 ? '+' : ''}${snow}"` : temp }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } });
   }
-  visible(['st-arrow'], layerState.stations !== false && map.getZoom() < ROSE_ZOOM);
+  return { petals, hubs, labels };
 }
-function roseLabel(s, el) { const [t, col] = roseText(s), sp = el.querySelector('span'); if (sp) { sp.textContent = t; sp.style.color = col; } }
-setInterval(() => { roseFlip = !roseFlip; for (const s of STATIONS.list) { const R = roses.get(s.id); if (R) roseLabel(s, R.el); } }, 3000);
+function drawRoses() {
+  if (!ready) return;
+  const { petals, hubs, labels } = roseFeatures();
+  setData('rosePetals', { type: 'FeatureCollection', features: petals }); setData('roseHubs', { type: 'FeatureCollection', features: hubs });
+  setData('roseLabels', { type: 'FeatureCollection', features: labels });
+  visible(['st-arrow'], layerState.stations !== false && map.getZoom() < ROSE_ZOOM);
+  visible(['rose-bg', 'rose-petal', 'rose-hub', 'rose-text'], layerState.stations !== false);
+  drawPeaks(); // (peak names make room for the roses)
+}
+setInterval(() => { roseFlip = !roseFlip; if (ready && map.getLayer('rose-text')) map.setLayoutProperty('rose-text', 'text-field', ['get', roseFlip ? 'snow' : 'temp']); }, 3000);
 map.on('zoomend', () => { if (STATIONS.list.length) drawRoses(); });
 // Click a station: its readings and the last 24 hours as small charts (wind and gusts, temperature, snow depth).
 function spark(vals, times, { color, color2 = null, vals2 = null, unit, w = 330, h = 54, zero = false }) {
@@ -1872,14 +1883,20 @@ function drawPeaks() {
   const boxes = ['hud', 'legend', 'keybtn', 'best', 'layers'].map((id) => rect(document.getElementById(id))).filter(Boolean), n0 = boxes.length;
   const onScreen = (lon, lat) => { if (!b.contains([lon, lat])) return null; const p = map.project([lon, lat]); return p.x < -20 || p.y < 60 || p.x > W + 20 || p.y > H + 20 ? null : p; };
   const free = (box) => !boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
+  // Wind roses take their space first; a peak with a rose on it (a summit station) has its name set just right of
+  // the rose (the rose marks the spot).
+  const RP = layerState.stations !== false && map.getZoom() >= ROSE_ZOOM ? STATIONS.list.filter((s) => s.o.wind_speed != null && s.h24).map((s) => onScreen(s.lon, s.lat)).filter(Boolean) : [];
+  for (const q of RP) boxes.push([q.x - 24, q.y - 24, q.x + 24, q.y + 24]);
+  const nFixed = boxes.length;
   for (const [n, lat, lon, ft, iso] of PEAKS) { // already sorted by isolation
     if (iso < min || ft < MINFT[lz]) continue;
-    if (boxes.length - n0 >= MAXLABELS) break;
+    if (boxes.length - nFixed >= MAXLABELS) break;
     const p = onScreen(lon, lat); if (!p) continue;
-    const big = iso >= min * 3, w = (n.length + 10) * (big ? 9 : 7.6), box = [p.x - 6 - PAD, p.y - 12 - PAD, p.x + w + PAD, p.y + 8 + PAD];
+    const near = RP.find((q) => Math.hypot(q.x - p.x, q.y - p.y) < 30), dx = near ? near.x + 27 - p.x : 0;
+    const big = iso >= min * 3, w = (n.length + 10) * (big ? 9 : 7.6), box = [p.x + dx - 6 - PAD, p.y - 12 - PAD, p.x + dx + w + PAD, p.y + 8 + PAD];
     if (!free(box)) continue;
     boxes.push(box);
-    peakMarkers.push(label(lon, lat, `<div class="peak${big ? ' big' : ''}"><span class="t"></span>${n.toUpperCase()}<span class="e">${ft.toLocaleString('en-US')} FT</span></div>`, [-5, -8]));
+    peakMarkers.push(label(lon, lat, `<div class="peak${big ? ' big' : ''}">${near ? '' : '<span class="t"></span>'}${n.toUpperCase()}<span class="e">${ft.toLocaleString('en-US')} FT</span></div>`, [-5 + dx, -8]));
   }
   // Named spots from the route files (couloir tops, bowls, entries), close in.
   if (map.getZoom() >= 11 && SHOW_ROUTES) for (const [n, lat, lon] of window.ROUTE_LABELS ?? []) {
@@ -1905,7 +1922,7 @@ map.on('moveend', () => { clearTimeout(peakT); peakT = setTimeout(drawPeaks, tou
 // ---------- Click: a run selects it; anywhere else, the model at that exact spot (nearest forecast point, that
 // elevation and aspect) and the avalanche danger there.
 map.on('click', async (ev) => {
-  { const st = map.getLayer('st-dot') && map.getLayoutProperty('st-dot', 'visibility') !== 'none' ? map.queryRenderedFeatures([[ev.point.x - 6, ev.point.y - 6], [ev.point.x + 6, ev.point.y + 6]], { layers: ['st-dot'] }) : [];
+  { const st = map.getLayer('st-dot') && map.getLayoutProperty('st-dot', 'visibility') !== 'none' ? map.queryRenderedFeatures([[ev.point.x - 6, ev.point.y - 6], [ev.point.x + 6, ev.point.y + 6]], { layers: ['st-dot', 'rose-bg', 'rose-petal'].filter((l) => map.getLayoutProperty(l, 'visibility') !== 'none') }) : [];
     if (st.length) { stationPopup(st[0].properties.id); return; } }
   if (SHOW_ROUTES) { const hit = map.queryRenderedFeatures(ev.point, { layers: ['r-hit'] }); if (hit.length) { selectRun(ROUTES[hit[0].id]); return; } }
   const { lng, lat } = ev.lngLat;
