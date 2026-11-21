@@ -1,0 +1,606 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PNW Ski Forecast</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; height: 100%; background: #070a10; overflow: hidden; cursor: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="ov"></canvas>
+<script>
+// PNW ski forecast wallpaper.
+// Terrain: AWS Terrain Tiles (Terrarium; USGS 3DEP in the US), lit and analysed per pixel on the GPU (slope, aspect, elevation).
+// Forecast: ECMWF IFS ensemble (51 runs, 15 days) from Open-Meteo, scored per region, elevation band and aspect.
+// Each of the next 12 days: fly to the day's best region, a storm front crosses it and lights the slopes that ski best
+// (green), or the least bad ones on a poor day (amber), with the date, region, band, aspects and snow called out.
+// URL options: ?speed=4 (faster), ?t=40 (start at second 40), ?still (draw one frame), ?fps=30.
+const showError = (e) => { const d = document.createElement('pre'); d.style.cssText = 'position:fixed;top:20px;left:20px;color:#f88;font:14px monospace;z-index:9;white-space:pre-wrap'; d.textContent = String(e && e.stack || e); document.body.append(d); };
+addEventListener('error', (e) => showError(e.error || e.message)); addEventListener('unhandledrejection', (e) => showError(e.reason));
+(async () => {
+const q = new URLSearchParams(location.search);
+const FPS = +(q.get('fps') || 60), SPEED = +(q.get('speed') || 1), T0 = +(q.get('t') || 0), STILL = q.has('still');
+const DAYLEN = 36, NDAYS = 12, FT = 0.3048, WORLD = 40075016.686, D2R = Math.PI / 180, TZ = 'America/Los_Angeles';
+
+// Regions. a/b: the two close-up framings (km east, km north of the centre). Bands in feet.
+const AREAS = [
+  { id: 'baker', name: 'Mt Baker', sub: 'Heather Meadows · Shuksan Arm', lat: 48.848, lon: -121.672, a: [-1.4, 0.5], b: [1.5, -0.5], bands: [[3500, 4500], [4500, 5500], [5500, 8000]] },
+  { id: 'wapass', name: 'Washington Pass', sub: 'Liberty Bell · Cutthroat', lat: 48.522, lon: -120.665, a: [-1.2, 0.4], b: [1.3, -0.5], bands: [[4000, 5500], [5500, 6800], [6800, 8500]] },
+  { id: 'stevens', name: 'Stevens Pass', sub: 'Skyline · Heather Ridge · Yodelin', lat: 47.742, lon: -121.090, a: [-1.3, 0.3], b: [1.4, -0.4], bands: [[3000, 4500], [4500, 5600], [5600, 7000]] },
+  { id: 'snoq', name: 'Snoqualmie Pass', sub: 'Alpental · Source Lake · Kendall', lat: 47.452, lon: -121.445, a: [-1.0, 0.6], b: [1.3, -0.4], bands: [[2500, 4000], [4000, 5200], [5200, 6500]] },
+  { id: 'crystal', name: 'Crystal & Chinook', sub: 'Silver Basin · Bullion · Crown Point', lat: 46.930, lon: -121.495, a: [-1.2, 0.5], b: [1.4, -0.5], bands: [[4000, 5300], [5300, 6400], [6400, 7500]] },
+  { id: 'paradise', name: 'Mt Rainier', sub: 'Paradise · Muir Snowfield', lat: 46.805, lon: -121.735, a: [-1.0, -0.8], b: [0.6, 1.2], bands: [[4000, 5500], [5500, 7000], [7000, 10000]] },
+  { id: 'whitepass', name: 'White Pass', sub: 'Hogback · Goat Rocks', lat: 46.640, lon: -121.400, a: [-1.2, 0.4], b: [1.3, -0.5], bands: [[4000, 5200], [5200, 6200], [6200, 7500]] },
+  { id: 'hood', name: 'Mt Hood', sub: 'Timberline · White River', lat: 45.345, lon: -121.705, a: [-1.0, -0.6], b: [0.9, 0.9], bands: [[4000, 5500], [5500, 7000], [7000, 9500]] },
+];
+const BANDN = ['BELOW TREELINE', 'NEAR TREELINE', 'ALPINE'];
+const GREEN = [0.30, 0.92, 0.52], AMBER = [1.0, 0.69, 0.28];
+const css = (c, a = 1) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const ease = (x) => x * x * x * (x * (x * 6 - 15) + 10);
+const mercX = (lon) => (lon + 180) / 360;
+const mercY = (lat) => { const s = Math.sin(lat * D2R); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); };
+const offLL = (A, o) => [A.lat + o[1] / 111.32, A.lon + o[0] / (111.32 * Math.cos(A.lat * D2R))];
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const comp = (a) => COMPASS[Math.round((((a % 360) + 360) % 360) / 45) % 8];
+const ftLabel = (f) => f.toLocaleString('en-US');
+// Piecewise-smooth value through [[t, v], ...].
+const pw = (t, k) => { if (t <= k[0][0]) return k[0][1]; for (let i = 1; i < k.length; i++) if (t <= k[i][0]) { const u = (t - k[i - 1][0]) / (k[i][0] - k[i - 1][0]); return k[i - 1][1] + (k[i][1] - k[i - 1][1]) * ease(u); } return k.at(-1)[1]; };
+
+// ---------- WebGL2: each terrain layer is an elevation texture (metres, float); the shader lights it and finds the slopes.
+const cv = document.getElementById('gl'), ov = document.getElementById('ov'), o2 = ov.getContext('2d');
+const gl = cv.getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance', preserveDrawingBuffer: STILL });
+if (!gl) throw new Error('WebGL2 is not available');
+const floatLinear = !!gl.getExtension('OES_texture_float_linear');
+const VS = `#version 300 es
+in vec2 p; void main() { gl_Position = vec4(p, 0, 1); }`;
+const FS = `#version 300 es
+precision highp float;
+uniform sampler2D elev;
+uniform vec2 res;      // canvas px
+uniform float mpp;     // mercator m per canvas px
+uniform vec2 off;      // view centre - layer origin (mercator m)
+uniform vec2 size;     // layer size (mercator m)
+uniform vec2 texel;    // 1 / texture size
+uniform float cell;    // ground m per texel
+uniform float mcell;   // mercator m per texel
+uniform float ex;      // relief exaggeration (lighting only)
+uniform float minK;    // least sample spacing in texels (2 on the close-ups: smooths the tiles' 1-texel noise)
+uniform vec3 sun; uniform float light;
+uniform float alpha, edge, contour;
+uniform float glow; uniform vec3 col;
+uniform vec2 fav;      // favoured aspect (east, north)
+uniform vec2 cosw;     // aspect window: cos(inner), cos(outer)
+uniform vec2 band;     // elevation band, m
+uniform vec2 slope;    // slope range, degrees
+uniform vec2 wOff;     // view centre - region centre (mercator m)
+uniform vec2 wDir;     // storm motion (east, south)
+uniform vec3 wave;     // front position, front width, trail length (mercator m)
+uniform vec2 wave2;    // second (close-up) front: position, width
+out vec4 o;
+void main() {
+  vec2 sp = gl_FragCoord.xy - 0.5 * res;
+  vec2 p = vec2(sp.x, -sp.y) * mpp;
+  vec2 uv = (p + off) / size;
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) discard;
+  vec2 eg = smoothstep(vec2(0.0), vec2(edge), uv) * smoothstep(vec2(0.0), vec2(edge), 1.0 - uv);
+  float k = max(minK, mpp / mcell);          // sample spacing follows the zoom, so zoomed-out layers don't shimmer
+  vec2 d = texel * k;
+  float e = texture(elev, uv).r;
+  float gx = texture(elev, uv + vec2(d.x, 0.0)).r - texture(elev, uv - vec2(d.x, 0.0)).r;
+  float gy = texture(elev, uv + vec2(0.0, d.y)).r - texture(elev, uv - vec2(0.0, d.y)).r;
+  vec2 g = vec2(gx, gy) / (2.0 * cell * k);  // dz/d east, dz/d south
+  float sl = degrees(atan(length(g)));
+  vec3 n = normalize(vec3(-g.x * ex, g.y * ex, 1.0));
+  float rel = dot(n, sun) - sun.z;
+  float lit = clamp(0.5 + rel * 2.4, 0.0, 1.0);
+  vec3 tint = mix(vec3(0.80, 0.72, 0.66), vec3(0.58, 0.70, 0.95), smoothstep(0.05, 0.25, sun.z));
+  vec3 c = vec3(0.027, 0.039, 0.063) + tint * (0.022 + 0.15 * lit * lit) * light;
+  if (contour > 0.0) {
+    float cc = e / contour, fw = max(fwidth(cc), 1e-4);
+    float minor = 1.0 - clamp(abs(fract(cc - 0.5) - 0.5) / fw, 0.0, 1.0);
+    float major = 1.0 - clamp(abs(fract(cc / 5.0 - 0.5) - 0.5) / (fw / 5.0), 0.0, 1.0);
+    c += vec3(0.55, 0.65, 0.80) * (minor * 0.03 + major * 0.06) * (1.0 - smoothstep(0.12, 0.5, fw));
+  }
+  if (glow > 0.0) {
+    vec2 a = vec2(-g.x, g.y); float al = length(a), m = 0.0;   // downhill direction (east, north)
+    if (al > 1e-3) m = clamp((dot(a / al, fav) - cosw.y) / max(cosw.x - cosw.y, 1e-3), 0.0, 1.0);
+    float bm = smoothstep(band.x - 30.0, band.x + 30.0, e) * (1.0 - smoothstep(band.y - 30.0, band.y + 30.0, e));
+    float sm = smoothstep(slope.x - 3.0, slope.x + 2.0, sl) * (1.0 - smoothstep(slope.y - 2.0, slope.y + 4.0, sl));
+    float good = m * bm * sm;
+    float dd = dot(p + wOff, wDir);
+    float x1 = wave.x - dd, x2 = wave2.x - dd;
+    float front = exp(-x1 * x1 / (wave.y * wave.y)), front2 = exp(-x2 * x2 / (wave2.y * wave2.y));
+    float trail = smoothstep(-wave.y, wave.y * 0.5, x1) * (0.55 + 0.45 * exp(-max(x1, 0.0) / wave.z));
+    float gg = good * (trail * 0.85 + front * 1.2 + front2 * 0.9) * glow;
+    c = mix(c, col * (0.30 + 0.85 * lit), clamp(gg, 0.0, 1.0) * 0.88);
+    c += col * good * (front + front2) * 0.18 * glow;
+    c += vec3(0.55, 0.65, 0.80) * exp(-x1 * x1 / (wave.y * wave.y * 9.0)) * 0.04 * glow;   // the front itself, faintly
+    float fe = max(fwidth(e) * 1.2, 1e-3);
+    float be = (1.0 - clamp(abs(e - band.x) / fe, 0.0, 1.0)) + (1.0 - clamp(abs(e - band.y) / fe, 0.0, 1.0));
+    c += col * be * 0.22 * glow * trail;                       // the band's edges as contour lines
+  }
+  vec2 vd = (gl_FragCoord.xy / res - 0.5) * vec2(1.0, 0.55);
+  c *= 1.0 - smoothstep(0.18, 0.62, length(vd)) * 0.55;
+  o = vec4(c, alpha * eg.x * eg.y);
+}`;
+const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+const prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
+if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+gl.useProgram(prog);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+const pl = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(pl); gl.vertexAttribPointer(pl, 2, gl.FLOAT, false, 0, 0);
+const UL = {}; const U = (n) => UL[n] ??= gl.getUniformLocation(prog, n);
+gl.uniform1i(U('elev'), 0);
+gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+gl.clearColor(0.027, 0.039, 0.063, 1);
+
+// ---------- Terrain tiles (cached by the browser's Cache API, so later loops load from disk).
+let tileCache = null; try { tileCache = await caches.open('terrarium-v1'); } catch { /* not available: fetch each time */ }
+let active = 0; const queue = [];
+const limit = (fn) => new Promise((res, rej) => { queue.push([fn, res, rej]); pump(); });
+function pump() { while (active < 16 && queue.length) { const [fn, res, rej] = queue.shift(); active++; fn().then(res, rej).finally(() => { active--; pump(); }); } }
+const tc = new OffscreenCanvas(256, 256), tx = tc.getContext('2d', { willReadFrequently: true });
+async function tileData(z, x, y) {
+  const url = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
+  let res = null;
+  try { res = tileCache && await tileCache.match(url); } catch { res = null; }
+  for (let i = 0; !res && i < 4; i++) {
+    try { const r = await fetch(url); if (r.ok) { res = r; tileCache?.put(url, r.clone()).catch(() => {}); } }
+    catch { /* retry */ }
+    if (!res) await new Promise((r) => setTimeout(r, 600 * (i + 1)));
+  }
+  if (!res) return null;
+  const bmp = await createImageBitmap(await res.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  tx.clearRect(0, 0, 256, 256); tx.drawImage(bmp, 0, 0); bmp.close();
+  return tx.getImageData(0, 0, 256, 256).data;
+}
+let tilesWanted = 0, tilesDone = 0;
+async function buildLayer(z, x0, y0, cols, rows, lat, opts) {
+  const n = 2 ** z, W = cols * 256, H = rows * 256, E = new Float32Array(W * H);
+  tilesWanted += cols * rows;
+  const jobs = [];
+  for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) jobs.push(limit(async () => {
+    const d = await tileData(z, x0 + i, y0 + j);
+    if (d) for (let yy = 0; yy < 256; yy++) { const o = (j * 256 + yy) * W + i * 256; for (let xx = 0, s = yy * 1024; xx < 256; xx++, s += 4) E[o + xx] = d[s] * 256 + d[s + 1] + d[s + 2] / 256 - 32768; }
+    tilesDone++;
+  }));
+  await Promise.all(jobs);
+  const tex = gl.createTexture(); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, W, H, 0, gl.RED, gl.FLOAT, E);
+  const f = floatLinear ? gl.LINEAR : gl.NEAREST;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, f); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, f);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return { tex, W, H, E: opts.keep ? E : null, ox: x0 / n * WORLD, oy: y0 / n * WORLD, sx: cols / n * WORLD, sy: rows / n * WORLD, cell: WORLD * Math.cos(lat * D2R) / (256 * n), ...opts };
+}
+const layerAround = (lat, lon, z, cols, rows, opts) => { const n = 2 ** z; return buildLayer(z, Math.floor(mercX(lon) * n - cols / 2), Math.floor(mercY(lat) * n - rows / 2), cols, rows, lat, opts); };
+// The whole range at zoom 10 (~70 m), each region at 13 (~13 m) and its close-ups at 15 (~3 m, 3DEP lidar where flown).
+function baseLayer() {
+  const z = 10, n = 2 ** z, x0 = Math.floor(mercX(-123.6) * n), x1 = Math.floor(mercX(-117.8) * n), y0 = Math.floor(mercY(49.7) * n), y1 = Math.floor(mercY(44.4) * n);
+  return buildLayer(z, x0, y0, x1 - x0 + 1, y1 - y0 + 1, 47, { ex: 2.6, edge: 0.002, contour: 0 });
+}
+// Per region: the zoom-13 layer (kept on the CPU too, to choose framings). Per day: the zoom-15 close-up layer,
+// placed where that day's slopes are.
+const areaLayers = new Map(); // region id -> { mid, ready, promise }
+function ensureArea(A) {
+  let s = areaLayers.get(A.id);
+  if (!s) {
+    s = { ready: false };
+    const sh = 0.5 - focusX(); // centred east of the region by as much as the camera shifts it (the focus sits left of centre)
+    s.promise = (async () => {
+      const m = offLL(A, [sh * 42, 0]);
+      s.mid = await layerAround(m[0], m[1], 13, 18, 9, { ex: 1.8, edge: 0.04, contour: 200 * FT, keep: true });
+      s.ready = true;
+    })().catch((e) => { s.error = e; console.error(e); });
+    areaLayers.set(A.id, s);
+  }
+  return s;
+}
+const dayLayers = new Map(); // day index -> { frame, close, ready }
+function ensureDay(d) {
+  const di = ((d % NDAYS) + NDAYS) % NDAYS, F = DAYS[di].feat, sa = ensureArea(F.A);
+  let s = dayLayers.get(di);
+  if (s && s.F !== F) { if (s.ready) gl.deleteTexture(s.close.tex); dayLayers.delete(di); s = null; } // the forecast changed
+  if (!s && sa.ready) {
+    s = { F, ready: false, frame: frameFor(F, sa.mid) };
+    const [la, lo] = [(s.frame.a[0] + s.frame.b[0]) / 2, (s.frame.a[1] + s.frame.b[1]) / 2];
+    layerAround(la, lo, 15, 18, 10, { ex: 1.3, edge: 0.05, contour: 100 * FT, minK: 2 }).then((L) => { s.close = L; s.ready = true; }, (e) => { s.error = e; console.error(e); });
+    dayLayers.set(di, s);
+  }
+  return s ?? { ready: false };
+}
+function evict(keepAreas, keepDays) {
+  for (const [id, s] of areaLayers) if (!keepAreas.has(id) && s.ready) { gl.deleteTexture(s.mid.tex); areaLayers.delete(id); }
+  for (const [di, s] of dayLayers) if (!keepDays.has(di) && s.ready) { gl.deleteTexture(s.close.tex); dayLayers.delete(di); }
+}
+// Where to look: score the region's terrain against the day's band, aspects and slope range (as the shader does),
+// then take the screen-sized window with the most of it (A), and a second one 2–3 km away to pan to (B).
+function frameFor(F, mid) {
+  const { E, W: MW, H: MH } = mid, s = 3, cs = 8, gw = Math.floor(MW / (s * cs)), gh = Math.floor(MH / (s * cs)), G = new Float32Array(gw * gh);
+  const lo = F.band.lo * FT, hi = F.band.hi * FT, fe = Math.sin(F.c * D2R), fn = Math.cos(F.c * D2R);
+  const ci = F.hw >= 175 ? -2 : Math.cos(F.hw * D2R), co = F.hw >= 175 ? -3 : Math.cos(Math.min(179.9, F.hw + 25) * D2R), cell = mid.cell * s;
+  for (let y = s; y < gh * s * cs && y < MH - s; y += s) for (let x = s; x < gw * s * cs && x < MW - s; x += s) {
+    const e = E[y * MW + x]; if (e < lo || e > hi) continue;
+    const gx = (E[y * MW + x + s] - E[y * MW + x - s]) / (2 * cell), gy = (E[(y + s) * MW + x] - E[(y - s) * MW + x]) / (2 * cell);
+    const l = Math.hypot(gx, gy), sl = Math.atan(l) / D2R; if (sl < F.slope[0] || sl > F.slope[1]) continue;
+    G[Math.floor(y / (s * cs)) * gw + Math.floor(x / (s * cs))] += clamp(((-gx * fe + gy * fn) / l - co) / (ci - co), 0, 1);
+  }
+  const S = new Float64Array((gw + 1) * (gh + 1)); // summed-area table
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) S[(y + 1) * (gw + 1) + x + 1] = G[y * gw + x] + S[y * (gw + 1) + x + 1] + S[(y + 1) * (gw + 1) + x] - S[y * (gw + 1) + x];
+  const sum = (x, y, w, h) => S[(y + h) * (gw + 1) + x + w] - S[y * (gw + 1) + x + w] - S[(y + h) * (gw + 1) + x] + S[y * (gw + 1) + x];
+  const cellKm = cell * cs / 1000, ww = Math.max(1, Math.round(10 / cellKm)), wh = Math.max(1, Math.round(10 * H / W / cellKm));
+  const mcell = mid.sx / MW * s * cs; // mercator m per grid cell
+  const llOf = (cx, cy) => { const mx = (mid.ox + cx * mcell) / WORLD, my = (mid.oy + cy * mcell) / WORLD; return [Math.atan(Math.sinh(Math.PI * (1 - 2 * my))) / D2R, mx * 360 - 180]; };
+  const ax = (mercX(F.A.lon) * WORLD - mid.ox) / mcell, ay = (mercY(F.A.lat) * WORLD - mid.oy) / mcell, reach = 12 / cellKm;
+  let best = null;
+  const cand = [];
+  for (let y = 0; y + wh <= gh; y++) for (let x = 0; x + ww <= gw; x++) {
+    const cx = x + ww / 2, cy = y + wh / 2, dist = Math.hypot(cx - ax, cy - ay); if (dist > reach) continue;
+    const v = sum(x, y, ww, wh) * (1 - 0.25 * dist / reach); cand.push([v, cx, cy]);
+    if (!best || v > best[0]) best = [v, cx, cy, x, y];
+  }
+  if (!best) return { a: offLL(F.A, [0, 0]), b: offLL(F.A, [2, 0]), mark: offLL(F.A, [0, 0]) };
+  const maxDy = Math.max(0, (8.0 - 10 * H / W) / cellKm);
+  let b = null;
+  for (const c of cand) { const d = Math.hypot(c[1] - best[1], c[2] - best[2]) * cellKm; if (d >= 2 && d <= 3.2 && Math.abs(c[2] - best[2]) <= maxDy && (!b || c[0] > b[0])) b = c; }
+  b ??= [0, best[1] + 2 / cellKm, best[2]];
+  // Marker: the richest cell in window A (away from its left edge, where the callout text sits).
+  let mk = [best[3] + ww / 2, best[4] + wh / 2], mv = -1;
+  for (let y = best[4]; y < best[4] + wh; y++) for (let x = best[3] + Math.floor(ww * 0.3); x < best[3] + ww; x++) if (G[y * gw + x] > mv) { mv = G[y * gw + x]; mk = [x + 0.5, y + 0.5]; }
+  return { a: llOf(best[1], best[2]), b: llOf(b[1], b[2]), mark: llOf(...mk) };
+}
+
+// ---------- Forecast: ECMWF ensemble, every run scored per band; the band with the best mean score is the day's pick.
+const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+async function fetchForecast() {
+  if (q.has('demo')) return demoForecast();
+  const url = 'https://ensemble-api.open-meteo.com/v1/ensemble?latitude=' + AREAS.map((a) => a.lat) + '&longitude=' + AREAS.map((a) => a.lon)
+    + '&hourly=precipitation,temperature_850hPa,wind_speed_850hPa,wind_direction_850hPa,cloud_cover&models=ecmwf_ifs025&past_days=1&forecast_days=14&timezone=' + encodeURIComponent(TZ);
+  const r = await fetch(url); if (!r.ok) throw new Error(`forecast ${r.status}`);
+  const j = await r.json(); return Array.isArray(j) ? j : [j];
+}
+// ?demo: a made-up storm cycle (for seeing the green): warm SW onset that cools to NW flow, then clearing; repeats every 4 days.
+function demoForecast() {
+  const d0 = today(), hours = 24 * 16, time = [], hr = { precipitation: [], temperature_850hPa: [], wind_speed_850hPa: [], wind_direction_850hPa: [], cloud_cover: [] };
+  for (let i = 0; i < hours; i++) {
+    time.push(`${addDays(d0, Math.floor(i / 24) - 1)}T${String(i % 24).padStart(2, '0')}:00`);
+    const c = ((i - 24) / 24 + 4) % 4;                       // position in the 4-day cycle
+    const storm = c > 0.5 && c < 2.2, f = clamp((c - 0.5) / 1.7, 0, 1);
+    hr.precipitation.push(storm ? 1.6 + Math.sin(f * Math.PI) * 1.8 : 0);
+    hr.temperature_850hPa.push(storm ? 1 - 11 * f : c < 0.5 ? -2 : -8 + (c - 2.2) * 2);
+    hr.wind_direction_850hPa.push(storm ? 225 + 90 * f : 300); hr.wind_speed_850hPa.push(storm ? 45 - 20 * f : 15);
+    hr.cloud_cover.push(storm ? 100 : c < 3 ? 10 : 60);
+  }
+  return AREAS.map((A, ai) => ({ hourly: { time, ...Object.fromEntries(Object.entries(hr).map(([k, v]) => [k, v.map((x) => x * (k === 'precipitation' ? 1 - ai * 0.07 : 1))])) } }));
+}
+// One run, one band, one day. Snow level from the 850 hPa temperature (freezing level ≈ 1450 m + T850 / 6.2 °C per km, snow 300 m below).
+function scoreRun(h, sfx, i0, lo, hi) {
+  const mid = (lo + hi) / 2, v = (k, i) => h[k + sfx]?.[i];
+  const snowHrs = []; let water = 0, rain = 0, wu = 0, wv = 0, ws = 0;
+  for (let i = i0 - 10; i < i0 + 14; i++) {
+    const P = v('precipitation', i); if (P == null || P <= 0.05) continue;
+    const t = v('temperature_850hPa', i) ?? 0, fl = 1450 + t / 0.0062, f = clamp((mid - (fl - 300)) / 300 + 0.5, 0, 1), s = P * f;
+    water += s; rain += P - s;
+    if (s > 0) snowHrs.push([s, t]);
+    const wd = v('wind_direction_850hPa', i), sp = v('wind_speed_850hPa', i);
+    if (wd != null && sp != null && s > 0) { wu += Math.sin(wd * D2R) * s; wv += Math.cos(wd * D2R) * s; ws += sp * s; }
+  }
+  let tMean = 0, early = 0, late = 0, ew = 0, lw = 0, acc = 0;
+  for (const [s, t] of snowHrs) { tMean += t * s; if (acc + s / 2 < water / 2) { early += t * s; ew += s; } else { late += t * s; lw += s; } acc += s; }
+  tMean = water > 0 ? tMean / water : 0;
+  const rsu = ew > 0 && lw > 0 ? late / lw - early / ew : 0;      // negative: cooled as it snowed (right-side-up)
+  const slr = clamp(7 + (-tMean - 1) * 0.95, 6, 18), depth = water * slr / 10;  // cm
+  let cloud = 0, cn = 0, dayP = 0, dayT = -99;
+  for (let i = i0 + 9; i < i0 + 15; i++) { const c = v('cloud_cover', i); if (c != null) { cloud += c; cn++; } dayP += v('precipitation', i) ?? 0; dayT = Math.max(dayT, v('temperature_850hPa', i) ?? -99); }
+  cloud = cn ? cloud / cn : 60;
+  const windKmh = water > 0 ? ws / water : 0;
+  const daySnowLine = 1450 + dayT / 0.0062 - 300;
+  // Density: 12:1 (8%) or drier is full marks, Cascade-typical 9:1 (11%) about half, 6:1 (17%) cement.
+  const score = (1 - Math.exp(-depth / 22)) * clamp((slr - 5) / 7, 0.3, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
+    * (rain > 4 ? 0.25 : rain > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1) * (daySnowLine > mid && cloud < 50 ? 0.75 : 1);
+  return { score, depth, slr, rsu, rain, wu, wv, windKmh, cloud, dayP, daySnowLine };
+}
+const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
+function analyse(fc) {
+  const day0 = today();
+  if (fc[0].hourly.time.indexOf(`${day0}T00:00`) < 10) throw new Error(`forecast doesn't start before ${day0}`);
+  const runs =Object.keys(fc[0].hourly).filter((k) => k === 'precipitation' || k.startsWith('precipitation_member')).map((k) => k.slice('precipitation'.length));
+  const days = [];
+  for (let d = 0; d < NDAYS; d++) {
+    const per = AREAS.map((A, ai) => {
+      const h = fc[ai].hourly, i0 = h.time.indexOf(`${day0}T00:00`) + 24 * d;
+      const bands = A.bands.map(([lo, hi], bi) => {
+        const rs = runs.map((sfx) => scoreRun(h, sfx, i0, lo * FT, hi * FT));
+        const mean = (f) => rs.reduce((s, r) => s + f(r), 0) / rs.length;
+        const sc = mean((r) => r.score), depthIn = median(rs.map((r) => r.depth)) / 2.54;
+        return { bi, lo, hi, score: sc + bi * 1e-4, depthIn, dens: Math.round(100 / median(rs.map((r) => r.slr))), rsu: median(rs.map((r) => r.rsu)),
+          rain: median(rs.map((r) => r.rain)), pGood: rs.filter((r) => r.score >= 0.45 && r.depth >= 10).length / rs.length,
+          windFrom: (Math.atan2(mean((r) => r.wu), mean((r) => r.wv)) / D2R + 360) % 360, windKmh: mean((r) => r.windKmh),
+          cloud: mean((r) => r.cloud), dayP: mean((r) => r.dayP), daySnowLine: mean((r) => r.daySnowLine), anyWind: mean((r) => Math.hypot(r.wu, r.wv)) > 0.05 };
+      });
+      const best = bands.reduce((a, b) => (b.score > a.score ? b : a));
+      return { A, ai, bands, ...pick(A, bands, best) };
+    });
+    // Feature: the best region; if it's yesterday's and another is nearly as good, show that one instead.
+    const ranked = [...per].sort((a, b) => b.score - a.score);
+    let feat = ranked[0];
+    if (d > 0 && days[d - 1].feat.A === feat.A && ranked[1] && ranked[1].score >= feat.score * 0.85) feat = ranked[1];
+    days.push({ date: addDays(day0, d), per, feat });
+  }
+  return days;
+}
+function pick(A, bands, best) {
+  const b = best, lee = (b.windFrom + 180) % 360, windy = b.anyWind && b.windKmh >= 25, sunny = b.cloud < 50;
+  const good = b.score >= 0.4 && b.depthIn >= 4;
+  const r = { score: b.score, rating: good ? 'good' : 'least', pGood: b.pGood, depthIn: b.depthIn, dens: b.dens, rsu: b.rsu, windFrom: b.windFrom, windKmh: b.windKmh, sunny };
+  if (good) {
+    let c = lee, hw = 65, why = `lee of the ${comp(b.windFrom)} wind`;
+    if (windy && sunny) { c = circMean(lee, 0.65, 0, 0.35); why = `lee and shaded`; }
+    else if (!windy && sunny) { c = 0; hw = 75; why = 'shaded from the sun'; }
+    else if (!windy) { hw = 110; why = 'little wind: most aspects'; }
+    const stormy = b.dayP > 4;
+    return { ...r, band: b, c, hw, slope: stormy ? [20, 32] : [25, 40], note: stormy ? 'storm skiing: keep it low-angle' : why };
+  }
+  // Least bad.
+  const top = bands[bands.length - 1];
+  if (b.rain > 3 || bands.some((x) => x.rain > 3)) return { ...r, band: top, c: 0, hw: 70, slope: [20, 35], note: 'rain crust lower down: north aspects up high' };
+  if (b.depthIn < 1 && sunny && b.daySnowLine > b.lo * FT) return { ...r, band: b, c: 190, hw: 50, slope: [20, 35], note: 'sun-softened by midday' };
+  if (b.anyWind && b.windKmh >= 35) return { ...r, band: bands[0], c: lee, hw: 90, slope: [15, 30], note: 'sheltered trees, out of the wind' };
+  return { ...r, band: b, c: 0, hw: 70, slope: [20, 35], note: 'shaded north aspects keep the older snow' };
+}
+function circMean(a, wa, b, wb) { const x = Math.sin(a * D2R) * wa + Math.sin(b * D2R) * wb, y = Math.cos(a * D2R) * wa + Math.cos(b * D2R) * wb; return (Math.atan2(x, y) / D2R + 360) % 360; }
+function addDays(iso, n) { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+
+let DAYS = null, updated = null, fcError = null;
+async function refreshForecast() {
+  try {
+    const fc = await fetchForecast();
+    DAYS = analyse(fc); updated = new Date(); fcError = null;
+    try { localStorage.setItem('ski-days', JSON.stringify({ at: Date.now(), days: DAYS.map((d) => ({ ...d, per: d.per.map((p) => ({ ...p, A: p.ai })), feat: d.feat.ai })) })); } catch { /* full or blocked */ }
+  } catch (e) {
+    fcError = e;
+    if (!DAYS) { // fall back to the last forecast kept here
+      try { const s = JSON.parse(localStorage.getItem('ski-days')); if (s) { DAYS = s.days.map((d) => ({ ...d, per: d.per.map((p) => ({ ...p, A: AREAS[p.A] })), feat: null })); DAYS.forEach((d, i) => { d.feat = d.per.find((p) => p.ai === s.days[i].feat); }); updated = new Date(s.at); } } catch { /* none */ }
+    }
+  }
+}
+await refreshForecast();
+setInterval(refreshForecast, 3 * 3600 * 1000);
+// For checking from the console: the 12 days as a table.
+window.skiDays = () => DAYS?.map((d) => ({ date: d.date, region: d.feat.A.name, rating: d.feat.rating, band: BANDN[d.feat.band.bi], inches: +d.feat.depthIn.toFixed(1),
+  pct: Math.round(d.feat.pGood * 100), density: d.feat.dens, aspect: `${Math.round(d.feat.c)}±${d.feat.hw}`, wind: `${Math.round(d.feat.windFrom)} ${Math.round(d.feat.windKmh)}`, note: d.feat.note }));
+
+// ---------- Size
+let W = 0, H = 0, K = 1;
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = Math.round(innerWidth * dpr); H = Math.round(innerHeight * dpr); K = H / 1080;
+  cv.width = ov.width = W; cv.height = ov.height = H; gl.viewport(0, 0, W, H);
+}
+addEventListener('resize', resize); resize();
+// Where the focus sits across the screen: on a double-wide desktop, the middle of the left screen.
+const focusX = () => (W / H > 2.4 ? 0.27 : 0.42);
+
+// ---------- Loading screen until the range and the first region are in.
+const base = await (async () => { const p = baseLayer(); const tick = setInterval(() => drawLoading(), 250); try { return await p; } finally { clearInterval(tick); } })();
+function drawLoading() {
+  o2.clearRect(0, 0, W, H); font(500, 15, 3); o2.fillStyle = 'rgba(150,165,185,0.7)'; o2.textAlign = 'left';
+  o2.fillText(`LOADING TERRAIN  ${tilesWanted ? Math.round(tilesDone / tilesWanted * 100) : 0}%`, 110 * K, H - 90 * K);
+  if (fcError && !DAYS) { o2.fillStyle = 'rgba(255,140,140,0.8)'; o2.fillText(`NO FORECAST: ${fcError.message}`, 110 * K, H - 60 * K); }
+}
+if (!DAYS) { drawLoading(); throw new Error('No forecast available (Open-Meteo ensemble API unreachable, none saved).'); }
+
+const feat = (d) => DAYS[((d % NDAYS) + NDAYS) % NDAYS].feat;
+{
+  const tick = setInterval(drawLoading, 250);
+  const d0 = Math.floor(T0 / DAYLEN);
+  await ensureArea(feat(d0).A).promise;
+  while (!ensureDay(d0).ready) await new Promise((r) => setTimeout(r, 200));
+  clearInterval(tick);
+}
+
+// ---------- Camera: per day, pan along the range to the day's region, sink into it, then into two close-ups, then back out.
+const REG = 240; // km across the screen when looking at the range
+function camAt(T) {
+  const day = Math.floor(T / DAYLEN), tau = T - day * DAYLEN, F = feat(day), P = feat(day - 1), A = F.A;
+  const reg = (X) => [X.lat, -121.3 * 0.55 + X.lon * 0.45];
+  const fr = dayLayers.get(((day % NDAYS) + NDAYS) % NDAYS)?.frame;
+  // Close-up framings are screen centres; the camera works with the focus point, left of centre.
+  const fc = (ll, span) => offLL({ lat: ll[0], lon: ll[1] }, [-(0.5 - focusX()) * span, 0]);
+  const ca = fr ? fc(fr.a, 11) : offLL(A, A.a), cb = fr ? fc(fr.b, 9) : offLL(A, A.b);
+  // The mid-level views drift from the region's centre toward the close-up.
+  const m1 = fr ? fc([(A.lat + fr.a[0]) / 2, (A.lon + fr.a[1]) / 2], 46) : offLL(A, [0, 0]), m2 = fr ? fc(fr.a, 38) : offLL(A, [2.5, -1]);
+  const keys = [[0, reg(P.A), REG], [5, reg(A), REG], [11, m1, 46], [17, m2, 38], [21, ca, 11], [31, cb, 9], [36, reg(A), REG]];
+  let i = 0; while (i < keys.length - 2 && tau > keys[i + 1][0]) i++;
+  const k0 = keys[i], k1 = keys[i + 1], e = ease(clamp((tau - k0[0]) / (k1[0] - k0[0]), 0, 1));
+  const lat = k0[1][0] + (k1[1][0] - k0[1][0]) * e, lon = k0[1][1] + (k1[1][1] - k0[1][1]) * e;
+  const span = Math.exp(Math.log(k0[2]) + (Math.log(k1[2]) - Math.log(k0[2])) * e);
+  const spanM = span * 1000 / Math.cos(lat * D2R), mpp = spanM / W;
+  const fx = focusX();
+  return { day, tau, F, A, lat, lon, span, mpp, x: mercX(lon) * WORLD + (0.5 - fx) * spanM, y: mercY(lat) * WORLD,
+    mid: pw(tau, [[5, 0], [10, 1], [31, 1], [35, 0]]), close: pw(tau, [[17, 0], [21, 1], [31, 1], [34, 0]]) };
+}
+const toScreen = (lat, lon, cam) => [(mercX(lon) * WORLD - cam.x) / cam.mpp + W / 2, (mercY(lat) * WORLD - cam.y) / cam.mpp + H / 2];
+
+// ---------- Sun: each forecast day runs from mid-morning to mid-afternoon (low November sun from the south).
+function sunAt(tau) {
+  const f = tau / DAYLEN, az = (125 + 110 * f) * D2R, alt = (6 + 16 * Math.sin(Math.PI * f)) * D2R;
+  return { dir: [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)], light: 0.75 + 0.25 * Math.sin(Math.PI * f) };
+}
+
+// ---------- Draw
+function setLayer(L, cam, alpha) {
+  gl.bindTexture(gl.TEXTURE_2D, L.tex);
+  gl.uniform2f(U('off'), cam.x - L.ox, cam.y - L.oy); gl.uniform2f(U('size'), L.sx, L.sy);
+  gl.uniform2f(U('texel'), 1 / L.W, 1 / L.H); gl.uniform1f(U('cell'), L.cell); gl.uniform1f(U('mcell'), L.sx / L.W);
+  gl.uniform1f(U('ex'), L.ex); gl.uniform1f(U('minK'), L.minK ?? 1); gl.uniform1f(U('edge'), L.edge); gl.uniform1f(U('contour'), L.contour); gl.uniform1f(U('alpha'), alpha);
+}
+function render(cam) {
+  const { F, A, tau } = cam, sun = sunAt(tau), r = F;
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.uniform2f(U('res'), W, H); gl.uniform1f(U('mpp'), cam.mpp);
+  gl.uniform3f(U('sun'), ...sun.dir); gl.uniform1f(U('light'), sun.light);
+  // Highlight: which slopes, and the storm front crossing them in the direction the storm moves.
+  const cosLat = Math.cos(A.lat * D2R), km = 1000 / cosLat;
+  const to = ((r.windFrom ?? 225) + 180) * D2R;
+  gl.uniform3f(U('col'), ...(r.rating === 'good' ? GREEN : AMBER));
+  gl.uniform2f(U('fav'), Math.sin(r.c * D2R), Math.cos(r.c * D2R));
+  gl.uniform2f(U('cosw'), r.hw >= 175 ? -2 : Math.cos(r.hw * D2R), r.hw >= 175 ? -3 : Math.cos(Math.min(179.9, r.hw + 25) * D2R));
+  gl.uniform2f(U('band'), r.band.lo * FT, r.band.hi * FT); gl.uniform2f(U('slope'), r.slope[0], r.slope[1]);
+  gl.uniform2f(U('wOff'), cam.x - mercX(A.lon) * WORLD, cam.y - mercY(A.lat) * WORLD); gl.uniform2f(U('wDir'), Math.sin(to), -Math.cos(to));
+  gl.uniform3f(U('wave'), pw(tau, [[8, -40], [20, 40]]) * km, 2.2 * km, 30 * km);
+  gl.uniform2f(U('wave2'), pw(tau, [[21.5, -8], [31, 8]]) * km, 0.5 * km);
+  const conf = r.rating === 'good' ? 0.6 + 0.4 * r.pGood : 0.85;
+  gl.uniform1f(U('glow'), 0); setLayer(base, cam, 1); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  const s = areaLayers.get(A.id), sd = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS);
+  if (s?.ready) {
+    gl.uniform1f(U('glow'), pw(tau, [[7, 0], [9, 1], [32, 1], [35, 0]]) * conf);
+    if (cam.mid > 0.002) { setLayer(s.mid, cam, cam.mid); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    if (cam.close > 0.002 && sd?.ready) { setLayer(sd.close, cam, cam.close); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+  }
+}
+
+// ---------- Overlay: date and the 12-day ribbon, region labels along the range, the day's callout.
+function font(w, s, ls = 0) { o2.font = `${w} ${s * K}px Inter, 'Segoe UI', sans-serif`; o2.letterSpacing = `${ls * K}px`; }
+const WD = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'], MO = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+const dParts = (iso) => { const d = new Date(iso + 'T12:00:00Z'); return { wd: WD[d.getUTCDay()], md: `${MO[d.getUTCMonth()]} ${d.getUTCDate()}`, ini: WD[d.getUTCDay()][0] }; };
+function overlay(cam) {
+  o2.clearRect(0, 0, W, H);
+  o2.save(); o2.shadowColor = 'rgba(0,0,0,0.85)'; o2.shadowBlur = 10 * K; o2.textBaseline = 'alphabetic';
+  const di = ((cam.day % NDAYS) + NDAYS) % NDAYS, D = DAYS[di], dp = dParts(D.date), tau = cam.tau;
+  // Date: the old one slides up and fades as the new one comes in.
+  const x0 = 110 * K, flip = clamp(tau / 1.2, 0, 1);
+  const drawDate = (iso, a, dy) => { const p = dParts(iso); o2.globalAlpha = a; o2.textAlign = 'left';
+    font(500, 22, 7); o2.fillStyle = 'rgba(170,185,205,0.85)'; o2.fillText(p.wd, x0, 128 * K + dy);
+    font(300, 96, 3); o2.fillStyle = 'rgba(245,248,252,0.96)'; o2.fillText(p.md, x0 - 4 * K, 222 * K + dy); };
+  if (flip < 1 && cam.day > 0) drawDate(DAYS[(di + NDAYS - 1) % NDAYS].date, 1 - flip, -30 * K * flip);
+  drawDate(D.date, cam.day > 0 ? flip : 1, 30 * K * (1 - flip));
+  o2.globalAlpha = 1;
+  font(500, 14, 3); o2.fillStyle = 'rgba(150,165,185,0.75)';
+  o2.fillText(di === 0 ? 'TODAY' : `IN ${di} DAY${di > 1 ? 'S' : ''}`, x0, 256 * K);
+  // Ribbon: one cell per day, coloured by its best region; the current one fills as the day plays.
+  const cw = 34 * K, gap = 7 * K, ry = 282 * K, rh = 8 * K;
+  DAYS.forEach((d, i) => {
+    const x = x0 + i * (cw + gap), f = d.feat, c = f.rating === 'good' ? GREEN : AMBER, a = f.rating === 'good' ? 0.35 + 0.65 * f.pGood : 0.45;
+    o2.fillStyle = 'rgba(255,255,255,0.08)'; o2.fillRect(x, ry, cw, rh);
+    o2.fillStyle = css(c, a * (i === di ? 1 : 0.7)); o2.fillRect(x, ry, i < di ? cw : i === di ? cw * clamp(tau / DAYLEN, 0, 1) : cw * 0.0, rh);
+    if (i > di) { o2.fillStyle = css(c, a * 0.45); o2.fillRect(x, ry, cw, rh); }
+    font(i === di ? 600 : 400, 12, 1); o2.textAlign = 'center'; o2.fillStyle = i === di ? 'rgba(245,248,252,0.95)' : 'rgba(150,165,185,0.6)';
+    o2.fillText(dParts(d.date).ini, x + cw / 2, ry + rh + 20 * K);
+  });
+  o2.textAlign = 'left';
+
+  // Regions along the range while looking at it from high up.
+  const high = clamp((cam.span - 60) / 80, 0, 1);
+  if (high > 0) for (const p of D.per) {
+    const [x, y] = toScreen(p.A.lat, p.A.lon, cam); if (x < -50 || x > W + 50 || y < -50 || y > H + 50) continue;
+    const isF = p.A === cam.A, c = p.rating === 'good' ? GREEN : AMBER;
+    o2.globalAlpha = high * (isF ? 1 : 0.8);
+    o2.fillStyle = css(c, p.rating === 'good' ? 0.5 + 0.5 * p.pGood : 0.55); o2.beginPath(); o2.arc(x, y, (isF ? 6 : 4.5) * K, 0, 7); o2.fill();
+    if (isF) { const ph = (tau % 2.4) / 2.4; o2.strokeStyle = css(c, 0.6 * (1 - ph)); o2.lineWidth = 1.5 * K; o2.beginPath(); o2.arc(x, y, (8 + 26 * ph) * K, 0, 7); o2.stroke(); }
+    font(600, isF ? 17 : 14, 3); o2.fillStyle = isF ? 'rgba(245,248,252,0.95)' : 'rgba(205,215,230,0.8)'; o2.fillText(p.A.name.toUpperCase(), x + 14 * K, y + 5 * K);
+    font(500, 12, 2); o2.fillStyle = css(c, 0.9);
+    o2.fillText(p.rating === 'good' ? `${fmtIn(p.depthIn)} · ${Math.round(p.pGood * 100)}%` : 'LEAST BAD', x + 14 * K, y + 24 * K);
+  }
+  o2.globalAlpha = 1;
+
+  // The day's callout, once down in the region.
+  const near = clamp((60 - cam.span) / 14, 0, 1) * pw(tau, [[30, 1], [33, 0]]);
+  if (near > 0) callout(cam, near);
+
+  // Sources and age, bottom right.
+  font(500, 11, 2); o2.textAlign = 'right'; o2.fillStyle = 'rgba(140,155,175,0.45)'; o2.shadowBlur = 0;
+  const age = updated ? `UPDATED ${updated.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}${fcError ? ' (OFFLINE)' : ''}` : '';
+  o2.fillText(`FORECAST ECMWF ENSEMBLE, 51 RUNS (OPEN-METEO)  ·  TERRAIN USGS 3DEP  ·  ${age}`, W - 60 * K, H - 40 * K);
+  o2.restore();
+}
+const fmtIn = (i) => (i < 1 ? 'TRACE' : `${Math.round(i)}"`);
+function aspectLabel(c, hw) { if (hw >= 100) return 'MOST ASPECTS'; return `${comp(c - hw + 22)}–${comp(c + hw - 22)} ASPECTS`; }
+function callout(cam, al) {
+  const r = cam.F, A = cam.A, c = r.rating === 'good' ? GREEN : AMBER, tau = cam.tau;
+  const mark = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS)?.frame?.mark ?? offLL(A, A.a);
+  const [ax, ay] = toScreen(...mark, cam);
+  const a = tau - 11;
+  o2.globalAlpha = al;
+  // Marker on the ground and a leader to the text.
+  const grow = 1 - Math.pow(1 - clamp(a / 1.6, 0, 1), 3), rr = (8 + 12 * grow) * K;
+  o2.strokeStyle = 'rgba(255,255,255,0.9)'; o2.lineWidth = 1.5 * K; o2.beginPath(); o2.arc(ax, ay, rr, 0, 7); o2.stroke();
+  const ph = (Math.max(0, a) % 2.8) / 2.8; o2.strokeStyle = css(c, 0.55 * (1 - ph)); o2.beginPath(); o2.arc(ax, ay, rr + 34 * K * ph, 0, 7); o2.stroke();
+  // The text stays put (bottom left) while the camera pans; the leader follows the marker.
+  const tx = 110 * K, ty = H - 330 * K;
+  font(600, 46, 4); const nameW = o2.measureText(A.name.toUpperCase()).width;
+  const lx = tx + nameW + 18 * K, ly = ty - 16 * K; // leader ends just right of the name
+  const draw = clamp((a - 0.4) / 1.0, 0, 1), d = Math.hypot(lx - ax, ly - ay) || 1;
+  const sx = ax + (lx - ax) / d * rr, sy = ay + (ly - ay) / d * rr;
+  o2.strokeStyle = 'rgba(230,238,250,0.7)'; o2.lineWidth = 1 * K; o2.beginPath();
+  o2.moveTo(sx, sy); o2.lineTo(sx + (lx - sx) * draw, sy + (ly - sy) * draw); o2.stroke();
+  o2.globalAlpha = al * clamp((a - 1.0) / 1.0, 0, 1);
+  o2.textAlign = 'left';
+  font(600, 46, 4); o2.fillStyle = 'rgba(245,248,252,0.97)'; o2.fillText(A.name.toUpperCase(), tx, ty);
+  font(300, 19, 2); o2.fillStyle = 'rgba(190,202,218,0.85)'; o2.fillText(A.sub.toUpperCase(), tx, ty + 32 * K);
+  const b = r.band;
+  font(600, 17, 2.5); o2.fillStyle = 'rgba(230,236,245,0.95)';
+  o2.fillText(`${BANDN[b.bi]}  ${ftLabel(b.lo)}–${ftLabel(b.hi)} FT  ·  ${aspectLabel(r.c, r.hw)}  ·  ${r.slope[0]}–${r.slope[1]}°`, tx, ty + 72 * K);
+  font(600, 17, 2.5); o2.fillStyle = css(c, 0.97);
+  const rsu = r.rsu < -1.5 ? 'RIGHT-SIDE-UP' : r.rsu > 1.5 ? 'UPSIDE-DOWN' : '';
+  const line3 = r.rating === 'good'
+    ? [`+${fmtIn(r.depthIn)} NEW`, `${r.dens}% DENSITY`, rsu, `${Math.round(r.pGood * 100)}% OF RUNS`].filter(Boolean).join('  ·  ')
+    : ['LEAST BAD', r.depthIn >= 1 ? `+${fmtIn(r.depthIn)}` : ''].filter(Boolean).join('  ·  ');
+  o2.fillText(line3, tx, ty + 102 * K);
+  font(400, 16, 2); o2.fillStyle = 'rgba(190,202,218,0.85)';
+  const wind = r.windKmh >= 8 ? `WIND FROM ${comp(r.windFrom)} ${Math.round(r.windKmh * 0.621)} MPH` : 'LIGHT WIND';
+  o2.fillText(`${r.note.toUpperCase()}  ·  ${wind}`, tx, ty + 130 * K);
+  // Aspect rose and elevation gauge under the text.
+  const gy = ty + 162 * K;
+  rose(tx + 46 * K, gy + 52 * K, 42 * K, r.c, r.hw, c);
+  gauge(tx + 130 * K, gy + 2 * K, 104 * K, A, b, c);
+  o2.globalAlpha = 1;
+}
+function rose(x, y, R, c, hw, col) {
+  o2.strokeStyle = 'rgba(220,230,245,0.35)'; o2.lineWidth = 1 * K; o2.beginPath(); o2.arc(x, y, R, 0, 7); o2.stroke();
+  for (let i = 0; i < 8; i++) { const t = (i * 45 - 90) * D2R, r0 = i % 2 ? R * 0.86 : R * 0.78; o2.beginPath(); o2.moveTo(x + Math.cos(t) * r0, y + Math.sin(t) * r0); o2.lineTo(x + Math.cos(t) * R, y + Math.sin(t) * R); o2.stroke(); }
+  o2.fillStyle = css(col, 0.5); o2.beginPath(); o2.moveTo(x, y);
+  if (hw >= 175) o2.arc(x, y, R * 0.92, 0, 7); else o2.arc(x, y, R * 0.92, (c - hw - 90) * D2R, (c + hw - 90) * D2R); o2.closePath(); o2.fill();
+  font(600, 12, 1); o2.textAlign = 'center'; o2.fillStyle = 'rgba(230,236,245,0.9)'; o2.fillText('N', x, y - R - 8 * K); o2.textAlign = 'left';
+}
+function gauge(x, y, h, A, b, col) {
+  const lo = A.bands[0][0] - 1000, hi = A.bands[2][1], Y = (f) => y + h - (f - lo) / (hi - lo) * h, w = 10 * K;
+  A.bands.forEach(([a, z], i) => { o2.fillStyle = i === b.bi ? css(col, 0.85) : 'rgba(220,230,245,0.12)'; o2.fillRect(x, Y(z) + 1 * K, w, Y(a) - Y(z) - 2 * K); });
+  font(500, 12, 1.5); o2.fillStyle = 'rgba(220,230,245,0.85)';
+  o2.fillText(`${ftLabel(b.hi)} FT`, x + w + 10 * K, Y(b.hi) + 4 * K); o2.fillText(`${ftLabel(b.lo)} FT`, x + w + 10 * K, Y(b.lo) + 4 * K);
+}
+
+// ---------- Loop. The clock waits high over the range if the next region's terrain isn't in yet.
+await document.fonts.ready;
+let T = T0, last = performance.now(), paused = false;
+window.__TAURI__?.event?.listen('pause', (e) => { paused = !!e.payload; });
+function frame(now) { try { step(now); } catch (e) { showError(e); } }
+function step(now) {
+  if (!STILL) requestAnimationFrame(frame);
+  if (!STILL && now - last < 1000 / FPS - 2) return;
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (paused) return;
+  const day = Math.floor(T / DAYLEN), tau = T - day * DAYLEN;
+  const cur = feat(day).A, next = feat(day + 1).A; ensureArea(cur); ensureArea(next);
+  const sNow = ensureDay(day); ensureDay(day + 1);
+  const di = (x) => ((x % NDAYS) + NDAYS) % NDAYS;
+  evict(new Set([cur.id, next.id, feat(day - 1).A.id]), new Set([di(day), di(day + 1), di(day - 1)]));
+  if (STILL && !sNow.ready) { requestAnimationFrame(frame); return; }
+  if (!STILL && !(tau >= 4.5 && !sNow.ready)) T += dt * SPEED; // hold at the top of the pan until the region's terrain is loaded
+  const cam = camAt(T);
+  render(cam); overlay(cam);
+  if (!sNow.ready && tau >= 4.5) { font(500, 13, 3); o2.textAlign = 'left'; o2.fillStyle = 'rgba(150,165,185,0.7)'; o2.fillText(`LOADING ${cur.name.toUpperCase()}  ${tilesWanted ? Math.round(tilesDone / tilesWanted * 100) : 0}%`, 110 * K, H - 90 * K); }
+  if (STILL) document.title = 'ready';
+  if (STILL && q.has('cap')) { // preview capture: map + overlay, posted to serve.mjs
+    const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+    x.drawImage(cv, 0, 0); x.drawImage(ov, 0, 0);
+    c.toBlob((b) => fetch(`/capture?name=${q.get('cap')}`, { method: 'POST', body: b }).then(() => { document.title = 'captured'; }));
+  }
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body></html>
