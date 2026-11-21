@@ -32,12 +32,15 @@
   .leaflet-control-layers { background: #0e141ee6 !important; color: #cfd8e6; border: 1px solid #1c2533 !important; font: 500 11px Inter, sans-serif; letter-spacing: 1.5px; }
   /* Overlays drawn over the dark relief: lights and water glow (screen blend), snow a white glaze. */
   .lights { mix-blend-mode: screen; filter: contrast(3.2) brightness(0.85) sepia(0.4) saturate(1.6); } /* its dark-blue land goes black */
-  .snow { mix-blend-mode: screen; }
+  .leaflet-tooltip.spot { background: #0e141ef0; color: #e8eef8; border: 1px solid #2a3647; box-shadow: 0 4px 16px #000a; font: 500 11px Inter, sans-serif; letter-spacing: 1.2px; line-height: 1.6; }
+  .leaflet-tooltip.spot b { font-weight: 600; letter-spacing: 1.8px; }
+  .leaflet-tooltip.spot::before { display: none; }
 </style>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="model.js"></script>
 <script src="forcing.js"></script>
 <script src="peaks.js"></script>
+<script src="context.js"></script>
 </head>
 <body>
 <div id="map"></div>
@@ -46,6 +49,8 @@
 <div id="legend">
   <div><i style="background:#4deb85"></i>GOOD</div>
   <div><i style="background:#ffb048"></i>FAIR</div>
+  <div><i style="background:#dfe6f2"></i>SKIABLE SNOW TODAY (≥20″, NOAA, SHAPED BY TERRAIN)</div>
+  <div><i style="background:#f1dfb8;height:3px;margin-bottom:3px"></i>ROADS TO TRAILHEADS · HOVER A TRAILHEAD FOR THE DRIVE FROM SEATTLE</div>
   <div style="color:#8e9db2">SLOPES 22–45° · BY ELEVATION AND ASPECT · CLICK FOR DETAIL · ALT+1…9, 0, −, = FOR DAYS</div>
 </div>
 <script>
@@ -172,7 +177,7 @@ function gradeAt(W, ft, az) {
   return q / 255;
 }
 
-// ---------- Terrain tiles (shared cache with the wallpaper), shaded and graded.
+// ---------- Terrain tiles (shared cache with the wallpaper): relief, skiable snow, grades, water.
 let tileCache = null; caches.open('terrarium-v1').then((c) => { tileCache = c; }, () => {});
 async function terrarium(z, x, y) {
   const url = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${z}/${x}/${y}.png`;
@@ -184,66 +189,25 @@ async function terrarium(z, x, y) {
   for (let i = 0, j = 0; i < 65536; i++, j += 4) E[i] = d[j] * 256 + d[j + 1] + d[j + 2] / 256 - 32768;
   return E;
 }
+// A tile's elevation at the most detail there is: below zoom 15, its four next-zoom tiles as one 512×512 grid
+// (slopes and aspects come out sharper, and the canvas is drawn at 2× into the 256-px tile).
+async function elevation(c) {
+  if (c.z >= 15) return { E: await terrarium(c.z, c.x, c.y), N: 256, z: c.z };
+  const parts = await Promise.all([[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) => terrarium(c.z + 1, 2 * c.x + i, 2 * c.y + j)));
+  const N = 512, E = new Float32Array(N * N);
+  parts.forEach((P, q) => { const ox = (q & 1) * 256, oy = (q >> 1) * 256; for (let r = 0; r < 256; r++) E.set(P.subarray(r * 256, (r + 1) * 256), (oy + r) * N + ox); });
+  return { E, N, z: c.z + 1 };
+}
 const tile2lat = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) / D2R;
 const tile2lon = (x, z) => x / 2 ** z * 360 - 180;
+const merc = (x, y, z) => { const n = 2 ** z, s = WORLD / n; return [x * s - WORLD / 2, WORLD / 2 - (y + 1) * s, (x + 1) * s - WORLD / 2, WORLD / 2 - y * s]; };
 const SUN = (() => { const az = 315 * D2R, alt = 35 * D2R; return [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)]; })();
 const GREEN = [0.30, 0.92, 0.52], AMBER = [1.0, 0.69, 0.28];
-let SHOW_WATER = true;
+let SHOW_WATER = true, SHOW_SNOW = true;
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
-const Terrain = L.GridLayer.extend({
-  createTile(c, done) {
-    const cv = document.createElement('canvas'); cv.width = cv.height = 256;
-    c = { x: c.x, y: c.y, z: Math.round(c.z) }; // the elevation tiles only exist at whole zooms
-    terrarium(c.z, c.x, c.y).then((E) => {
-      const g = cv.getContext('2d'), img = g.createImageData(256, 256), px = img.data, Q = QDAY;
-      const ex = c.z <= 9 ? 3 : c.z <= 11 ? 2 : 1.4;
-      // Zoomed out a pixel averages a lot of ground and slopes read gentler: lower the bar to match (22° from zoom 12).
-      const s0 = [6, 9, 13, 17, 20][c.z - 7] ?? 22, s1 = s0 - 3;
-      for (let r = 0; r < 256; r++) {
-        const lat = tile2lat(c.y + (r + 0.5) / 256, c.z), cell = WORLD * Math.cos(lat * D2R) / (256 * 2 ** c.z);
-        const rm = Math.max(0, r - 1), rp = Math.min(255, r + 1);
-        let W = null, wLon = -999;
-        for (let k = 0; k < 256; k++) {
-          const km = Math.max(0, k - 1), kp = Math.min(255, k + 1), e = E[r * 256 + k];
-          const gx = (E[r * 256 + kp] - E[r * 256 + km]) / ((kp - km) * cell), gy = (E[rp * 256 + k] - E[rm * 256 + k]) / ((rp - rm) * cell);
-          const nl = Math.hypot(gx * ex, gy * ex, 1), nx = -gx * ex / nl, ny = gy * ex / nl, nz = 1 / nl;
-          const lit = clamp(0.5 + (nx * SUN[0] + ny * SUN[1] + nz * SUN[2] - SUN[2]) * 2.4, 0, 1), sh0 = 0.03 + 0.17 * lit * lit;
-          let R = 0.027 + 0.58 * sh0, Gc = 0.039 + 0.70 * sh0, B = 0.063 + 0.95 * sh0;
-          const sl = Math.atan(Math.hypot(gx, gy)) / D2R;
-          if (Q && sl > s1 && sl < 49 && e > 150) {
-            const lon = tile2lon(c.x + (k + 0.5) / 256, c.z);
-            if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
-            const q = gradeAt(W, e / FT, (Math.atan2(-gx, gy) / D2R + 360) % 360);
-            const gq = sstep(0.32, 0.44, q), a = sstep(0.18, 0.25, q) * sstep(s1, s0 + 2, sl) * (1 - sstep(43, 49, sl)) * (0.42 + 0.43 * gq);
-            if (a > 0) {
-              const sh = 0.22 + 0.9 * lit;
-              R += ((AMBER[0] + (GREEN[0] - AMBER[0]) * gq) * sh - R) * a; Gc += ((AMBER[1] + (GREEN[1] - AMBER[1]) * gq) * sh - Gc) * a; B += ((AMBER[2] + (GREEN[2] - AMBER[2]) * gq) * sh - B) * a;
-            }
-          }
-          // Water: the sea (at or below 0 m) and lakes (the elevation data fills them dead flat).
-          if (SHOW_WATER) {
-            const k2 = Math.min(255, k + 2), r2 = Math.min(255, r + 2), k0 = Math.max(0, k - 2), r0 = Math.max(0, r - 2);
-            if (e <= 0.5 || (E[r * 256 + k2] === e && E[r * 256 + k0] === e && E[r2 * 256 + k] === e && E[r0 * 256 + k] === e)) { R = 0.05; Gc = 0.13; B = 0.24; }
-          }
-          const o = (r * 256 + k) * 4; px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255;
-        }
-      }
-      g.putImageData(img, 0, 0); done(null, cv);
-    }, (e) => done(e, cv));
-    return cv;
-  },
-});
 
-const map = L.map('map', { minZoom: 7, maxZoom: 17, zoomSnap: 1 }).fitBounds([[45.55, -124.8], [49.0, -116.9]]);
-map.zoomControl.setPosition('topright');
-const terrain = new Terrain({ maxNativeZoom: 15, maxZoom: 17, minZoom: 7, keepBuffer: 4,
-  attribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(map);
-
-// ---------- Overlays: snow on the ground today (NOAA NOHRSC SNODAS analysis, 1 km), water (USGS hydrography),
-// city lights (NASA VIIRS Black Marble). Toggle them top right.
-const merc = (x, y, z) => { const n = 2 ** z, s = WORLD / n; return [x * s - WORLD / 2, WORLD / 2 - (y + 1) * s, (x + 1) * s - WORLD / 2, WORLD / 2 - y * s]; };
-// NOAA paints depth classes in colours; read them back to inches via its legend, then draw our own glaze: nothing
-// under 2", whiter and more opaque with depth (2" faint, ~100" full).
+// Snow on the ground today: NOAA NOHRSC's SNODAS analysis (1 km). Its map paints depth classes in colours; they're
+// read back to inches through its legend.
 const SNOW = 'https://mapservices.weather.noaa.gov/raster/rest/services/snow/NOHRSC_Snow_Analysis/MapServer';
 const snowPalette = fetch(`${SNOW}/legend?f=json`).then((r) => r.json()).then(async (j) => {
   const out = [];
@@ -254,41 +218,177 @@ const snowPalette = fetch(`${SNOW}/legend?f=json`).then((r) => r.json()).then(as
   }
   return out;
 });
-const SnowLayer = L.GridLayer.extend({
+// One request per zoom-9 area (~50 km), shared by every tile inside it (the data is 1 km anyway); one retry.
+const snowAreas = new Map(), snowFits = new Map(); // fits by area, as they arrive (for blending across area edges)
+// Tiles drawn before a neighbouring area's snow arrived can't blend into it: once arrivals settle, redraw (at most
+// every 20 s).
+let settleT = 0, lastSettle = 0;
+function settleSnow() {
+  clearTimeout(settleT);
+  settleT = setTimeout(() => { if (Date.now() - lastSettle > 20000) { lastSettle = Date.now(); terrain.redraw(); } }, 2500);
+}
+function snowFor(c) {
+  const zs = Math.min(c.z, 9), dz = c.z - zs, ax = c.x >> dz, ay = c.y >> dz, key = `${zs}/${ax}/${ay}`;
+  if (!snowAreas.has(key)) snowAreas.set(key, Promise.all([snowDepth({ x: ax, y: ay, z: zs }).then((D) => D ?? snowDepth({ x: ax, y: ay, z: zs })), terrarium(zs, ax, ay).catch(() => null)])
+    .then(([D, Ez]) => { const f = D && Ez ? fitSnow(D, Ez) : null; if (f) { snowFits.set(key, f); settleSnow(); } return f; }));
+  return snowAreas.get(key).then((fit) => (fit ? { fit, zs, ax, ay, dz, ox: c.x - (ax << dz), oy: c.y - (ay << dz) } : null));
+}
+// Snow following the contours: in each ~6 km block (8×8 over the area, each fitted with its neighbours), NOAA's
+// depths are regressed on the ground's elevation under them: depth ≈ a + b·elevation. Every pixel then gets the depth
+// for its own elevation, so the snow line follows the terrain instead of NOAA's 1 km squares.
+const NB = 8, BS = 256 / NB;
+function fitSnow(D, Ez) {
+  const A = new Float32Array(NB * NB), Bv = new Float32Array(NB * NB);
+  for (let bj = 0; bj < NB; bj++) for (let bi = 0; bi < NB; bi++) {
+    let n = 0, se = 0, sd = 0, see = 0, sed = 0, nAll = 0;
+    const y0 = Math.max(0, (bj - 1) * BS), y1 = Math.min(256, (bj + 2) * BS), x0 = Math.max(0, (bi - 1) * BS), x1 = Math.min(256, (bi + 2) * BS);
+    for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
+      nAll++; const d = D[y * 256 + x]; if (d <= 0) continue;
+      const e = Ez[y * 256 + x]; n++; se += e; sd += d; see += e * e; sed += e * d;
+    }
+    const o = bj * NB + bi;
+    if (n < 12) continue;                                  // (next to) no snow: none
+    const vee = see / n - (se / n) ** 2, b = vee > 100 ? (sed / n - (se / n) * (sd / n)) / vee : 0;
+    if (b > 0) { const bb = Math.min(b, 0.12); Bv[o] = bb; A[o] = sd / n - bb * (se / n); } // deeper higher up (at most 12" more per 100 m): a snow line
+    else { A[o] = (sd / n) * (n / nAll); Bv[o] = 0; }      // no clear trend: the block's average
+  }
+  return { A, B: Bv };
+}
+async function snowDepth(c, n = 256) { // inches, n×n over the tile; null if NOAA can't be reached
+  try {
+    const url = `${SNOW}/export?bbox=${merc(c.x, c.y, c.z).join(',')}&bboxSR=3857&imageSR=3857&size=${n},${n}&format=png32&transparent=true&layers=show:3&f=image&d=${today}`;
+    const [pal, im] = await Promise.all([snowPalette, fetch(url).then((r) => r.blob()).then((b) => createImageBitmap(b))]);
+    const cv = new OffscreenCanvas(n, n), g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0); im.close();
+    const d = g.getImageData(0, 0, n, n).data, D = new Float32Array(n * n);
+    for (let i = 0, j = 0; i < n * n; i++, j += 4) {
+      if (d[j + 3] < 128) continue;
+      let best = 0, bd = 1e9; for (let k = 0; k < pal.length; k++) { const p = pal[k], e = (p[0] - d[j]) ** 2 + (p[1] - d[j + 1]) ** 2 + (p[2] - d[j + 2]) ** 2; if (e < bd) { bd = e; best = k; } }
+      D[i] = pal[best][3];
+    }
+    return D;
+  } catch { return null; }
+}
+
+const Terrain = L.GridLayer.extend({
   createTile(c, done) {
-    const cv = document.createElement('canvas'); cv.width = cv.height = 256;
-    const url = `${SNOW}/export?bbox=${merc(c.x, c.y, c.z).join(',')}&bboxSR=3857&imageSR=3857&size=256,256&format=png32&transparent=true&layers=show:3&f=image&d=${today}`;
-    Promise.all([snowPalette, fetch(url).then((r) => r.blob()).then((b) => createImageBitmap(b))]).then(([pal, im]) => {
-      const g = cv.getContext('2d'); g.drawImage(im, 0, 0); im.close();
-      const img = g.getImageData(0, 0, 256, 256), d = img.data;
-      for (let i = 0; i < d.length; i += 4) {
-        if (d[i + 3] < 128) { d[i + 3] = 0; continue; }
-        let best = 0, bd = 1e9; for (let k = 0; k < pal.length; k++) { const p = pal[k], e = (p[0] - d[i]) ** 2 + (p[1] - d[i + 1]) ** 2 + (p[2] - d[i + 2]) ** 2; if (e < bd) { bd = e; best = k; } }
-        const inch = pal[best][3], a = inch < 2 ? 0 : 0.12 + 0.6 * clamp(Math.log(inch / 2) / Math.log(50), 0, 1);
-        d[i] = 235; d[i + 1] = 242; d[i + 2] = 255; d[i + 3] = a * 255;
-      }
-      g.putImageData(img, 0, 0); done(null, cv);
+    c = { x: c.x, y: c.y, z: Math.round(c.z) }; // the elevation tiles only exist at whole zooms
+    const cv = document.createElement('canvas');
+    elevation(c).then(({ E, N, z }) => {
+      cv.width = cv.height = N;
+      paint(c, cv, E, N, z, null); done(null, cv);
+      if (SHOW_SNOW) snowFor(c).then((s) => { if (s) paint(c, cv, E, N, z, s); });
     }, (e) => done(e, cv));
     return cv;
   },
 });
-const snow = new SnowLayer({ className: 'snow', maxNativeZoom: 11, maxZoom: 17, zIndex: 3, attribution: 'Snow: NOAA NOHRSC' }).addTo(map);
-// The snow grid is 1 km: strong glaze zoomed out, a light soft wash up close (it mustn't hide the slopes' grades).
-function snowStyle() {
-  const z = map.getZoom(), el = snow.getContainer(); if (!el) return;
-  snow.setOpacity(z <= 9 ? 1 : z === 10 ? 0.7 : z === 11 ? 0.45 : 0.28);
-  el.style.filter = z >= 11 ? `blur(${(z - 10) * 3}px)` : '';
+function paint(c, cv, E, N, z, snowArea) {
+  {
+      const D = snowArea?.fit ?? null, sc = snowArea ? 2 ** snowArea.dz : 1;
+      const g = cv.getContext('2d'), img = g.createImageData(N, N), px = img.data, Q = QDAY;
+      const ex = z <= 9 ? 3 : z <= 11 ? 2 : 1.4;
+      // Zoomed out a pixel averages a lot of ground and slopes read gentler: lower the bar to match (22° from zoom 12).
+      const s0 = [6, 9, 13, 17, 20][z - 7] ?? 22, s1 = s0 - 3;
+      // Snow depth at a pixel from its block fits (blended between blocks) and its own elevation; only depths that are
+      // probably skiable (from ~20") are drawn.
+      const depthAt = (r, k, e) => {
+        // Blocks are one grid across all areas, so the blend carries on over an area's edge into its neighbour.
+        const fx = snowArea.ax * NB + (snowArea.ox + (k + 0.5) / N) / sc * NB - 0.5, fy = snowArea.ay * NB + (snowArea.oy + (r + 0.5) / N) / sc * NB - 0.5;
+        const i0 = Math.floor(fx), j0 = Math.floor(fy), i1 = i0 + 1, j1 = j0 + 1, u = fx - i0, v = fy - j0;
+        const at = (gi, gj) => {
+          const f = snowFits.get(`${snowArea.zs}/${Math.floor(gi / NB)}/${Math.floor(gj / NB)}`) ?? D;
+          const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB);
+          return Math.max(0, f.A[o] + f.B[o] * e);
+        };
+        return Math.min(250, (at(i0, j0) * (1 - u) + at(i1, j0) * u) * (1 - v) + (at(i0, j1) * (1 - u) + at(i1, j1) * u) * v);
+      };
+      for (let r = 0; r < N; r++) {
+        const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
+        const rm = Math.max(0, r - 1), rp = Math.min(N - 1, r + 1);
+        let W = null, wLon = -999;
+        for (let k = 0; k < N; k++) {
+          const km = Math.max(0, k - 1), kp = Math.min(N - 1, k + 1), e = E[r * N + k];
+          const gx = (E[r * N + kp] - E[r * N + km]) / ((kp - km) * cell), gy = (E[rp * N + k] - E[rm * N + k]) / ((rp - rm) * cell);
+          const nl = Math.hypot(gx * ex, gy * ex, 1), nx = -gx * ex / nl, ny = gy * ex / nl, nz = 1 / nl;
+          const lit = clamp(0.5 + (nx * SUN[0] + ny * SUN[1] + nz * SUN[2] - SUN[2]) * 2.4, 0, 1), sh0 = 0.03 + 0.17 * lit * lit;
+          let R = 0.027 + 0.58 * sh0, Gc = 0.039 + 0.70 * sh0, B = 0.063 + 0.95 * sh0;
+          if (D) {
+            const dp = depthAt(r, k, e), a = sstep(16, 30, dp) * (0.45 + 0.2 * sstep(30, 80, dp));
+            if (a > 0) { const w = 0.28 + 0.8 * lit; R += (0.80 * w - R) * a; Gc += (0.86 * w - Gc) * a; B += (0.97 * w - B) * a; }
+          }
+          const sl = Math.atan(Math.hypot(gx, gy)) / D2R;
+          if (Q && sl > s1 && sl < 49 && e > 150) {
+            const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
+            if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
+            const q = gradeAt(W, e / FT, (Math.atan2(-gx, gy) / D2R + 360) % 360);
+            const gq = sstep(0.32, 0.44, q), a = sstep(0.18, 0.25, q) * sstep(s1, s0 + 2, sl) * (1 - sstep(43, 49, sl)) * (0.42 + 0.43 * gq);
+            if (a > 0) {
+              const sh = 0.22 + 0.9 * lit;
+              R += ((AMBER[0] + (GREEN[0] - AMBER[0]) * gq) * sh - R) * a; Gc += ((AMBER[1] + (GREEN[1] - AMBER[1]) * gq) * sh - Gc) * a; B += ((AMBER[2] + (GREEN[2] - AMBER[2]) * gq) * sh - B) * a;
+            }
+          }
+          // Water: the sea (at or below 0 m) and lakes (the elevation data fills them dead flat).
+          if (SHOW_WATER) {
+            const k2 = Math.min(N - 1, k + 2), r2 = Math.min(N - 1, r + 2), k0 = Math.max(0, k - 2), r0 = Math.max(0, r - 2);
+            if (e <= 0.5 || (E[r * N + k2] === e && E[r * N + k0] === e && E[r2 * N + k] === e && E[r0 * N + k] === e)) { R = 0.05; Gc = 0.13; B = 0.24; }
+          }
+          const o = (r * N + k) * 4; px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255;
+        }
+      }
+      g.putImageData(img, 0, 0);
+  }
 }
-map.on('zoomend', snowStyle); snow.on('add', snowStyle); snowStyle();
-// Water is drawn in the terrain itself (sea level, and lakes: dead-flat surfaces); this toggles it.
-const water = L.layerGroup().addTo(map);
-water.on('add remove', () => { SHOW_WATER = map.hasLayer(water); terrain.redraw(); });
+
+const map = L.map('map', { minZoom: 7, maxZoom: 17, zoomSnap: 1 }).fitBounds([[45.55, -124.8], [49.0, -116.9]]);
+map.zoomControl.setPosition('topright');
+const terrain = new Terrain({ maxNativeZoom: 15, maxZoom: 17, minZoom: 7, keepBuffer: 4,
+  attribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Routing OSRM' }).addTo(map);
+// Layers drawn in the terrain itself are toggled by these (empty) layers.
+const toggle = (set) => { const l = L.layerGroup().addTo(map); l.on('add remove', () => { set(map.hasLayer(l)); terrain.redraw(); }); return l; };
+const snow = toggle((v) => { SHOW_SNOW = v; }), water = toggle((v) => { SHOW_WATER = v; });
 const lights = L.tileLayer('https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png',
   { className: 'lights', opacity: 0.9, maxNativeZoom: 8, maxZoom: 17, zIndex: 5, attribution: 'Lights: NASA Black Marble' }).addTo(map);
 
+// ---------- State lines, the roads to the major trailheads, and the trailheads/passes (drive time from Seattle on hover).
+const CTX = window.CONTEXT ?? { borders: [], roads: [], passes: [] };
+const ll = (flat) => { const out = []; for (let i = 0; i < flat.length; i += 2) out.push([flat[i + 1], flat[i]]); return out; };
+const lineR = L.canvas({ padding: 0.5 });
+const stateLines = L.layerGroup(CTX.borders.map((b) => L.polyline(ll(b), { renderer: lineR, color: '#c9d3e0', weight: 1.3, opacity: 0.6, dashArray: '7 6', interactive: false }))).addTo(map);
+const roadLines = (CTX.routes ?? []).map((pts) => L.polyline(ll(pts), { renderer: lineR, color: '#f1dfb8', weight: 1.8, opacity: 0.8, interactive: false }));
+const ORIGIN = { name: 'Seattle', lat: 47.6062, lon: -122.3321 };
+const driveCache = new Map(Object.entries((() => { try { return JSON.parse(localStorage.getItem('ski-drive') || '{}'); } catch { return {}; } })()));
+const driveLine = L.polyline([], { color: '#ffffff', weight: 3, opacity: 0.85, interactive: false });
+const hm = (m) => `${Math.floor(m / 60)}:${String(Math.round(m % 60)).padStart(2, '0')}`;
+async function driveTo(lat, lon) { // OSRM (as the Job Board does): only the two coordinates are sent
+  const key = `${lat},${lon}`, hit = driveCache.get(key);
+  if (hit?.path) return hit;
+  const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${ORIGIN.lon},${ORIGIN.lat};${lon},${lat}?overview=simplified&geometries=geojson`);
+  const j = await r.json(), rt = j.routes?.[0]; if (j.code !== 'Ok' || !rt) throw new Error(`OSRM ${j.code}`);
+  const d = { min: rt.duration / 60, mi: rt.distance / 1609.344, path: rt.geometry.coordinates.map(([x, y]) => [y, x]) };
+  driveCache.set(key, d);
+  try { localStorage.setItem('ski-drive', JSON.stringify(Object.fromEntries([...driveCache].map(([k, v]) => [k, { min: v.min, mi: v.mi }])))); } catch { /* fine */ }
+  return d;
+}
+const spots = CTX.passes.map(([name, lat, lon, ft]) => {
+  const m = L.circleMarker([lat, lon], { radius: 5, color: '#f1dfb8', weight: 2, fillColor: '#070a10', fillOpacity: 1 });
+  const head = `<b>${name.toUpperCase()}</b>${ft ? ` · ${ft.toLocaleString('en-US')} FT` : ''}`;
+  m.bindTooltip(head, { direction: 'right', offset: [8, 0], className: 'spot' });
+  m.on('mouseover', async () => {
+    const c = driveCache.get(`${lat},${lon}`);
+    m.setTooltipContent(`${head}<br>${c ? `${hm(c.min)} from ${ORIGIN.name} · ${Math.round(c.mi)} mi` : `driving time from ${ORIGIN.name}…`}`);
+    try {
+      const d = await driveTo(lat, lon);
+      m.setTooltipContent(`${head}<br>${hm(d.min)} from ${ORIGIN.name} · ${Math.round(d.mi)} mi`);
+      if (m.isTooltipOpen()) driveLine.setLatLngs(d.path).addTo(map);
+    } catch { m.setTooltipContent(`${head}<br><span style="color:#8e9db2">drive time unavailable</span>`); }
+  });
+  m.on('mouseout', () => driveLine.remove());
+  return m;
+});
+const roads = L.layerGroup([...roadLines, ...spots]).addTo(map);
+
 // ---------- Peaks by isolation: the dominant ones zoomed out, more as you zoom in.
 const peakLayer = L.layerGroup().addTo(map), PEAKS = window.PEAKS ?? [];
-L.control.layers(null, { 'SNOW ON THE GROUND TODAY': snow, 'WATER': water, 'CITY LIGHTS': lights, 'PEAKS': peakLayer }, { position: 'topright', collapsed: false }).addTo(map);
+L.control.layers(null, { 'SKIABLE SNOW TODAY (≥20″)': snow, 'WATER': water, 'CITY LIGHTS': lights, 'PEAKS': peakLayer, 'ROADS TO TRAILHEADS': roads, 'STATE LINES': stateLines }, { position: 'topright', collapsed: false }).addTo(map);
 // Zoomed out, only high ones (an isolated low hill in the Columbia Basin isn't a ski peak); most important first,
 // and a label that would overlap one already placed is skipped.
 // Sparse on purpose: at most ~25 on screen, well spaced.
