@@ -533,18 +533,30 @@ function render(cam) {
 // ---------- Overlay: date and the 12-day ribbon, region labels along the range, the day's callout.
 function font(w, s, ls = 0) { o2.font = `${w} ${s * K}px Inter, 'Segoe UI', sans-serif`; o2.letterSpacing = `${ls * K}px`; }
 const WD = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'], MO = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
-const dParts = (iso) => { const d = new Date(iso + 'T12:00:00Z'); return { wd: WD[d.getUTCDay()], md: `${MO[d.getUTCMonth()]} ${d.getUTCDate()}`, ini: WD[d.getUTCDay()][0] }; };
+const dParts = (iso) => { const d = new Date(iso + 'T12:00:00Z'); return { wd: WD[d.getUTCDay()], mo: MO[d.getUTCMonth()], dn: String(d.getUTCDate()), md: `${MO[d.getUTCMonth()]} ${d.getUTCDate()}`, ini: WD[d.getUTCDay()][0] }; };
 function overlay(cam) {
   o2.clearRect(0, 0, W, H);
   o2.save(); o2.shadowColor = 'rgba(0,0,0,0.85)'; o2.shadowBlur = 10 * K; o2.textBaseline = 'alphabetic';
   const di = ((cam.day % NDAYS) + NDAYS) % NDAYS, D = DAYS[di], dp = dParts(D.date), tau = cam.tau;
-  // Date: the old one slides up and fades as the new one comes in.
-  const x0 = 110 * K, flip = clamp(tau / 1.2, 0, 1);
-  const drawDate = (iso, a, dy) => { const p = dParts(iso); o2.globalAlpha = a; o2.textAlign = 'left';
-    font(500, 22, 7); o2.fillStyle = 'rgba(170,185,205,0.85)'; o2.fillText(p.wd, x0, 128 * K + dy);
-    font(300, 96, 3); o2.fillStyle = 'rgba(245,248,252,0.96)'; o2.fillText(p.md, x0 - 4 * K, 222 * K + dy); };
-  if (flip < 1 && cam.day > 0) drawDate(DAYS[(di + NDAYS - 1) % NDAYS].date, 1 - flip, -30 * K * flip);
-  drawDate(D.date, cam.day > 0 ? flip : 1, 30 * K * (1 - flip));
+  // Date: the old day number slides up and fades as the new one comes in; the month moves with it only when it
+  // changes, and the weekday cross-fades in place.
+  const x0 = 110 * K, flip = clamp(tau / 1.2, 0, 1), anim = flip < 1 && cam.day > 0;
+  const prev = anim ? dParts(DAYS[(di + NDAYS - 1) % NDAYS].date) : null, newMonth = !prev || prev.mo !== dp.mo;
+  const big = (p, a, dy, withMonth) => {
+    font(300, 96, 3); o2.fillStyle = 'rgba(245,248,252,0.96)'; o2.globalAlpha = a;
+    const xm = x0 - 4 * K, xn = xm + o2.measureText(`${p.mo} `).width;
+    if (withMonth) o2.fillText(p.mo, xm, 222 * K + dy);
+    o2.fillText(p.dn, xn, 222 * K + dy);
+  };
+  o2.textAlign = 'left';
+  font(500, 22, 7); o2.fillStyle = 'rgba(170,185,205,0.85)';
+  if (anim) { o2.globalAlpha = 1 - flip; o2.fillText(prev.wd, x0, 128 * K); }
+  o2.globalAlpha = anim ? flip : 1; o2.fillText(dp.wd, x0, 128 * K);
+  if (anim) {
+    big(prev, 1 - flip, -30 * K * flip, newMonth);
+    big(dp, flip, 30 * K * (1 - flip), newMonth);
+    if (!newMonth) big({ ...dp, dn: '' }, 1, 0, true); // the month stays put
+  } else big(dp, 1, 0, true);
   o2.globalAlpha = 1;
   font(500, 14, 3); o2.fillStyle = 'rgba(150,165,185,0.75)';
   o2.fillText(di === 0 ? 'TODAY' : `IN ${di} DAY${di > 1 ? 'S' : ''}`, x0, 256 * K);
