@@ -1283,6 +1283,29 @@ function selectRun(r) {
   const zoom = clamp(Math.log2(WORLD * Math.cos(lat * D2R) * 0.3 * Math.min(innerWidth, innerHeight) / (512 * total)), 11.5, 14.3);
   const tok = tour = {};
   map.setTerrain({ ...TERRAIN, exaggeration: 1.1 }); // true-ish proportions close in (1.4 is for the overview)
+  // Tours, traverses and long lines (a circumnavigation): the camera rides along the route, a little ahead, turning
+  // with it, at a steady pace (~1.5 km of route a second, 15–60 s in all).
+  if (r.kind !== 'down' || total > 4000) {
+    const near = (d, w) => { let x = 0, y = 0; for (let k = -4; k <= 4; k++) { const q = at(d + k * w / 4); x += q[0]; y += q[1]; } return [x / 9, y / 9]; };
+    const w = Math.min(total * 0.03, 500), heading = (d) => { const a = near(d, w), b = near(d + 900, w); return (Math.atan2((b[0] - a[0]) * Math.cos(a[1] * D2R), b[1] - a[1]) / D2R + 360) % 360; };
+    const FZ = 12.6, FP = 64, T = clamp(total / 1500, 15, 60) * 1000;
+    let hd = heading(0);
+    map.flyTo({ center: near(250, w), zoom: FZ, pitch: FP, bearing: hd, duration: 2600, essential: true });
+    map.once('moveend', () => {
+      if (tour !== tok) return;
+      const t0 = performance.now();
+      const step = (now) => {
+        if (tour !== tok) return;
+        const t = Math.min(1, (now - t0) / T), d = t * total, h = heading(d);
+        hd += ((((h - hd) % 360) + 540) % 360 - 180) * 0.04; // ease toward the way ahead (no snapping at bends)
+        map._elevationFreeze = false;
+        map.jumpTo({ center: near(Math.min(total, d + 250), w), bearing: hd, pitch: FP, zoom: FZ });
+        if (t < 1) requestAnimationFrame(step); else tour = null;
+      };
+      requestAnimationFrame(step);
+    });
+    return;
+  }
   map.flyTo({ center: smooth(0), zoom, pitch: 62, bearing: b0, duration: 2600, essential: true });
   map.once('moveend', () => {
     if (tour !== tok) return;
