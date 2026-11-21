@@ -6,6 +6,7 @@
   html, body { margin: 0; height: 100%; background: #070a10; overflow: hidden; cursor: none; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 </style>
+<script src="routes.js"></script>
 </head>
 <body>
 <canvas id="gl"></canvas>
@@ -67,6 +68,7 @@ uniform vec2 texel;    // 1 / texture size
 uniform float cell;    // ground m per texel
 uniform float mcell;   // mercator m per texel
 uniform float ex;      // relief exaggeration (lighting only)
+uniform float shadows; // 1: cast shadows and direct-sun warmth (the day's view), 0: plain relief
 uniform float minK;    // least sample spacing in texels (2 on the close-ups: smooths the tiles' 1-texel noise)
 uniform vec3 sun; uniform float light;
 uniform float alpha, edge, contour;
@@ -94,10 +96,25 @@ void main() {
   vec2 g = vec2(gx, gy) / (2.0 * cell * k);  // dz/d east, dz/d south
   float sl = degrees(atan(length(g)));
   vec3 n = normalize(vec3(-g.x * ex, g.y * ex, 1.0));
+  // Cast shadows: march toward the sun through the elevation; anything above the ray shades this point.
+  float vis = 1.0;
+  if (shadows > 0.5 && sun.z > 0.0) {
+    vec2 sd = normalize(vec2(sun.x, -sun.y));            // toward the sun in texture space (x east, y south)
+    float tanA = sun.z / max(length(sun.xy), 1e-3), dist = 0.0, st = max(1.0, k);
+    for (int i = 1; i <= 72; i++) {
+      dist += st * (1.0 + float(i) * 0.15);
+      vec2 u2 = uv + sd * texel * dist;
+      if (u2.x < 0.0 || u2.y < 0.0 || u2.x > 1.0 || u2.y > 1.0) break;
+      vis = min(vis, clamp(1.0 - (texture(elev, u2).r - (e + dist * cell * tanA)) / 20.0, 0.0, 1.0));
+      if (vis <= 0.0) break;
+    }
+  }
   float rel = dot(n, sun) - sun.z;
-  float lit = clamp(0.5 + rel * 2.4, 0.0, 1.0);
+  float lit = clamp(0.5 + rel * 2.4, 0.0, 1.0) * mix(0.35, 1.0, vis);
   vec3 tint = mix(vec3(0.80, 0.72, 0.66), vec3(0.58, 0.70, 0.95), smoothstep(0.05, 0.25, sun.z));
   vec3 c = vec3(0.027, 0.039, 0.063) + tint * (0.022 + 0.15 * lit * lit) * light;
+  // Direct sun on snow: a warm wash where the low sun actually reaches (faces turned to it, not in shadow).
+  c += vec3(1.0, 0.78, 0.55) * vis * max(dot(n, sun), 0.0) * smoothstep(0.0, 0.08, sun.z) * 0.06 * shadows;
   if (contour > 0.0) {
     float cc = e / contour, fw = max(fwidth(cc), 1e-4);
     float minor = 1.0 - clamp(abs(fract(cc - 0.5) - 0.5) / fw, 0.0, 1.0);
@@ -191,34 +208,65 @@ function ensureArea(A) {
     s = { ready: false };
     const sh = 0.5 - focusX(); // centred east of the region by as much as the camera shifts it (the focus sits left of centre)
     s.promise = (async () => {
-      const m = offLL(A, [sh * 42, 0]);
-      s.mid = await layerAround(m[0], m[1], 13, 18, 9, { ex: 1.8, edge: 0.04, contour: 200 * FT, keep: true });
+      s.mid = await layerAround(A.lat, A.lon, 13, 18, 9, { ex: 1.8, edge: 0.04, contour: 200 * FT, keep: true });
+      gl.deleteTexture(s.mid.tex); s.mid.tex = null; // only used on the CPU (framing, routes)
       s.ready = true;
     })().catch((e) => { s.error = e; console.error(e); });
     areaLayers.set(A.id, s);
   }
   return s;
 }
-const dayLayers = new Map(); // day index -> { frame, close, ready }
+// One spot per day, on alternate monitors: even days the middle of the left screen, odd days the right.
+const wide = () => W / H > 2.4;
+const sideOf = (d) => (wide() ? (((d % 2) + 2) % 2 ? 0.75 : 0.25) : 0.5);
+const SPAN = () => (wide() ? [26, 23] : [14, 12.5]); // km across the whole desktop, start and end of the day's slow drift
+const dayLayers = new Map(); // day index -> { F, side, frame, routes, view, ready }
 function ensureDay(d) {
-  const di = ((d % NDAYS) + NDAYS) % NDAYS, F = DAYS[di].feat, sa = ensureArea(F.A);
+  const di = ((d % NDAYS) + NDAYS) % NDAYS, F = DAYS[di].feat, sa = ensureArea(F.A), side = sideOf(d);
   let s = dayLayers.get(di);
-  if (s && s.F !== F) { if (s.ready) gl.deleteTexture(s.close.tex); dayLayers.delete(di); s = null; } // the forecast changed
+  if (s && (s.F !== F || s.side !== side)) { if (s.ready) gl.deleteTexture(s.view.tex); dayLayers.delete(di); s = null; } // forecast or layout changed
   if (!s && sa.ready) {
-    s = { F, ready: false, frame: frameFor(F, sa.mid) };
-    const [la, lo] = [(s.frame.a[0] + s.frame.b[0]) / 2, (s.frame.a[1] + s.frame.b[1]) / 2];
-    layerAround(la, lo, 15, 18, 10, { ex: 1.3, edge: 0.05, contour: 100 * FT, minK: 2 }).then((L) => { s.close = L; s.ready = true; }, (e) => { s.error = e; console.error(e); });
+    s = { F, side, ready: false, routes: routesFor(F, sa.mid) };
+    s.frame = frameFor(F, sa.mid, s.routes);
+    const c = offLL({ lat: s.frame.c[0], lon: s.frame.c[1] }, [(0.5 - side) * SPAN()[0], 0]);
+    layerAround(c[0], c[1], 14, 18, 10, { ex: 1.4, edge: 0.04, contour: 100 * FT, minK: 1.5 }).then((L) => { s.view = L; s.ready = true; }, (e) => { s.error = e; console.error(e); });
     dayLayers.set(di, s);
   }
   return s ?? { ready: false };
 }
+// Routes in the region, each vertex classed for the day: 1 best skiing (band, aspect, slope), 2 wind-scoured crest,
+// 3 sun-crusted south face, 0 neither, -1 outside the region's terrain. e: elevation (m).
+function routesFor(F, mid) {
+  const { E, W: MW, H: MH } = mid, mc = mid.sx / MW, out = [];
+  const lo = F.band.lo * FT, hi = F.band.hi * FT, fe = Math.sin(F.c * D2R), fn = Math.cos(F.c * D2R);
+  const ci = F.hw >= 175 ? -2 : Math.cos(F.hw * D2R), co = F.hw >= 175 ? -3 : Math.cos(Math.min(179.9, F.hw + 25) * D2R);
+  const at = (x, y) => E[clamp(y, 0, MH - 1) * MW + clamp(x, 0, MW - 1)], R = 19; // ~250 m
+  for (const r of window.ROUTES ?? []) {
+    const n = r.pts.length / 2, cls = new Int8Array(n).fill(-1), el = new Float32Array(n); let any = false;
+    for (let i = 0; i < n; i++) {
+      const x = Math.round((mercX(r.pts[2 * i]) * WORLD - mid.ox) / mc), y = Math.round((mercY(r.pts[2 * i + 1]) * WORLD - mid.oy) / mc);
+      if (x < 2 || y < 2 || x >= MW - 2 || y >= MH - 2) continue;
+      any = true;
+      const e = at(x, y); el[i] = e;
+      const gx = (at(x + 2, y) - at(x - 2, y)) / (4 * mid.cell), gy = (at(x, y + 2) - at(x, y - 2)) / (4 * mid.cell), l = Math.hypot(gx, gy), sl = Math.atan(l) / D2R;
+      let higher = 0; for (const [dx, dy] of [[R, 0], [-R, 0], [0, R], [0, -R], [R, R], [-R, R], [R, -R], [-R, -R]]) if (at(x + dx, y + dy) > e + 5) higher++;
+      const crest = higher <= 2, az = (Math.atan2(-gx, gy) / D2R + 360) % 360;
+      const m = l > 1e-3 ? clamp(((-gx * fe + gy * fn) / l - co) / (ci - co), 0, 1) : 0;
+      cls[i] = crest && (F.windKmh >= 15 || e > hi) ? 2
+        : e >= lo && e <= hi && sl >= F.slope[0] - 3 && sl <= F.slope[1] + 3 && m > 0.5 ? 1
+        : F.sunny && sl > 12 && Math.abs(((az - 180 + 540) % 360) - 180) < 60 ? 3 : 0;
+    }
+    if (any) out.push({ r, cls, el });
+  }
+  return out;
+}
 function evict(keepAreas, keepDays) {
-  for (const [id, s] of areaLayers) if (!keepAreas.has(id) && s.ready) { gl.deleteTexture(s.mid.tex); areaLayers.delete(id); }
-  for (const [di, s] of dayLayers) if (!keepDays.has(di) && s.ready) { gl.deleteTexture(s.close.tex); dayLayers.delete(di); }
+  for (const [id, s] of areaLayers) if (!keepAreas.has(id) && s.ready) areaLayers.delete(id);
+  for (const [di, s] of dayLayers) if (!keepDays.has(di) && s.ready) { gl.deleteTexture(s.view.tex); dayLayers.delete(di); }
 }
 // Where to look: score the region's terrain against the day's band, aspects and slope range (as the shader does),
-// then take the screen-sized window with the most of it (A), and a second one 2–3 km away to pan to (B).
-function frameFor(F, mid) {
+// plus any routes, then take the one-monitor-sized window with the most of it.
+function frameFor(F, mid, routes) {
   const { E, W: MW, H: MH } = mid, s = 3, cs = 8, gw = Math.floor(MW / (s * cs)), gh = Math.floor(MH / (s * cs)), G = new Float32Array(gw * gh);
   const lo = F.band.lo * FT, hi = F.band.hi * FT, fe = Math.sin(F.c * D2R), fn = Math.cos(F.c * D2R);
   const ci = F.hw >= 175 ? -2 : Math.cos(F.hw * D2R), co = F.hw >= 175 ? -3 : Math.cos(Math.min(179.9, F.hw + 25) * D2R), cell = mid.cell * s;
@@ -228,10 +276,14 @@ function frameFor(F, mid) {
     const l = Math.hypot(gx, gy), sl = Math.atan(l) / D2R; if (sl < F.slope[0] || sl > F.slope[1]) continue;
     G[Math.floor(y / (s * cs)) * gw + Math.floor(x / (s * cs))] += clamp(((-gx * fe + gy * fn) / l - co) / (ci - co), 0, 1);
   }
+  for (const { r, cls } of routes) for (let i = 0; i < cls.length; i++) if (cls[i] >= 0) { // routes pull the view toward them
+    const x = Math.floor((mercX(r.pts[2 * i]) * WORLD - mid.ox) / (mid.sx / MW) / (s * cs)), y = Math.floor((mercY(r.pts[2 * i + 1]) * WORLD - mid.oy) / (mid.sx / MW) / (s * cs));
+    if (x >= 0 && y >= 0 && x < gw && y < gh) G[y * gw + x] += 3;
+  }
   const S = new Float64Array((gw + 1) * (gh + 1)); // summed-area table
   for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) S[(y + 1) * (gw + 1) + x + 1] = G[y * gw + x] + S[y * (gw + 1) + x + 1] + S[(y + 1) * (gw + 1) + x] - S[y * (gw + 1) + x];
   const sum = (x, y, w, h) => S[(y + h) * (gw + 1) + x + w] - S[y * (gw + 1) + x + w] - S[(y + h) * (gw + 1) + x] + S[y * (gw + 1) + x];
-  const cellKm = cell * cs / 1000, ww = Math.max(1, Math.round(10 / cellKm)), wh = Math.max(1, Math.round(10 * H / W / cellKm));
+  const S0 = SPAN()[0], cellKm = cell * cs / 1000, ww = Math.max(1, Math.round((wide() ? S0 / 2 : S0) * 0.8 / cellKm)), wh = Math.max(1, Math.round(S0 * H / W * 0.8 / cellKm));
   const mcell = mid.sx / MW * s * cs; // mercator m per grid cell
   const llOf = (cx, cy) => { const mx = (mid.ox + cx * mcell) / WORLD, my = (mid.oy + cy * mcell) / WORLD; return [Math.atan(Math.sinh(Math.PI * (1 - 2 * my))) / D2R, mx * 360 - 180]; };
   const ax = (mercX(F.A.lon) * WORLD - mid.ox) / mcell, ay = (mercY(F.A.lat) * WORLD - mid.oy) / mcell, reach = 12 / cellKm;
@@ -242,15 +294,12 @@ function frameFor(F, mid) {
     const v = sum(x, y, ww, wh) * (1 - 0.25 * dist / reach); cand.push([v, cx, cy]);
     if (!best || v > best[0]) best = [v, cx, cy, x, y];
   }
-  if (!best) return { a: offLL(F.A, [0, 0]), b: offLL(F.A, [2, 0]), mark: offLL(F.A, [0, 0]) };
-  const maxDy = Math.max(0, (8.0 - 10 * H / W) / cellKm);
-  let b = null;
-  for (const c of cand) { const d = Math.hypot(c[1] - best[1], c[2] - best[2]) * cellKm; if (d >= 2 && d <= 3.2 && Math.abs(c[2] - best[2]) <= maxDy && (!b || c[0] > b[0])) b = c; }
-  b ??= [0, best[1] + 2 / cellKm, best[2]];
-  // Marker: the richest cell in window A (away from its left edge, where the callout text sits).
+  if (!best) return { c: [F.A.lat, F.A.lon], c2: offLL(F.A, [0.6, -0.2]), mark: [F.A.lat, F.A.lon] };
+  // Marker: the richest cell in the window, right of the callout text (which sits bottom left of the monitor).
   let mk = [best[3] + ww / 2, best[4] + wh / 2], mv = -1;
-  for (let y = best[4]; y < best[4] + wh; y++) for (let x = best[3] + Math.floor(ww * 0.3); x < best[3] + ww; x++) if (G[y * gw + x] > mv) { mv = G[y * gw + x]; mk = [x + 0.5, y + 0.5]; }
-  return { a: llOf(best[1], best[2]), b: llOf(b[1], b[2]), mark: llOf(...mk) };
+  for (let y = best[4]; y < best[4] + wh; y++) for (let x = best[3] + Math.floor(ww * 0.42); x < best[3] + Math.floor(ww * 0.9); x++) if (G[y * gw + x] > mv) { mv = G[y * gw + x]; mk = [x + 0.5, y + 0.5]; }
+  const c = llOf(best[1], best[2]);
+  return { c, c2: offLL({ lat: c[0], lon: c[1] }, [0.6, -0.2]), mark: llOf(...mk) };
 }
 
 // ---------- Forecast: ECMWF ensemble, every run scored per band; the band with the best mean score is the day's pick.
@@ -394,41 +443,48 @@ function drawLoading() {
 if (!DAYS) { drawLoading(); throw new Error('No forecast available (Open-Meteo ensemble API unreachable, none saved).'); }
 
 const feat = (d) => DAYS[((d % NDAYS) + NDAYS) % NDAYS].feat;
+// Timeline: a slow pan down the range calling out the regions, then each day at one spot, sunrise to dark.
+const INTRO = 18, LOOP = INTRO + NDAYS * DAYLEN;
+function phase(T) {
+  const t = ((T % LOOP) + LOOP) % LOOP;
+  if (t < INTRO) return { intro: true, t, day: 0, tau: 0 };
+  const day = Math.floor((t - INTRO) / DAYLEN);
+  return { intro: false, t, day, tau: t - INTRO - day * DAYLEN };
+}
 {
   const tick = setInterval(drawLoading, 250);
-  const d0 = Math.floor(T0 / DAYLEN);
+  const d0 = phase(T0).day;
   await ensureArea(feat(d0).A).promise;
   while (!ensureDay(d0).ready) await new Promise((r) => setTimeout(r, 200));
   clearInterval(tick);
 }
 
-// ---------- Camera: per day, pan along the range to the day's region, sink into it, then into two close-ups, then back out.
-const REG = 240; // km across the screen when looking at the range
+// ---------- Camera: no flying about. The intro pans slowly down the range; each day holds one spot with a slow drift.
 function camAt(T) {
-  const day = Math.floor(T / DAYLEN), tau = T - day * DAYLEN, F = feat(day), P = feat(day - 1), A = F.A;
-  const reg = (X) => [X.lat, -121.3 * 0.55 + X.lon * 0.45];
-  const fr = dayLayers.get(((day % NDAYS) + NDAYS) % NDAYS)?.frame;
-  // Close-up framings are screen centres; the camera works with the focus point, left of centre.
-  const fc = (ll, span) => offLL({ lat: ll[0], lon: ll[1] }, [-(0.5 - focusX()) * span, 0]);
-  const ca = fr ? fc(fr.a, 11) : offLL(A, A.a), cb = fr ? fc(fr.b, 9) : offLL(A, A.b);
-  // The mid-level views drift from the region's centre toward the close-up.
-  const m1 = fr ? fc([(A.lat + fr.a[0]) / 2, (A.lon + fr.a[1]) / 2], 46) : offLL(A, [0, 0]), m2 = fr ? fc(fr.a, 38) : offLL(A, [2.5, -1]);
-  const keys = [[0, reg(P.A), REG], [5, reg(A), REG], [11, m1, 46], [17, m2, 38], [21, ca, 11], [31, cb, 9], [36, reg(A), REG]];
-  let i = 0; while (i < keys.length - 2 && tau > keys[i + 1][0]) i++;
-  const k0 = keys[i], k1 = keys[i + 1], e = ease(clamp((tau - k0[0]) / (k1[0] - k0[0]), 0, 1));
-  const lat = k0[1][0] + (k1[1][0] - k0[1][0]) * e, lon = k0[1][1] + (k1[1][1] - k0[1][1]) * e;
-  const span = Math.exp(Math.log(k0[2]) + (Math.log(k1[2]) - Math.log(k0[2])) * e);
-  const spanM = span * 1000 / Math.cos(lat * D2R), mpp = spanM / W;
-  const fx = focusX();
-  return { day, tau, F, A, lat, lon, span, mpp, x: mercX(lon) * WORLD + (0.5 - fx) * spanM, y: mercY(lat) * WORLD,
-    mid: pw(tau, [[5, 0], [10, 1], [31, 1], [35, 0]]), close: pw(tau, [[17, 0], [21, 1], [31, 1], [34, 0]]) };
+  const ph = phase(T);
+  if (ph.intro) {
+    const e = ease(ph.t / INTRO), lat = 48.95 + (45.35 - 48.95) * e, lon = -121.35, span = wide() ? 300 : 220;
+    const spanM = span * 1000 / Math.cos(lat * D2R);
+    return { ...ph, F: feat(0), A: feat(0).A, side: 0.5, span, mpp: spanM / W, x: mercX(lon) * WORLD, y: mercY(lat) * WORLD };
+  }
+  const F = feat(ph.day), A = F.A, s = dayLayers.get(((ph.day % NDAYS) + NDAYS) % NDAYS), side = sideOf(ph.day);
+  const f = ease(ph.tau / DAYLEN), [S0, S1] = SPAN(), span = S0 + (S1 - S0) * f;
+  const c0 = s?.frame?.c ?? [A.lat, A.lon], c1 = s?.frame?.c2 ?? c0;
+  const lat = c0[0] + (c1[0] - c0[0]) * f, lon = c0[1] + (c1[1] - c0[1]) * f;
+  const spanM = span * 1000 / Math.cos(lat * D2R);
+  // The spot sits in the middle of its monitor: the view centre is offset from it by the monitor's position.
+  return { ...ph, F, A, side, span, mpp: spanM / W, x: mercX(lon) * WORLD + (0.5 - side) * spanM, y: mercY(lat) * WORLD };
 }
 const toScreen = (lat, lon, cam) => [(mercX(lon) * WORLD - cam.x) / cam.mpp + W / 2, (mercY(lat) * WORLD - cam.y) / cam.mpp + H / 2];
 
-// ---------- Sun: each forecast day runs from mid-morning to mid-afternoon (low November sun from the south).
-function sunAt(tau) {
-  const f = tau / DAYLEN, az = (125 + 110 * f) * D2R, alt = (6 + 16 * Math.sin(Math.PI * f)) * D2R;
-  return { dir: [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)], light: 0.75 + 0.25 * Math.sin(Math.PI * f) };
+// ---------- Sun: a late-November day at 47°N. Rises in the southeast (~122°), peaks ~22° up, sets in the southwest
+// (~238°), then dark; the next spot comes up with the next sunrise.
+function sunAt(tau, intro) {
+  if (intro) { const az = 165 * D2R, alt = 24 * D2R; return { dir: [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)], light: 0.95, day: 1 }; }
+  const g = (tau / DAYLEN - 0.08) / 0.84;                     // 0 at sunrise, 1 at sunset
+  const day = clamp(Math.min(g, 1 - g) / 0.05 + 0.15, 0, 1);  // twilight in and out
+  const gg = clamp(g, 0, 1), az = (122 + 116 * gg) * D2R, alt = Math.max(1.5, 22 * Math.sin(Math.PI * gg)) * D2R;
+  return { dir: [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)], light: 0.06 + 0.94 * day * (0.75 + 0.25 * Math.sin(Math.PI * gg)), day };
 }
 
 // ---------- Draw
@@ -439,7 +495,7 @@ function setLayer(L, cam, alpha) {
   gl.uniform1f(U('ex'), L.ex); gl.uniform1f(U('minK'), L.minK ?? 1); gl.uniform1f(U('edge'), L.edge); gl.uniform1f(U('contour'), L.contour); gl.uniform1f(U('alpha'), alpha);
 }
 function render(cam) {
-  const { F, A, tau } = cam, sun = sunAt(tau), r = F;
+  const { F, A, tau } = cam, sun = sunAt(tau, cam.intro), r = F;
   gl.clear(gl.COLOR_BUFFER_BIT);
   gl.uniform2f(U('res'), W, H); gl.uniform1f(U('mpp'), cam.mpp);
   gl.uniform3f(U('sun'), ...sun.dir); gl.uniform1f(U('light'), sun.light);
@@ -451,15 +507,16 @@ function render(cam) {
   gl.uniform2f(U('cosw'), r.hw >= 175 ? -2 : Math.cos(r.hw * D2R), r.hw >= 175 ? -3 : Math.cos(Math.min(179.9, r.hw + 25) * D2R));
   gl.uniform2f(U('band'), r.band.lo * FT, r.band.hi * FT); gl.uniform2f(U('slope'), r.slope[0], r.slope[1]);
   gl.uniform2f(U('wOff'), cam.x - mercX(A.lon) * WORLD, cam.y - mercY(A.lat) * WORLD); gl.uniform2f(U('wDir'), Math.sin(to), -Math.cos(to));
-  gl.uniform3f(U('wave'), pw(tau, [[8, -40], [20, 40]]) * km, 2.2 * km, 30 * km);
-  gl.uniform2f(U('wave2'), pw(tau, [[21.5, -8], [31, 8]]) * km, 0.5 * km);
+  // One storm front crosses in the morning; the slopes it lights stay lit, dimming with the daylight.
+  gl.uniform3f(U('wave'), pw(tau, [[3.5, -22], [17, 22]]) * km, 2.2 * km, 30 * km);
+  gl.uniform2f(U('wave2'), 1e9, 1);
   const conf = r.rating === 'good' ? 0.6 + 0.4 * r.pGood : 0.85;
-  gl.uniform1f(U('glow'), 0); setLayer(base, cam, 1); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  const s = areaLayers.get(A.id), sd = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS);
-  if (s?.ready) {
-    gl.uniform1f(U('glow'), pw(tau, [[7, 0], [9, 1], [32, 1], [35, 0]]) * conf);
-    if (cam.mid > 0.002) { setLayer(s.mid, cam, cam.mid); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
-    if (cam.close > 0.002 && sd?.ready) { setLayer(sd.close, cam, cam.close); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+  gl.uniform1f(U('glow'), 0); gl.uniform1f(U('shadows'), 0); setLayer(base, cam, 1); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  const sd = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS);
+  if (!cam.intro && sd?.ready) {
+    gl.uniform1f(U('glow'), pw(tau, [[2.5, 0], [4.5, 1], [32, 1], [35, 0.4]]) * conf * (0.3 + 0.7 * sun.day));
+    gl.uniform1f(U('shadows'), 1);
+    setLayer(sd.view, cam, 1); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 }
 
@@ -507,9 +564,9 @@ function overlay(cam) {
   }
   o2.globalAlpha = 1;
 
-  // The day's callout, once down in the region.
-  const near = clamp((60 - cam.span) / 14, 0, 1) * pw(tau, [[30, 1], [33, 0]]);
-  if (near > 0) callout(cam, near);
+  // The day's routes and callout, in daylight.
+  const near = cam.intro ? 0 : pw(tau, [[3, 0], [5, 1], [31, 1], [33.5, 0]]);
+  if (near > 0) { drawRoutes(cam, near); callout(cam, near); }
 
   // Sources and age, bottom right.
   font(500, 11, 2); o2.textAlign = 'right'; o2.fillStyle = 'rgba(140,155,175,0.45)'; o2.shadowBlur = 0;
@@ -521,16 +578,16 @@ const fmtIn = (i) => (i < 1 ? 'TRACE' : `${Math.round(i)}"`);
 function aspectLabel(c, hw) { if (hw >= 100) return 'MOST ASPECTS'; return `${comp(c - hw + 22)}–${comp(c + hw - 22)} ASPECTS`; }
 function callout(cam, al) {
   const r = cam.F, A = cam.A, c = r.rating === 'good' ? GREEN : AMBER, tau = cam.tau;
-  const mark = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS)?.frame?.mark ?? offLL(A, A.a);
+  const mark = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS)?.frame?.mark ?? [A.lat, A.lon];
   const [ax, ay] = toScreen(...mark, cam);
-  const a = tau - 11;
+  const a = tau - 3;
   o2.globalAlpha = al;
   // Marker on the ground and a leader to the text.
   const grow = 1 - Math.pow(1 - clamp(a / 1.6, 0, 1), 3), rr = (8 + 12 * grow) * K;
   o2.strokeStyle = 'rgba(255,255,255,0.9)'; o2.lineWidth = 1.5 * K; o2.beginPath(); o2.arc(ax, ay, rr, 0, 7); o2.stroke();
   const ph = (Math.max(0, a) % 2.8) / 2.8; o2.strokeStyle = css(c, 0.55 * (1 - ph)); o2.beginPath(); o2.arc(ax, ay, rr + 34 * K * ph, 0, 7); o2.stroke();
-  // The text stays put (bottom left) while the camera pans; the leader follows the marker.
-  const tx = 110 * K, ty = H - 330 * K;
+  // The text sits bottom left of the spot's own monitor; the leader follows the marker.
+  const tx = (cam.side > 0.6 ? W / 2 : 0) + 110 * K, ty = H - 330 * K;
   font(600, 46, 4); const nameW = o2.measureText(A.name.toUpperCase()).width;
   const lx = tx + nameW + 18 * K, ly = ty - 16 * K; // leader ends just right of the name
   const draw = clamp((a - 0.4) / 1.0, 0, 1), d = Math.hypot(lx - ax, ly - ay) || 1;
@@ -559,6 +616,58 @@ function callout(cam, al) {
   gauge(tx + 130 * K, gy + 2 * K, 104 * K, A, b, c);
   o2.globalAlpha = 1;
 }
+// Routes (Climber Kyle's ski traverses, your onX exports) coloured by the day: best skiing, wind-scoured crests,
+// sun-crusted south faces. The route's high point gets a note on why the top isn't where the skiing is.
+const CORAL = [1.0, 0.45, 0.38];
+function drawRoutes(cam, al) {
+  const s = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS); if (!s?.routes?.length) return;
+  const F = cam.F, good = F.rating === 'good' ? GREEN : AMBER, colOf = [null, good, CORAL, AMBER];
+  const onMon = (x) => (cam.side > 0.6 ? x > W / 2 + 40 * K && x < W - 40 * K : cam.side < 0.4 ? x > 40 * K && x < W / 2 - 40 * K : x > 0 && x < W);
+  o2.save(); o2.globalAlpha = al; o2.lineCap = 'round'; o2.lineJoin = 'round'; o2.shadowBlur = 0;
+  for (const { r, cls, el } of s.routes) {
+    const n = cls.length, P = new Array(n);
+    let vis = 0;
+    for (let i = 0; i < n; i++) { P[i] = toScreen(r.pts[2 * i + 1], r.pts[2 * i], cam); if (P[i][0] > 0 && P[i][0] < W && P[i][1] > 0 && P[i][1] < H) vis++; }
+    if (vis < 3) continue;
+    // The line, then the day's colours over it.
+    o2.strokeStyle = 'rgba(235,240,250,0.55)'; o2.lineWidth = 1.6 * K; o2.setLineDash([]);
+    o2.beginPath(); P.forEach(([x, y], i) => (i ? o2.lineTo(x, y) : o2.moveTo(x, y))); o2.stroke();
+    for (let i = 1; i < n; i++) {
+      const k = cls[i] > 0 ? cls[i] : cls[i - 1] > 0 ? cls[i - 1] : 0; if (!k) continue;
+      o2.strokeStyle = css(colOf[k], k === 1 ? 0.95 : 0.85); o2.lineWidth = (k === 1 ? 3.4 : 3) * K; o2.setLineDash(k === 2 ? [6 * K, 5 * K] : []);
+      o2.beginPath(); o2.moveTo(...P[i - 1]); o2.lineTo(...P[i]); o2.stroke();
+    }
+    o2.setLineDash([]);
+    // Name at the route's first on-screen point.
+    const i0 = P.findIndex(([x, y]) => x > 60 * K && x < W - 300 * K && y > 60 * K && y < H - 60 * K);
+    if (i0 >= 0) {
+      font(600, 14, 2.5); o2.fillStyle = 'rgba(240,244,250,0.92)'; o2.shadowColor = 'rgba(0,0,0,0.9)'; o2.shadowBlur = 8 * K; o2.textAlign = 'left';
+      o2.fillText(r.name.toUpperCase(), P[i0][0] + 10 * K, P[i0][1] - 10 * K);
+      font(500, 11, 2); o2.fillStyle = 'rgba(170,185,205,0.8)'; o2.fillText(r.src, P[i0][0] + 10 * K, P[i0][1] + 6 * K); o2.shadowBlur = 0;
+    }
+    // The high point on this monitor: why the summit isn't the best skiing today.
+    // (Not where the day's callout text sits, bottom left of the monitor, nor under the date.)
+    const cx0 = (cam.side > 0.6 ? W / 2 : 0) + 60 * K;
+    const clear = (x, y) => !(x > cx0 && x < cx0 + 900 * K && y > H - 470 * K) && !(x < 640 * K && y < 420 * K);
+    let hi = -1; for (let i = 0; i < n; i++) if (cls[i] >= 0 && onMon(P[i][0]) && clear(P[i][0], P[i][1]) && P[i][1] > 150 * K && P[i][1] < H - 120 * K && (hi < 0 || el[i] > el[hi])) hi = i;
+    if (hi < 0) continue;
+    const [x, y] = P[hi], why = [];
+    const nearCrest = cls.slice(Math.max(0, hi - 3), hi + 4).some((c) => c === 2);
+    if (nearCrest || F.windKmh >= 15) why.push([CORAL, F.windKmh >= 15 ? `WIND-SCOURED: ${comp(F.windFrom)} ${Math.round(F.windKmh * 0.621)} MPH ACROSS THE CREST` : 'EXPOSED CREST: WIND-PACKED, RIMED']);
+    if (F.sunny) why.push([AMBER, 'LOW SUN ON THE SOUTH FACES: CRUST BY AFTERNOON']);
+    if (el[hi] > F.band.hi * FT) why.push([[0.75, 0.82, 0.92], `ABOVE TODAY'S BEST BAND (${ftLabel(F.band.lo)}–${ftLabel(F.band.hi)} FT)`]);
+    if (!why.length) continue;
+    o2.fillStyle = 'rgba(245,248,252,0.95)'; o2.beginPath(); o2.moveTo(x, y - 7 * K); o2.lineTo(x + 6 * K, y + 4 * K); o2.lineTo(x - 6 * K, y + 4 * K); o2.closePath(); o2.fill();
+    // Note above the summit (clear of the spot's marker below it), with a short tick up to it.
+    const tx = x + 14 * K, ty = y - 92 * K;
+    o2.strokeStyle = 'rgba(235,240,250,0.6)'; o2.lineWidth = 1 * K; o2.beginPath(); o2.moveTo(x, y - 10 * K); o2.lineTo(x, ty + 4 * K); o2.lineTo(tx - 4 * K, ty + 4 * K); o2.stroke();
+    o2.shadowColor = 'rgba(0,0,0,0.9)'; o2.shadowBlur = 8 * K; o2.textAlign = 'left';
+    font(600, 15, 2.5); o2.fillStyle = 'rgba(245,248,252,0.95)'; o2.fillText(`HIGH POINT  ${ftLabel(Math.round(el[hi] / FT / 10) * 10)} FT`, tx, ty);
+    why.forEach(([c, t], j) => { font(500, 12, 2); o2.fillStyle = css(c, 0.95); o2.fillText(t, tx, ty + (20 + 17 * j) * K); });
+    o2.shadowBlur = 0;
+  }
+  o2.restore();
+}
 function rose(x, y, R, c, hw, col) {
   o2.strokeStyle = 'rgba(220,230,245,0.35)'; o2.lineWidth = 1 * K; o2.beginPath(); o2.arc(x, y, R, 0, 7); o2.stroke();
   for (let i = 0; i < 8; i++) { const t = (i * 45 - 90) * D2R, r0 = i % 2 ? R * 0.86 : R * 0.78; o2.beginPath(); o2.moveTo(x + Math.cos(t) * r0, y + Math.sin(t) * r0); o2.lineTo(x + Math.cos(t) * R, y + Math.sin(t) * R); o2.stroke(); }
@@ -583,16 +692,18 @@ function step(now) {
   if (!STILL && now - last < 1000 / FPS - 2) return;
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (paused) return;
-  const day = Math.floor(T / DAYLEN), tau = T - day * DAYLEN;
-  const cur = feat(day).A, next = feat(day + 1).A; ensureArea(cur); ensureArea(next);
+  const ph = phase(T), day = ph.day;
+  const cur = feat(day).A, next = feat(day + 1).A;
   const sNow = ensureDay(day); ensureDay(day + 1);
   const di = (x) => ((x % NDAYS) + NDAYS) % NDAYS;
   evict(new Set([cur.id, next.id, feat(day - 1).A.id]), new Set([di(day), di(day + 1), di(day - 1)]));
-  if (STILL && !sNow.ready) { requestAnimationFrame(frame); return; }
-  if (!STILL && !(tau >= 4.5 && !sNow.ready)) T += dt * SPEED; // hold at the top of the pan until the region's terrain is loaded
+  if (STILL && !sNow.ready && !ph.intro) { requestAnimationFrame(frame); return; }
+  // Wait in the dark before sunrise (or at the end of the intro) until the day's terrain is in.
+  const waiting = !sNow.ready && (ph.intro ? ph.t > INTRO - 0.5 : ph.tau < 1);
+  if (!STILL && !waiting) T += dt * SPEED;
   const cam = camAt(T);
   render(cam); overlay(cam);
-  if (!sNow.ready && tau >= 4.5) { font(500, 13, 3); o2.textAlign = 'left'; o2.fillStyle = 'rgba(150,165,185,0.7)'; o2.fillText(`LOADING ${cur.name.toUpperCase()}  ${tilesWanted ? Math.round(tilesDone / tilesWanted * 100) : 0}%`, 110 * K, H - 90 * K); }
+  if (waiting) { font(500, 13, 3); o2.textAlign = 'left'; o2.fillStyle = 'rgba(150,165,185,0.7)'; o2.fillText(`LOADING ${cur.name.toUpperCase()}  ${tilesWanted ? Math.round(tilesDone / tilesWanted * 100) : 0}%`, 110 * K, H - 90 * K); }
   if (STILL) document.title = 'ready';
   if (STILL && q.has('cap')) { // preview capture: map + overlay, posted to serve.mjs
     const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
