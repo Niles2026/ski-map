@@ -73,6 +73,8 @@
   .maplibregl-popup-close-button { color: #8e9db2; font-size: 16px; padding: 2px 6px; }
   .maplibregl-popup-close-button:hover { background: none; color: #fff; }
   .maplibregl-popup.tip { pointer-events: none; }
+  .maplibregl-popup-content a.mb { color: #7fc4ff; font-weight: 600; letter-spacing: 1px; text-decoration: none; }
+  .maplibregl-popup-content a.mb:hover { text-decoration: underline; }
   .maplibregl-popup.tip .maplibregl-popup-content { border: 1px solid #2a3647; font: 500 11px Inter, sans-serif; letter-spacing: 1.2px; line-height: 1.6; padding: 7px 10px; }
   .maplibregl-popup.tip b { letter-spacing: 1.8px; }
   .maplibregl-ctrl-attrib { background: #070a10cc !important; color: #6f7d90; font: 10px Inter, sans-serif; }
@@ -153,16 +155,16 @@ let day = (() => { try { const s = localStorage.getItem('ski-map-day'); if (DAYS
 const btns = DAYS.map((iso, i) => {
   const d = new Date(iso + 'T12:00:00Z'), b = document.createElement('button');
   b.innerHTML = `${d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }).toUpperCase()}<small>${d.getUTCDate()}</small>`;
-  b.title = `Alt+${i < 9 ? i + 1 : ['0', '−', '='][i - 9]}`; b.onclick = () => setDay(iso);
+  b.title = `Alt+${i < 9 ? i + 1 : ['0', '−', '='][i - 9]}`; b.onclick = () => setDay(iso, true);
   document.getElementById('days').append(b); return b;
 });
 // In the desktop app, Alt+day is a system-wide hotkey (for the wallpaper), so it arrives as an event here too.
-window.__TAURI__?.event?.listen('goto-day', (e) => { const n = +e.payload; if (n >= 1 && n <= NDAYS) setDay(DAYS[n - 1]); });
+window.__TAURI__?.event?.listen('goto-day', (e) => { const n = +e.payload; if (n >= 1 && n <= NDAYS) setDay(DAYS[n - 1], true); });
 addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { clearRun(); return; }
   if (!e.altKey || e.ctrlKey || e.shiftKey) return;
   const n = { Digit0: 10, Minus: 11, Equal: 12 }[e.code] ?? (/^Digit[1-9]$/.test(e.code) ? +e.code.slice(5) : 0);
-  if (n) { e.preventDefault(); setDay(DAYS[n - 1]); }
+  if (n) { e.preventDefault(); setDay(DAYS[n - 1], true); }
 });
 
 // ---------- Forecast for the grid, then each day's grades: point × level × aspect, 0–255.
@@ -255,14 +257,22 @@ function gradesFor(iso) {
   });
   return Q;
 }
-function setDay(iso) {
+// go: picked by the user (a day button or Alt+key): the selected run closes and the view pans to the day's best run.
+function setDay(iso, go = false) {
   day = iso; try { localStorage.setItem('ski-map-day', iso); } catch { /* fine */ }
+  if (go) clearRun();
   btns.forEach((b, i) => b.classList.toggle('on', DAYS[i] === iso));
   const d = new Date(iso + 'T12:00:00Z');
   document.getElementById('wd').textContent = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
   document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
   if (FORCING) { HAS = Uint8Array.from(PTS, (_, p) => (FORCING[p] ? 1 : 0)); QDAY = gradesFor(iso); poolState(); refreshTiles(); bestRun(); }
   popup.remove(); avyRefresh();
+  const r = go && bestShown?.r;
+  if (r) {
+    const P = co(r.pts); let w = 180, s = 90, e = -180, n = -90;
+    for (const [x, y] of P) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
+    map.easeTo({ center: [(w + e) / 2, (s + n) / 2], zoom: clamp(map.getZoom(), 10.5, 12.5), duration: 1800, essential: true });
+  }
 }
 
 // Grade (0–1) at a place, elevation and aspect: bilinear across the grid, linear between levels and aspect sectors.
@@ -878,6 +888,33 @@ const lines = (arr, props = () => ({})) => ({ type: 'FeatureCollection', feature
 const points = (arr) => ({ type: 'FeatureCollection', features: arr.map((p, i) => ({ type: 'Feature', id: i, properties: p.props, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })) });
 const CTX = window.CONTEXT ?? { borders: [], roads: [], passes: [] };
 const ROUTES = window.ROUTES ?? [];
+// Routes drawn as curves: a centripetal Catmull-Rom spline through the track points (through every one, so it never
+// cuts a corner off the real line; centripetal, so no loops or overshoot on uneven spacing), ~20 m steps.
+function curve(P) {
+  if (P.length < 3) return P;
+  const kx = 111320 * Math.cos(P[0][1] * D2R), ky = 110540, out = [P[0]];
+  const d = (a, b) => Math.max(1e-6, Math.sqrt(Math.hypot((b[0] - a[0]) * kx, (b[1] - a[1]) * ky)));
+  for (let i = 0; i < P.length - 1; i++) {
+    const p1 = P[i], p2 = P[i + 1], ref = (a, b) => [2 * a[0] - b[0], 2 * a[1] - b[1]]; // the ends: a mirrored point
+    const p0 = i > 0 ? P[i - 1] : ref(p1, p2), p3 = i + 2 < P.length ? P[i + 2] : ref(p2, p1);
+    const segM = Math.hypot((p2[0] - p1[0]) * kx, (p2[1] - p1[1]) * ky), n = Math.min(10, Math.ceil(segM / 20));
+    if (n > 1) {
+      const t1 = d(p0, p1), t2 = t1 + d(p1, p2), t3 = t2 + d(p2, p3);
+      for (let k = 1; k < n; k++) {
+        const t = t1 + (t2 - t1) * k / n, q = [0, 1].map((c) => {
+          const A1 = ((t1 - t) * p0[c] + t * p1[c]) / t1, A2 = ((t2 - t) * p1[c] + (t - t1) * p2[c]) / (t2 - t1), A3 = ((t3 - t) * p2[c] + (t - t2) * p3[c]) / (t3 - t2);
+          const B1 = ((t2 - t) * A1 + t * A2) / t2, B2 = ((t3 - t) * A2 + (t - t1) * A3) / (t3 - t1);
+          return ((t2 - t) * B1 + (t - t1) * B2) / (t2 - t1);
+        });
+        out.push(q);
+      }
+    }
+    out.push(p2);
+  }
+  return out;
+}
+const RCO = new Map(); // a route's drawn (curved) line, made once
+const rco = (r) => { let c = RCO.get(r); if (!c) { c = curve(co(r.pts)); RCO.set(r, c); } return c; };
 
 // ---------- The map: graded terrain draped on 3D terrain (tilt with right-drag or ctrl-drag).
 // Tiles are 512 px from the next zoom's elevation (one image pixel per screen pixel); on high-DPI screens 256 px tiles
@@ -911,7 +948,7 @@ const map = new maplibregl.Map({
       stations: { type: 'geojson', data: EMPTY }, stationArrows: { type: 'geojson', data: EMPTY }, lakes: { type: 'geojson', data: EMPTY }, rivers: { type: 'geojson', data: EMPTY },
       rosePetals: { type: 'geojson', data: EMPTY }, roseHubs: { type: 'geojson', data: EMPTY }, roseLabels: { type: 'geojson', data: EMPTY },
       drive: { type: 'geojson', data: EMPTY }, driveClosed: { type: 'geojson', data: EMPTY },
-      routes: { type: 'geojson', data: lines(ROUTES.map((r) => co(r.pts)), (i) => ({ kind: ROUTES[i].kind })) },
+      routes: { type: 'geojson', data: lines(ROUTES.map(rco), (i) => ({ kind: ROUTES[i].kind })) },
       sel: { type: 'geojson', data: EMPTY },
       selAnim: { type: 'geojson', data: EMPTY, lineMetrics: true },
       selDot: { type: 'geojson', data: EMPTY },
@@ -1423,7 +1460,14 @@ function runScore(r, iso) {
   const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
   const band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, off = DAYS.indexOf(iso), danger = avyDanger(lat, lon, band, off);
   const s = { q: gradeAt(W, ft, r.aspect) * loadFactor(r.slope, n24, nst, danger ?? 0), n24, nst, danger, lat, lon, zmid };
-  const [inC, shd] = skyAt(W, ft); s.q *= (0.8 + 0.2 * shd) * (1 - 0.45 * inC); // flat light and cloud: less fun, and harder to read the slope
+  // Flat light and cloud: less fun, and on steep or glaciated lines dangerous (you can't read the slope, the
+  // couloir walls or the crevasses). The worst of the run's top and middle counts: a summit in the cloud spoils it.
+  const [inC, shd] = skyAt(W, ft), [inT, shT] = skyAt(W, r.zt / FT);
+  const pv = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING[pv], i0 = F ? F.time.indexOf(`${iso}T00:00`) : -1;
+  const vk = i0 >= 0 ? Math.min(lightDay(F, i0, zmid).visKm, lightDay(F, i0, r.zt).visKm) : 20;
+  const poor = Math.max(inC, inT, clamp((1.5 - vk) / 1.2, 0, 1)), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
+  s.q *= (0.8 + 0.2 * Math.min(shd, shT)) * (1 - poor * (0.4 + 0.55 * steep));
+  s.visKm = vk;
   if (r.slope > 30 && runProblems(r, s).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
   return s;
 }
@@ -1527,9 +1571,9 @@ const stopTour = () => { tour = null; flyD = null; };
 for (const ev of ['mousedown', 'wheel', 'touchstart']) document.getElementById('map').addEventListener(ev, stopTour, { passive: true });
 function selectRun(r) {
   stopTour(); SEL = r;
-  setLine('sel', co(r.pts));
+  setLine('sel', rco(r));
   showCard();
-  const P = co(r.pts), Ls = [0];
+  const P = rco(r), Ls = [0];
   const dist = (a, b) => Math.hypot((b[0] - a[0]) * 111320 * Math.cos(a[1] * D2R), (b[1] - a[1]) * 110540);
   for (let i = 1; i < P.length; i++) Ls.push(Ls[i - 1] + dist(P[i - 1], P[i]));
   const total = Math.max(Ls[Ls.length - 1], 1), lat = P[0][1];
@@ -1968,7 +2012,13 @@ map.on('click', async (ev) => {
     }
   } else body += '<span style="color:#8e9db2">forecast still loading</span>';
   body += avyHTML(lat, lng, ft, az);
+  const mb = `https://www.meteoblue.com/en/weather/forecast/meteogramweb/${lat.toFixed(3)}N${lng.toFixed(3)}E${Math.round(e)}`;
+  body += `<br><a class="mb" href="${mb}" target="_blank" rel="noopener">METEOGRAM (METEOBLUE) ▸</a>`;
   popup.setLngLat(ev.lngLat).setHTML(body).addTo(map);
+  popup.getElement()?.querySelector('a.mb')?.addEventListener('click', (x) => {
+    const inv = window.__TAURI__?.core?.invoke; if (!inv) return; // a browser: the link opens a tab
+    x.preventDefault(); inv('open_meteoblue', { url: mb });
+  });
 });
 
 // ---------- Keyboard: smooth, continuous movement. Arrow keys pan (any together: diagonals), easing in and out;
