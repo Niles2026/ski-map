@@ -78,6 +78,7 @@
 <script src="peaks.js"></script>
 <script src="context.js"></script>
 <script src="routes.js"></script>
+<script src="avy-sample.js"></script>
 </head>
 <body>
 <div id="map"></div>
@@ -394,14 +395,39 @@ function slopeCore(job) {
   for (let r = 0; r < N; r++) {
     const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
     // Differences over ±2 pixels (~12 m): the finest elevation is resampled from 10 m data and steps pixel to pixel.
-    const rm = Math.max(0, r - 2), rp = Math.min(N - 1, r + 2);
+    const st = job.step ?? 2, rm = Math.max(0, r - st), rp = Math.min(N - 1, r + st);
     for (let k = 0; k < N; k++) {
-      const km = Math.max(0, k - 2), kp = Math.min(N - 1, k + 2);
+      const km = Math.max(0, k - st), kp = Math.min(N - 1, k + st);
+      if (!(E[r * N + kp] > -1000 && E[r * N + km] > -1000 && E[rp * N + k] > -1000 && E[rm * N + k] > -1000)) continue; // no data
       const gx = (E[r * N + kp] - E[r * N + km]) / ((kp - km) * cell), gy = (E[rp * N + k] - E[rm * N + k]) / ((rp - rm) * cell);
       const sl = Math.atan(Math.hypot(gx, gy)) / D2R;
       if (sl < 27) continue;
       const col = sl >= 45 ? [170, 90, 230] : sl >= 35 ? [235, 50, 45] : sl >= 30 ? [250, 140, 30] : [245, 220, 40];
       const o = (r * N + k) * 4; px[o] = col[0]; px[o + 1] = col[1]; px[o + 2] = col[2]; px[o + 3] = 255;
+    }
+  }
+  return px;
+}
+function ringHas(lon, lat, ring) { let c = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1]; if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) c = !c; } return c; }
+// Avalanche danger on the ground: every slope of 25° and up in a zone, in the danger colour of its elevation band;
+// strong where one of the day's avalanche problems is forecast for that aspect and band, faint elsewhere.
+function avyCore(job) {
+  const { c, E, N, zones, cols } = job, px = new Uint8ClampedArray(N * N * 4), B = 16, nb = N / B, zi = new Int8Array(nb * nb).fill(-1);
+  for (let bj = 0; bj < nb; bj++) for (let bi = 0; bi < nb; bi++) { // the zone of each 16-px block
+    const lat = tile2lat(c.y + (bj + 0.5) * B / N, c.z), lon = tile2lon(c.x + (bi + 0.5) * B / N, c.z);
+    zi[bj * nb + bi] = zones.findIndex((z) => z.rings.some((r) => ringHas(lon, lat, r)));
+  }
+  for (let r = 0; r < N; r++) {
+    const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
+    const rm = Math.max(0, r - 1), rp = Math.min(N - 1, r + 1);
+    for (let k = 0; k < N; k++) {
+      const z = zones[zi[((r / B) | 0) * nb + ((k / B) | 0)]]; if (!z) continue;
+      const km = Math.max(0, k - 1), kp = Math.min(N - 1, k + 1), e = E[r * N + k];
+      const gx = (E[r * N + kp] - E[r * N + km]) / ((kp - km) * cell), gy = (E[rp * N + k] - E[rm * N + k]) / ((rp - rm) * cell);
+      const sl = Math.atan(Math.hypot(gx, gy)) / D2R; if (sl < 25 || sl > 65) continue;
+      const ft = e / FT, band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, lvl = z.d[band]; if (!lvl) continue;
+      const a = Math.round(((Math.atan2(-gx, gy) / D2R + 360) % 360) / 45) % 8, hit = (z.mask >> (band * 8 + a)) & 1;
+      const col = cols[lvl], o = (r * N + k) * 4; px[o] = col[0]; px[o + 1] = col[1]; px[o + 2] = col[2]; px[o + 3] = hit ? 190 : 28;
     }
   }
   return px;
@@ -421,10 +447,10 @@ try {
     `const SUN = ${JSON.stringify(SUN)}, GREEN = ${JSON.stringify(GREEN)}, AMBER = ${JSON.stringify(AMBER)};`,
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
-    gridW.toString(), gradeAt.toString(), loadAt.toString(), paintCore.toString(), slopeCore.toString(), encode.toString(),
+    gridW.toString(), gradeAt.toString(), loadAt.toString(), paintCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), encode.toString(),
     `onmessage = async (m) => { const d = m.data; if (d.state) { QDAY = d.state.Q; NEW24 = d.state.N24; STORM = d.state.ST; return; }
-       const j = d.job, px = j.kind === 'slope' ? slopeCore(j) : paintCore(j);
-       const buf = await encode(px, j.N, j.kind === 'slope' ? 'png' : 'jpeg'); postMessage({ id: d.id, buf }, [buf]); };`,
+       const j = d.job, px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : paintCore(j);
+       const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
   ].join('\n');
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
@@ -436,7 +462,7 @@ try {
 } catch (e) { console.warn('painting on the main thread:', e); }
 function poolState() { for (const w of POOL) w.postMessage({ state: { Q: QDAY, N24: NEW24, ST: STORM } }); }
 function runJob(job) {
-  if (!POOL.length) return encode(job.kind === 'slope' ? slopeCore(job) : paintCore(job), job.N, job.kind === 'slope' ? 'png' : 'jpeg');
+  if (!POOL.length) return encode(job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : paintCore(job), job.N, job.kind === 'grade' ? 'jpeg' : 'png');
   return new Promise((res) => { const id = ++jobSeq; pending.set(id, res); POOL[id % POOL.length].postMessage({ id, job }); });
 }
 // Paint a graded tile (image bytes).
@@ -461,10 +487,84 @@ maplibregl.addProtocol('ski', async (p, ac) => {
   const s = SHOW_SNOW ? await Promise.race([snowFor(c), sleep(1500).then(() => null)]) : null; gone(ac);
   return { data: await paint(c, E, N, z, s) };
 });
-// slope:// slope-angle shading
+// slope:// slope-angle shading. Close in (zoom 13 and up) from USGS 3DEP at full detail (1 m lidar where it's been
+// flown; ~1.5 m pixels at zoom 15), else from the terrain tiles.
+const LIDAR = 'https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/exportImage';
+const lidarCacheP = caches.open('lidar-v1').catch(() => null);
+function tiffF32(buf) { // an uncompressed single-band float32 TIFF (tiled or stripped) → { E, N }
+  const v = new DataView(buf), le = v.getUint8(0) === 0x49, u16 = (o) => v.getUint16(o, le), u32 = (o) => v.getUint32(o, le);
+  const ifd = u32(4), T = {};
+  for (let i = 0, n = u16(ifd); i < n; i++) { const o = ifd + 2 + i * 12, type = u16(o + 2), cnt = u32(o + 4); T[u16(o)] = { type, cnt, val: type === 3 && cnt === 1 ? u16(o + 8) : u32(o + 8) }; }
+  const W = T[256].val, H = T[257].val; if (T[259]?.val !== 1 || T[258]?.val !== 32) throw new Error('unsupported TIFF');
+  const arr = (t) => (t.cnt === 1 ? [t.val] : Array.from({ length: t.cnt }, (_, i) => (t.type === 3 ? u16(t.val + i * 2) : u32(t.val + i * 4))));
+  const E = new Float32Array(W * H);
+  if (T[322]) { // tiles
+    const tw = T[322].val, th = T[323].val, across = Math.ceil(W / tw);
+    arr(T[324]).forEach((off, t) => { const x0 = (t % across) * tw, y0 = Math.floor(t / across) * th;
+      for (let r = 0; r < th && y0 + r < H; r++) for (let q = 0; q < tw && x0 + q < W; q++) E[(y0 + r) * W + x0 + q] = v.getFloat32(off + (r * tw + q) * 4, le); });
+  } else { // strips
+    const rps = T[278]?.val ?? H; let row = 0;
+    for (const off of arr(T[273])) { for (let r = 0; r < rps && row < H; r++, row++) for (let q = 0; q < W; q++) E[row * W + q] = v.getFloat32(off + (r * W + q) * 4, le); }
+  }
+  return { E, N: W };
+}
+async function lidar(c) {
+  const url = `${LIDAR}?bbox=${merc(c.x, c.y, c.z).join(',')}&bboxSR=3857&imageSR=3857&size=512,512&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image`;
+  const cache = await lidarCacheP;
+  let res = null; try { res = cache && await cache.match(url); } catch { res = null; }
+  if (!res) { res = await fetch(url); if (!res.ok) throw new Error(res.status); cache?.put(url, res.clone()).catch(() => {}); }
+  const t = tiffF32(await res.arrayBuffer()); if (t.N !== 512) throw new Error('size'); return t;
+}
 maplibregl.addProtocol('slope', async (p, ac) => {
-  const c = tileOf(p.url, 'slope'), { E, N } = await elevation(c); gone(ac);
-  return { data: await runJob({ kind: 'slope', c, E, N }) };
+  const c = tileOf(p.url, 'slope');
+  let t = null; if (c.z >= 13) try { gone(ac); t = await lidar(c); } catch (e) { if (e.name === 'AbortError') throw e; t = null; }
+  t ??= await elevation(c); gone(ac);
+  // Differences over ~5 m either side (the terrain tiles step pixel to pixel; lidar is smooth).
+  const px = WORLD * Math.cos(tile2lat(c.y + 0.5, c.z) * D2R) / (t.N * 2 ** c.z), step = Math.max(1, Math.round(5 / px));
+  return { data: await runJob({ kind: 'slope', c, E: t.E, N: t.N, step }) };
+});
+// avy:// avalanche danger by aspect and elevation (see avyCore).
+maplibregl.addProtocol('avy', async (p, ac) => {
+  const c = tileOf(p.url, 'avy'), off = DAYS.indexOf(day);
+  const w = tile2lon(c.x, c.z), e = tile2lon(c.x + 1, c.z), s = tile2lat(c.y + 1, c.z), n = tile2lat(c.y, c.z);
+  const zones = [];
+  for (const z of AVY.zones) {
+    if (z.bbox[0] > e || z.bbox[2] < w || z.bbox[1] > n || z.bbox[3] < s) continue;
+    const d = dayDanger(z, off); if (!d) continue;
+    let mask = 0; for (let b = 0; b < 3; b++) for (let a = 0; a < 8; a++) if (problemsAt(z, a, b).length) mask |= 1 << (b * 8 + a);
+    zones.push({ rings: z.rings, d: [d.lower ?? 0, d.middle ?? 0, d.upper ?? 0], mask });
+  }
+  const N = 256;
+  if (!zones.length) return { data: await encode(new Uint8ClampedArray(N * N * 4), N, 'png') };
+  const t = await elevation(c); gone(ac);
+  return { data: await runJob({ kind: 'avy', c, E: t.E, N: t.N, zones, cols: DANGER_COL.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16))) }) };
+});
+// water:// lakes and rivers from the USGS National Hydrography (its cached map), in the map's water colour: the
+// terrain alone misses lakes whose surface isn't dead flat in the data (Baker Lake, Lake Chelan). Lake names printed
+// on it are filled over; streams show from zoom 10.
+maplibregl.addProtocol('water', async (p) => {
+  const c = tileOf(p.url, 'water');
+  const r = await fetch(`https://basemap.nationalmap.gov/arcgis/rest/services/USGSHydroCached/MapServer/tile/${c.z}/${c.y}/${c.x}`);
+  if (!r.ok) throw new Error(r.status);
+  const im = await createImageBitmap(await r.blob()), cv = new OffscreenCanvas(256, 256), g = cv.getContext('2d', { willReadFrequently: true });
+  g.drawImage(im, 0, 0); im.close();
+  const img = g.getImageData(0, 0, 256, 256), d = img.data, K = new Uint8Array(65536); // 1 lake, 2 stream
+  for (let i = 0; i < 65536; i++) {
+    const o = i * 4, R = d[o], G = d[o + 1], B = d[o + 2]; if (d[o + 3] < 60) continue;
+    if (B > 200 && G > 185 && R > 140 && B - R > 25) K[i] = 1; else if (B > 140 && B - R > 50) K[i] = 2;
+  }
+  const lake = (x, y) => x >= 0 && y >= 0 && x < 256 && y < 256 && K[y * 256 + x] === 1;
+  const near = (x, y, dx, dy) => { for (let s = 1; s <= 9; s++) if (lake(x + dx * s, y + dy * s)) return true; return false; };
+  const streams = c.z >= 10 ? clamp((c.z - 9) / 3, 0, 1) : 0;
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+    const i = y * 256 + x, o = i * 4; let k = K[i];
+    if (k !== 1 && near(x, y, 1, 0) && near(x, y, -1, 0) && near(x, y, 0, 1) && near(x, y, 0, -1)) k = 1; // a label (or island speck) inside a lake
+    if (k === 1) { d[o] = 13; d[o + 1] = 33; d[o + 2] = 61; d[o + 3] = 255; }
+    else if (k === 2 && streams) { d[o] = 52; d[o + 1] = 104; d[o + 2] = 160; d[o + 3] = 210 * streams; }
+    else d[o + 3] = 0;
+  }
+  g.putImageData(img, 0, 0);
+  return { data: await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer() };
 });
 // hls:// NASA's Harmonized Landsat Sentinel-2 (30 m, true colour), the last two weeks stacked newest on top: each day's
 // pass only covers a strip, so older days fill in what newer ones don't.
@@ -537,7 +637,9 @@ const map = new maplibregl.Map({
       ski: { type: 'raster', tiles: [skiURL()], tileSize: TS, minzoom: 5, maxzoom: 14 },
       dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 14, encoding: 'terrarium' },
       hls: { type: 'raster', tiles: ['hls://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 12 },
-      slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: TS, minzoom: 9, maxzoom: 14 },
+      slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: TS, minzoom: 9, maxzoom: 16 },
+      water: { type: 'raster', tiles: ['water://{z}/{x}/{y}'], tileSize: 256, maxzoom: 16 },
+      'avy-t': { type: 'raster', tiles: ['avy://{z}/{x}/{y}?v=0'], tileSize: TS, minzoom: 9, maxzoom: 14 },
       lights: { type: 'raster', tiles: ['lights://{z}/{x}/{y}'], tileSize: 256, maxzoom: 17 },
       avy: { type: 'geojson', data: EMPTY },
       borders: { type: 'geojson', data: lines(CTX.borders.map(co)) },
@@ -549,10 +651,12 @@ const map = new maplibregl.Map({
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#070a10' } },
       { id: 'ski', type: 'raster', source: 'ski', paint: { 'raster-fade-duration': 120 } },
+      { id: 'water', type: 'raster', source: 'water', paint: { 'raster-fade-duration': 0 } },
+      { id: 'avy-terrain', type: 'raster', source: 'avy-t', minzoom: 9, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0, 9.7, 0.7], 'raster-fade-duration': 150 } },
       { id: 'hls', type: 'raster', source: 'hls', layout: { visibility: 'none' }, paint: { 'raster-fade-duration': 250, 'raster-contrast': 0.15 } },
       { id: 'slope', type: 'raster', source: 'slope', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5, 'raster-fade-duration': 150 } },
       { id: 'lights', type: 'raster', source: 'lights', paint: { 'raster-opacity': 0.95, 'raster-fade-duration': 0 } },
-      { id: 'avy-fill', type: 'fill', source: 'avy', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': ['case', ['>', ['get', 'lvl'], 0], 0.16, 0.05] } },
+      { id: 'avy-fill', type: 'fill', source: 'avy', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 9, ['case', ['>', ['get', 'lvl'], 0], 0.16, 0.05], 10, 0.02] } }, // close in, the slopes carry the danger
       { id: 'avy-line', type: 'line', source: 'avy', paint: { 'line-color': ['get', 'col'], 'line-width': 1.4, 'line-opacity': 0.8, ...dash([3, 3]) } },
       { id: 'borders', type: 'line', source: 'borders', paint: { 'line-color': '#c9d3e0', 'line-width': 1.3, 'line-opacity': 0.6, ...dash([5, 4]) } },
       { id: 'roads', type: 'line', source: 'roads', layout: { 'line-join': 'round' }, paint: { 'line-color': '#f1dfb8', 'line-width': 1.8, 'line-opacity': 0.8 } },
@@ -576,6 +680,9 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
 map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Imagery NASA HLS · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Avalanche NWAC · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Lights NASA Black Marble, streets Esri · Routing OSRM' }), 'bottom-right');
 const TERRAIN = { source: 'dem', exaggeration: 1.4 };
+// MapLibre 4 freezes the ground height under the camera during a flight and can leave it frozen when the flight is
+// cut short (a drag, a scroll): the camera then sits under the mountain. Unfreeze once moving stops.
+map.on('moveend', () => setTimeout(() => { if (map._elevationFreeze && !map.isMoving()) { map._elevationFreeze = false; map.triggerRepaint(); } }, 0));
 let ready = false;
 map.on('load', () => { ready = true; map.setTerrain(TERRAIN); drawContext(); avyRefresh(); drawPeaks(); });
 const src = (id) => { try { return map.getSource(id); } catch { return null; } };
@@ -720,13 +827,22 @@ map.on('mouseleave', 'r-hit', () => { unhover(); pointer(false); tip.remove(); }
 const DANGER = ['NO RATING', 'LOW', 'MODERATE', 'CONSIDERABLE', 'HIGH', 'EXTREME'];
 const DANGER_COL = ['#888888', '#50b848', '#fff300', '#f7941e', '#ed1c24', '#231f20'];
 const AVY = { zones: [], byId: new Map(), geo: null };
-let AVY_SAMPLE = false;
-const zoneDanger = (z) => (AVY_SAMPLE ? z.sample : z.danger);
-const zoneProblems = (z) => (AVY_SAMPLE ? z.sampleProblems : z.problems) ?? [];
-// A zone's danger for a day offset: real forecasts cover today and tomorrow; the sample covers every day.
-const dayDanger = (z, off) => { const D = zoneDanger(z); return AVY_SAMPLE ? (off % 2 ? D?.tomorrow : D?.current) : off === 0 ? D?.current : off === 1 ? D?.tomorrow : null; };
+let AVY_SAMPLE = false, SHOW_AVY = true, avyVer = 0;
+const SAMPLE = window.AVY_SAMPLE ?? { date: null, zones: {} };
+const sampleTag = () => `SAMPLE: NWAC'S FORECAST FOR ${new Date(`${SAMPLE.date}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).toUpperCase()}`;
+const zoneDanger = (z) => (AVY_SAMPLE ? SAMPLE.zones[z.id]?.danger : z.danger);
+// Avalanche problems: [{ name, loc: ['north upper', ...], likelihood, size: [min, max] }].
+const zoneProblems = (z) => (AVY_SAMPLE ? SAMPLE.zones[z.id]?.problems : z.problems) ?? [];
+// A zone's danger for a day offset: real forecasts cover today and tomorrow; the sample (a past day) every day.
+const dayDanger = (z, off) => { const D = zoneDanger(z); return AVY_SAMPLE ? D?.current : off === 0 ? D?.current : off === 1 ? D?.tomorrow : null; };
+const ASPECTS = ['north', 'northeast', 'east', 'southeast', 'south', 'southwest', 'west', 'northwest'], BANDS = ['lower', 'middle', 'upper'];
+const bandOf = (ft) => (ft < 4500 ? 0 : ft < 6000 ? 1 : 2); // below, near, above treeline (Cascades, roughly)
+// The problems on one aspect (0–7) and band (0–2).
+const problemsAt = (z, a, b) => zoneProblems(z).filter((q) => q.loc?.includes(`${ASPECTS[a]} ${BANDS[b]}`));
 function avyRefresh() {
-  if (!ready || !AVY.geo) return;
+  if (!ready) return;
+  avyVer++; src('avy-t')?.setTiles([`avy://{z}/{x}/{y}?v=${avyVer}`]);
+  if (!AVY.geo) return;
   setData('avy', { type: 'FeatureCollection', features: AVY.geo.features.map((f) => {
     const z = AVY.byId.get(f.id), d = z && dayDanger(z, DAYS.indexOf(day)), lvl = d ? Math.max(d.lower ?? 0, d.middle ?? 0, d.upper ?? 0) : 0;
     return { ...f, properties: { lvl, col: lvl ? DANGER_COL[lvl] : AVY_SAMPLE ? '#888888' : f.properties.color || '#888888' } };
@@ -738,23 +854,15 @@ const zoneAt = (lat, lon) => AVY.zones.find((q) => q.rings.some((r) => inRing(lo
 function avyDanger(lat, lon, band, dayOffset) {
   const z = zoneAt(lat, lon); if (!z) return null;
   const d = dayDanger(z, dayOffset); if (!d) return null;
-  return d[['lower', 'middle', 'upper'][band]] ?? null;
-}
-// A made-up but plausible forecast per zone: wetter west slopes and the volcanoes higher, the east side lower.
-function sampleFor(z, k) {
-  const h = [...String(z.id) + z.name].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
-  const east = /east|wenatchee|chelan|okanogan|blue|leavenworth/i.test(z.name), up = clamp((east ? 2 : 3) + (h % 3 === 0 ? 1 : 0) - (h % 5 === 0 ? 1 : 0), 1, 4);
-  const cur = { upper: up, middle: clamp(up - (h % 2), 1, 4), lower: clamp(up - 1 - (h % 2), 1, 3) };
-  const tom = { upper: clamp(up - 1 + (h % 4 === 0 ? 1 : 0), 1, 4), middle: clamp(cur.middle - 1 + (h % 4 === 0 ? 1 : 0), 1, 4), lower: clamp(cur.lower - (h % 3 === 1 ? 1 : 0), 1, 3) };
-  const P = ['Storm Slab', 'Wind Slab', 'Persistent Slab', 'Loose Wet', 'Cornice'];
-  return { danger: { current: cur, tomorrow: tom }, problems: [P[h % 2], P[2 + (h % 3)]].slice(0, up >= 3 ? 2 : 1), k };
+  return d[BANDS[band]] ?? null;
 }
 fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC').then((r) => r.json()).then(async (j) => {
   AVY.geo = j;
   (j.features ?? []).forEach((f, k) => {
     const g = f.geometry, rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map((p) => p[0]) : [];
     const z = { id: f.id, name: f.properties.name, advice: f.properties.travel_advice, link: f.properties.link, rings, danger: null };
-    const s = sampleFor(z, k); z.sample = s.danger; z.sampleProblems = s.problems;
+    const xs = rings.flat().map((p) => p[0]), ys = rings.flat().map((p) => p[1]);
+    z.bbox = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
     AVY.zones.push(z); AVY.byId.set(f.id, z);
   });
   avyRefresh();
@@ -764,20 +872,41 @@ fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC').then((r) =>
       const p = await (await fetch(`https://api.avalanche.org/v2/public/product?type=forecast&center_id=NWAC&zone_id=${z.id}`)).json();
       const cur = (p.danger ?? []).find((d) => d.valid_day === 'current'), tom = (p.danger ?? []).find((d) => d.valid_day === 'tomorrow');
       z.danger = cur ? { current: cur, tomorrow: tom ?? null } : null;
-      z.problems = (p.forecast_avalanche_problems ?? []).map((x) => x.name);
+      z.problems = (p.forecast_avalanche_problems ?? []).sort((a, b) => a.rank - b.rank).map((q) => ({ name: q.name, loc: q.location, likelihood: q.likelihood, size: q.size?.map(Number) }));
     } catch { /* no forecast */ }
   }));
   avyRefresh(); bestRun();
 }).catch(() => { /* offline: no overlay */ });
-// The avalanche lines for a place (popup and cards).
-function avyHTML(lat, lon, ft) {
+// A problem's rose (as NWAC draws it): aspects round the compass, the alpine in the middle, below treeline outside;
+// the forecast's aspects and bands filled, this spot's outlined.
+function rose(q, a, b, size = 58) {
+  const c = size / 2, R = [c * 0.34, c * 0.67, c * 0.98], seg = [];
+  const pt = (r, deg) => [c + r * Math.sin(deg * D2R), c - r * Math.cos(deg * D2R)].map((v) => v.toFixed(1)).join(',');
+  for (let bb = 0; bb < 3; bb++) for (let aa = 0; aa < 8; aa++) {
+    const r0 = bb === 2 ? 0 : R[1 - bb], r1 = R[2 - bb], a0 = aa * 45 - 22.5, a1 = aa * 45 + 22.5, on = q.loc?.includes(`${ASPECTS[aa]} ${BANDS[bb]}`), me = aa === a && bb === b;
+    const path = r0 ? `M${pt(r0, a0)} L${pt(r1, a0)} A${r1},${r1} 0 0 1 ${pt(r1, a1)} L${pt(r0, a1)} A${r0},${r0} 0 0 0 ${pt(r0, a0)}Z` : `M${c},${c} L${pt(r1, a0)} A${r1},${r1} 0 0 1 ${pt(r1, a1)}Z`;
+    seg.push(`<path d="${path}" fill="${on ? '#dfe6f2' : '#1c2533'}" stroke="${me ? '#ffb048' : '#0e141e'}" stroke-width="${me ? 2 : 1}"/>`);
+  }
+  return `<svg width="${size}" height="${size}" viewBox="-1 -1 ${size + 2} ${size + 2}" style="vertical-align:middle">${seg.filter((s) => !s.includes('#ffb048')).join('')}${seg.filter((s) => s.includes('#ffb048')).join('')}<text x="${c}" y="7" text-anchor="middle" font-size="7" fill="#8e9db2">N</text></svg>`;
+}
+// The avalanche lines for a place (popup): danger by band (this one bold) and each problem's rose; the ones that
+// apply to this aspect and band are marked.
+function avyHTML(lat, lon, ft, az) {
   const z = zoneAt(lat, lon); if (!z) return '';
-  const off = DAYS.indexOf(day), d = dayDanger(z, off), band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2;
-  const tag = AVY_SAMPLE ? ' · <span style="color:#ffb048">SAMPLE, NOT A REAL FORECAST</span>' : '';
+  const off = DAYS.indexOf(day), d = dayDanger(z, off), band = bandOf(ft), a = Math.round((((az % 360) + 360) % 360) / 45) % 8;
+  const tag = AVY_SAMPLE ? `<br><span style="color:#ffb048">${sampleTag()}</span>` : '';
   if (!d) return `<div style="margin-top:6px"><b>AVALANCHE · ${z.name.toUpperCase()}</b>${tag}<br><span style="color:#8e9db2">${off > 1 ? 'forecasts cover today and tomorrow only' : 'no rating yet'}</span></div>`;
-  const row = (b) => { const v = d[['lower', 'middle', 'upper'][b]] ?? 0, t = `${['BELOW TREELINE', 'NEAR TREELINE', 'ALPINE'][b]} ${DANGER[v]}`; return `<span style="color:${DANGER_COL[v]}">■</span> ${b === band ? `<b>${t}</b>` : `<span style="color:#aab9cd">${t}</span>`}`; };
-  const pr = zoneProblems(z);
-  return `<div style="margin-top:6px"><b>AVALANCHE · ${z.name.toUpperCase()}</b>${tag}<br>${[2, 1, 0].map(row).join('<br>')}${pr.length ? `<br><span style="color:#aab9cd">${pr.join(' · ').toUpperCase()}</span>` : ''}</div>`;
+  const row = (b) => { const v = d[BANDS[b]] ?? 0, t = `${['BELOW TREELINE', 'NEAR TREELINE', 'ALPINE'][b]} ${DANGER[v]}`; return `<span style="color:${DANGER_COL[v]}">■</span> ${b === band ? `<b>${t}</b>` : `<span style="color:#aab9cd">${t}</span>`}`; };
+  const probs = zoneProblems(z).map((q) => {
+    const here = q.loc?.includes(`${ASPECTS[a]} ${BANDS[band]}`), sz = q.size?.length ? ` · D${q.size[0]}${q.size[1] && q.size[1] !== q.size[0] ? `–${q.size[1]}` : ''}` : '';
+    return `<div style="display:flex;gap:10px;align-items:center;margin-top:6px">${rose(q, a, band)}<div><b style="color:${here ? '#ffb048' : '#e8eef8'}">${q.name.toUpperCase()}</b><br><span style="color:#aab9cd">${(q.likelihood || '').toUpperCase()}${sz}</span><br>${here ? `<span style="color:#ffb048">ON THIS ${comp(az)} SLOPE</span>` : '<span style="color:#6f7d90">NOT THIS ASPECT / BAND</span>'}</div></div>`;
+  }).join('');
+  return `<div style="margin-top:8px"><b>AVALANCHE · ${z.name.toUpperCase()}</b>${tag}<br>${[2, 1, 0].map(row).join('<br>')}${probs}</div>`;
+}
+// The problems on a run's aspect and band (for its card).
+function runProblems(r, s) {
+  const z = zoneAt(s.lat, s.lon); if (!z || !dayDanger(z, DAYS.indexOf(day))) return [];
+  return problemsAt(z, Math.round((((r.aspect % 360) + 360) % 360) / 45) % 8, bandOf(s.zmid / FT));
 }
 
 // ---------- Run cards. Today's Best Run: for the selected day, the best descent you can do as a day trip from
@@ -814,7 +943,9 @@ function runScore(r, iso) {
   const lat = (r.pts[1] + r.pts[r.pts.length - 1]) / 2, lon = (r.pts[0] + r.pts[r.pts.length - 2]) / 2, W = gridW(lat, lon);
   const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
   const band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, off = DAYS.indexOf(iso), danger = avyDanger(lat, lon, band, off);
-  return { q: gradeAt(W, ft, r.aspect) * loadFactor(r.slope, n24, nst, danger ?? 0), n24, nst, danger, lat, lon, zmid };
+  const s = { q: gradeAt(W, ft, r.aspect) * loadFactor(r.slope, n24, nst, danger ?? 0), n24, nst, danger, lat, lon, zmid };
+  if (r.slope > 30 && runProblems(r, s).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
+  return s;
 }
 const SNOW_ICON = {
   powder: '<path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M12 2l-2 2m2-2l2 2M12 22l-2-2m2 2l2-2"/>',
@@ -842,7 +973,7 @@ function card(r, plan, s, head, foot) {
     const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null, ty = b ? snowType(b, s.zmid) : { key: 'firm', label: 'UNKNOWN' };
     const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
     const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
-    const avyLbl = `AVALANCHE${AVY_SAMPLE ? ' (SAMPLE)' : ' (NWAC)'}`, dangerTxt = s.danger == null ? 'NO RATING' : DANGER[s.danger];
+    const avyLbl = `AVALANCHE${AVY_SAMPLE ? ' (SAMPLE)' : ' (NWAC)'}`, dangerTxt = s.danger == null ? 'NO RATING' : DANGER[s.danger], probs = runProblems(r, s);
     h += `<div class="ty" style="color:${qcol}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SNOW_ICON[ty.key] ?? SNOW_ICON.firm}</svg><span>${ty.label}</span></div>
     <div class="grid">
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
@@ -855,7 +986,7 @@ function card(r, plan, s, head, foot) {
       ${stat('RUN', `${vert.toLocaleString('en-US')} FT DOWN`, GOOD)}
       ${stat('TOUR (MUNTER)', plan ? `${plan.tour.toFixed(1)} HR · ${climb.toLocaleString('en-US')} FT UP` : '–', plan ? (plan.tour < 5 ? GOOD : plan.tour < 8 ? OKC : BAD) : DIM)}
       ${stat('DRIVE EACH WAY', plan ? hm(plan.drive) : '–', plan ? (plan.drive < 120 ? GOOD : plan.drive < 180 ? OKC : BAD) : DIM)}
-    </div>`;
+    </div>${s.danger != null ? `<div class="bf" style="font-size:10px;color:${probs.length ? '#ffb048' : '#8e9db2'}">${probs.length ? `ON ITS ASPECT (${comp(r.aspect)}) AND ELEVATION: ${probs.map((q) => `${q.name.toUpperCase()} (${(q.likelihood || '').toUpperCase()})`).join(', ')}` : `NO FORECAST AVALANCHE PROBLEM ON ITS ASPECT (${comp(r.aspect)}) AND ELEVATION`}${AVY_SAMPLE ? ` · ${sampleTag()}` : ''}</div>` : ''}`;
   } else if (r.zt != null) h += `<div class="bf">${FORCING ? '' : 'FORECAST LOADING'}</div>`;
   if (plan) h += `<div class="times"><div><span>LEAVE SEATTLE</span><b>${fmtT(plan.depart)}</b></div><div><span>SKIING</span><b>${fmtT(plan.start)} – ${fmtT(plan.finish)}</b></div><div><span>HOME</span><b style="${plan.fits ? '' : `color:${BAD}`}">${fmtT(plan.home)}</b></div></div>`;
   return `${h}<div class="bf">${foot}</div>`;
@@ -900,7 +1031,7 @@ for (const ev of ['mousedown', 'wheel', 'touchstart']) document.getElementById('
 function selectRun(r) {
   stopTour(); SEL = r;
   setLine('sel', co(r.pts));
-  visible(['hls', 'slope'], true); document.getElementById('slopeleg').style.display = '';
+  visible(['hls', 'slope'], true); visible(['avy-terrain'], false); document.getElementById('slopeleg').style.display = '';
   showCard();
   const P = co(r.pts), Ls = [0];
   const dist = (a, b) => Math.hypot((b[0] - a[0]) * 111320 * Math.cos(a[1] * D2R), (b[1] - a[1]) * 110540);
@@ -932,7 +1063,7 @@ function selectRun(r) {
 function clearRun() {
   if (!SEL) return;
   stopTour(); SEL = null; setLine('sel', null);
-  visible(['hls', 'slope'], false); document.getElementById('slopeleg').style.display = 'none';
+  visible(['hls', 'slope'], false); visible(['avy-terrain'], SHOW_AVY); document.getElementById('slopeleg').style.display = 'none';
   if (map.getTerrain()) map.setTerrain(TERRAIN);
   showCard();
 }
@@ -942,12 +1073,12 @@ const PEAKS = window.PEAKS ?? [];
 let SHOW_PEAKS = true, SHOW_ROUTES = true;
 const LAYERS = [
   ['SKIABLE SNOW TODAY (≥20″)', true, (v) => { SHOW_SNOW = v; refreshTiles(); }],
-  ['WATER', true, (v) => { SHOW_WATER = v; refreshTiles(); }],
+  ['WATER', true, (v) => { SHOW_WATER = v; visible(['water'], v); refreshTiles(); }],
   ['CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
   ['SKI ROUTES', true, (v) => { SHOW_ROUTES = v; visible(['r-tour', 'r-up', 'r-down', 'r-hit'], v); drawPeaks(); }],
-  ['AVALANCHE FORECAST (NWAC)', true, (v) => visible(['avy-fill', 'avy-line'], v)],
-  ['SAMPLE AVALANCHE FORECAST', false, (v) => { AVY_SAMPLE = v; if (v && !AVY.geo) status('NWAC ZONES NOT LOADED (OFFLINE?)'); avyRefresh(); bestRun(); popup.remove(); }],
+  ['AVALANCHE FORECAST (NWAC)', true, (v) => { SHOW_AVY = v; visible(['avy-fill', 'avy-line'], v); visible(['avy-terrain'], v && !SEL); }],
+  [`SAMPLE AVALANCHE FORECAST (${SAMPLE.date ? new Date(`${SAMPLE.date}T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase() : '–'})`, false, (v) => { AVY_SAMPLE = v; if (v && !AVY.geo) status('NWAC ZONES NOT LOADED (OFFLINE?)'); avyRefresh(); bestRun(); popup.remove(); }],
   ['ROADS TO TRAILHEADS', true, (v) => visible(['roads', 'closed', 'gates', 'spots', 'drive', 'drive-closed'], v)],
   ['STATE LINES', true, (v) => visible(['borders'], v)],
   null,
@@ -1035,7 +1166,7 @@ map.on('click', async (ev) => {
         + `<span style="color:#8e9db2">forecast point ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)</span>`;
     }
   } else body += '<span style="color:#8e9db2">forecast still loading</span>';
-  body += avyHTML(lat, lng, ft);
+  body += avyHTML(lat, lng, ft, az);
   popup.setLngLat(ev.lngLat).setHTML(body).addTo(map);
 });
 
