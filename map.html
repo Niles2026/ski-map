@@ -57,6 +57,8 @@
   #keybtn { position: absolute; left: 28px; bottom: 26px; z-index: 5; font: 500 11px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ee6; border: 1px solid #1c2533; border-radius: 6px; padding: 7px 12px; }
   #legend { display: none; }
   #legend.open { display: block; bottom: 66px; }
+  .rose { width: 46px; height: 46px; cursor: pointer; position: relative; }
+  .rose span { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 600 9px Inter, sans-serif; letter-spacing: 0.2px; pointer-events: none; text-shadow: 0 0 3px #000; }
   #layers label { display: flex; gap: 8px; align-items: center; cursor: pointer; padding: 2px 0; white-space: nowrap; }
   #layers input { accent-color: #8e9db2; margin: 0; }
   #layers hr { border: 0; border-top: 1px solid #1c2533; margin: 5px 0; }
@@ -828,9 +830,14 @@ maplibregl.addProtocol('water', async (p) => {
   const lake = (x, y) => x >= 0 && y >= 0 && x < 256 && y < 256 && K[y * 256 + x] === 1;
   const near = (x, y, dx, dy) => { for (let s = 1; s <= 9; s++) if (lake(x + dx * s, y + dy * s)) return true; return false; };
   const streams = c.z >= 10 ? clamp((c.z - 9) / 3, 0, 1) : 0;
+  // From zoom 11 tiles (map zoom 10) the lakes are drawn from NHD's outlines instead (crisp at any zoom): here only the
+  // streams, minus the blue fringe the picture map leaves round its lakes.
+  const vectorLakes = c.z >= 11;
+  const nearLake = (x, y) => { for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) if (lake(x + dx, y + dy)) return true; return false; };
   for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
     const i = y * 256 + x, o = i * 4; let k = K[i];
-    if (k !== 1 && near(x, y, 1, 0) && near(x, y, -1, 0) && near(x, y, 0, 1) && near(x, y, 0, -1)) k = 1; // a label (or island speck) inside a lake
+    if (vectorLakes) { if (k === 1 || (k === 2 && nearLake(x, y))) k = 0; }
+    else if (k !== 1 && near(x, y, 1, 0) && near(x, y, -1, 0) && near(x, y, 0, 1) && near(x, y, 0, -1)) k = 1; // a label (or island speck) inside a lake
     if (k === 1) { d[o] = 13; d[o + 1] = 33; d[o + 2] = 61; d[o + 3] = 255; }
     else if (k === 2 && streams) { d[o] = 52; d[o + 1] = 104; d[o + 2] = 160; d[o + 3] = 210 * streams; }
     else d[o + 3] = 0;
@@ -902,7 +909,7 @@ const map = new maplibregl.Map({
       avy: { type: 'geojson', data: EMPTY },
       borders: { type: 'geojson', data: lines(CTX.borders.map(co)) },
       roads: { type: 'geojson', data: EMPTY }, closed: { type: 'geojson', data: EMPTY }, gates: { type: 'geojson', data: EMPTY }, spots: { type: 'geojson', data: EMPTY },
-      stations: { type: 'geojson', data: EMPTY }, stationArrows: { type: 'geojson', data: EMPTY },
+      stations: { type: 'geojson', data: EMPTY }, stationArrows: { type: 'geojson', data: EMPTY }, lakes: { type: 'geojson', data: EMPTY },
       drive: { type: 'geojson', data: EMPTY }, driveClosed: { type: 'geojson', data: EMPTY },
       routes: { type: 'geojson', data: lines(ROUTES.map((r) => co(r.pts)), (i) => ({ kind: ROUTES[i].kind })) },
       sel: { type: 'geojson', data: EMPTY },
@@ -919,6 +926,7 @@ const map = new maplibregl.Map({
         'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 10.5, 0, 12, 0.6, 14, 0.9, 16, 1],
         'hillshade-shadow-color': 'rgba(0,0,0,0.9)', 'hillshade-highlight-color': 'rgba(255,255,255,0.3)', 'hillshade-accent-color': 'rgba(0,0,0,0.55)' } },
       { id: 'water', type: 'raster', source: 'water', paint: { 'raster-fade-duration': 0 } },
+      { id: 'lake', type: 'fill', source: 'lakes', minzoom: 10, paint: { 'fill-color': '#0d213d', 'fill-antialias': true } },
       { id: 'avy-terrain', type: 'raster', source: 'avy-t', minzoom: 9, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0, 9.7, 0.7], 'raster-fade-duration': 150 } },
       { id: 'wind-load', type: 'raster', source: 'load-t', minzoom: 10, layout: { visibility: 'none' }, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0, 10.6, 0.9], 'raster-fade-duration': 150 } },
       { id: 'cloud', type: 'raster', source: 'cloud', paint: { 'raster-fade-duration': 200 } },
@@ -946,7 +954,7 @@ const map = new maplibregl.Map({
       { id: 'r-hit', type: 'line', source: 'routes', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 14, 'line-opacity': 0 } },
       // Weather stations: an arrow the way the wind blows (longer the harder), a dot coloured by wind speed (grey: no wind sensor).
       { id: 'st-arrow', type: 'line', source: 'stationArrows', layout: { 'line-cap': 'round' }, paint: { 'line-color': ['get', 'col'], 'line-width': 2.4, 'line-opacity': 0.95 } },
-      { id: 'st-dot', type: 'circle', source: 'stations', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 3, 12, 5.5], 'circle-color': ['get', 'col'], 'circle-stroke-color': '#070a10', 'circle-stroke-width': 1.5 } },
+      { id: 'st-dot', type: 'circle', source: 'stations', filter: ['any', ['!', ['get', 'rose']], ['<', ['zoom'], 8.5]] /* from 8.5 the wind stations are roses (ROSE_ZOOM) */, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 3, 12, 5.5], 'circle-color': ['get', 'col'], 'circle-stroke-color': '#070a10', 'circle-stroke-width': 1.5 } },
       { id: 'gates', type: 'circle', source: 'gates', paint: { 'circle-radius': 4.5, 'circle-color': '#ff6b5a', 'circle-stroke-color': '#ff6b5a', 'circle-stroke-width': 2 } },
       { id: 'spots', type: 'circle', source: 'spots', paint: { 'circle-radius': 5, 'circle-color': '#070a10', 'circle-stroke-width': 2, 'circle-stroke-color': ['get', 'col'] } },
     ],
@@ -1099,14 +1107,14 @@ async function loadStations() {
     const j = await (await fetch(`${SNOWOBS}/current/?token=${SNOWOBS_KEY}&calc_diff=true&units=default`)).json();
     STATIONS.list = (j.STATION ?? []).map((s) => ({ id: s.stid, name: s.name, lat: +s.latitude, lon: +s.longitude, ft: +s.elevation, partner: s.meta?.weather_station_partner, o: s.observations?.[0] ?? {} }))
       .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon));
-    STATIONS.at = Date.now(); drawStations();
+    STATIONS.at = Date.now(); drawStations(); loadRoses();
   } catch (e) { console.warn('stations', e); }
 }
 function drawStations() {
   const pts = [], arrows = [];
   for (const s of STATIONS.list) {
     const mph = s.o.wind_speed ?? null, col = windCol(mph);
-    pts.push({ lat: s.lat, lon: s.lon, props: { id: s.id, col } });
+    pts.push({ lat: s.lat, lon: s.lon, props: { id: s.id, col, rose: mph != null } });
     if (mph != null && s.o.wind_direction != null && mph >= 1) { // toward where it blows
       const to = (s.o.wind_direction + 180) * D2R, L = 0.004 + Math.min(mph, 60) * 0.0006, kx = Math.cos(s.lat * D2R);
       arrows.push({ type: 'Feature', properties: { col }, geometry: { type: 'LineString', coordinates: [[s.lon, s.lat], [s.lon + Math.sin(to) * L / kx, s.lat + Math.cos(to) * L]] } });
@@ -1124,6 +1132,82 @@ map.on('mouseenter', 'st-dot', (e) => {
     + `<br><span style="color:#8e9db2">NWAC${s.partner ? ` · ${s.partner}` : ''}${ago != null ? ` · ${ago < 120 ? `${ago} min` : `${Math.round(ago / 60)} hr`} ago` : ''}</span>`).addTo(map);
 });
 map.on('mouseleave', 'st-dot', () => { pointer(false); tip.remove(); });
+// Lakes and reservoirs close in (zoom 10 and up): NHD's outlines (USGS National Hydrography, large scale), fetched by
+// zoom-10 tile as the view moves, kept for the session (the oldest let go past 300 tiles).
+const LAKES = new Map(); // 'x,y' -> features (or a pending promise)
+async function loadLakes() {
+  if (map.getZoom() < 9.5) return;
+  const b = map.getBounds(), z = 10, n = 2 ** z, tx = (lon) => Math.floor((lon + 180) / 360 * n), ty = (lat) => { const s = Math.sin(lat * D2R); return Math.floor((0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n); };
+  const need = [];
+  for (let x = tx(b.getWest()); x <= tx(b.getEast()); x++) for (let y = ty(b.getNorth()); y <= ty(b.getSouth()); y++) if (!LAKES.has(`${x},${y}`)) need.push([x, y]);
+  if (!need.length || need.length > 40) return;
+  const lon = (x) => x / n * 360 - 180, lat = (y) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) / D2R;
+  await Promise.all(need.map(([x, y]) => {
+    const k = `${x},${y}`, bb = [lon(x), lat(y + 1), lon(x + 1), lat(y)].map((v) => v.toFixed(5)).join(',');
+    const p = fetch(`https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer/12/query?geometry=${bb}&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&spatialRel=esriSpatialRelIntersects&where=${encodeURIComponent('ftype IN (390,436)')}&outFields=objectid&maxAllowableOffset=0.00003&geometryPrecision=5&f=geojson`)
+      .then((r) => r.json()).then((j) => { LAKES.set(k, j.features ?? []); }, () => { LAKES.delete(k); });
+    LAKES.set(k, p); return p;
+  }));
+  while (LAKES.size > 300) LAKES.delete(LAKES.keys().next().value);
+  const seen = new Set(), feats = [];
+  for (const v of LAKES.values()) if (Array.isArray(v)) for (const f of v) { const id = f.id ?? f.properties?.objectid; if (seen.has(id)) continue; seen.add(id); feats.push(f); }
+  setData('lakes', { type: 'FeatureCollection', features: feats });
+}
+map.on('moveend', () => { loadLakes(); });
+map.on('load', () => { loadLakes(); });
+// Wind roses (zoom 8.5 and in): at each station with wind, the last 24 hours - a petal for each of 16 directions, as
+// long as the share of hours it blew from there (square-rooted so light directions still show), coloured by its mean
+// speed there; in the middle the current temperature and the 24-hour new snow take turns. Click for the charts.
+const ROSE_ZOOM = 8.5, roses = new Map(); // id -> { marker, el }
+let roseFlip = false, roseLoading = false;
+async function loadRoses() {
+  if (roseLoading) return; roseLoading = true;
+  try {
+    const W = STATIONS.list.filter((s) => s.o.wind_speed != null), t = (d) => d.toISOString().slice(0, 16).replace(/[-T:]/g, ''), now = new Date();
+    for (let b = 0; b < W.length; b += 15) {
+      const B = W.slice(b, b + 15), j = await (await fetch(`${SNOWOBS}/timeseries/?token=${SNOWOBS_KEY}&stid=${B.map((s) => s.id).join(',')}&source=nwac&start_date=${t(new Date(now - 24 * 3600e3))}&end_date=${t(now)}&units=default`)).json();
+      for (const r of j.STATION ?? []) { const s = W.find((x) => String(x.id) === String(r.stid)); if (s) s.h24 = r.observations ?? {}; }
+    }
+    drawRoses();
+  } catch (e) { console.warn('roses', e); } finally { roseLoading = false; }
+}
+function roseSVG(s) {
+  const o = s.h24 ?? {}, ws = o.wind_speed ?? [], wd = o.wind_direction ?? [], N = 16, cnt = new Array(N).fill(0), sum = new Array(N).fill(0);
+  let n = 0; ws.forEach((v, i) => { if (v == null || wd[i] == null || v < 1) return; const k = Math.round(wd[i] / (360 / N)) % N; cnt[k]++; sum[k] += v; n++; });
+  const R = 21, r0 = 9, c = 23, max = Math.max(1, ...cnt);
+  let petals = '';
+  for (let k = 0; k < N; k++) {
+    if (!cnt[k]) continue;
+    const len = r0 + (R - r0) * Math.sqrt(cnt[k] / max), a0 = (k * 360 / N - 9.5) * D2R, a1 = (k * 360 / N + 9.5) * D2R;
+    const P = (a, rr) => `${(c + rr * Math.sin(a)).toFixed(1)},${(c - rr * Math.cos(a)).toFixed(1)}`;
+    petals += `<path d="M${P(a0, r0)} L${P(a0, len)} A${len},${len} 0 0 1 ${P(a1, len)} L${P(a1, r0)} Z" fill="${windCol(sum[k] / cnt[k])}" fill-opacity="0.9"/>`;
+  }
+  return `<svg width="46" height="46" viewBox="0 0 46 46"><circle cx="23" cy="23" r="${R}" fill="#070a10" fill-opacity="0.35" stroke="#8e9db2" stroke-opacity="0.35"/>${petals}<circle cx="23" cy="23" r="${r0 - 0.5}" fill="#0b1018" stroke="#2a3647"/></svg>`;
+}
+function roseText(s) { // the temperature, or the new snow, by turns
+  const o = s.o, hs = s.h24?.snow_depth, a = hs?.find((v) => v != null), b = hs ? [...hs].reverse().find((v) => v != null) : null;
+  const snow = a != null && b != null ? Math.round(b - a) : (o.snow_depth_24h != null ? Math.round(o.snow_depth_24h) : null);
+  if (roseFlip && snow != null) return [`${snow > 0 ? '+' : ''}${snow}″`, '#dfe6f2'];
+  return [o.air_temp != null ? `${Math.round(o.air_temp)}°` : '', '#9fd8ff'];
+}
+function drawRoses() {
+  const on = layerState.stations !== false && map.getZoom() >= ROSE_ZOOM;
+  for (const s of STATIONS.list) {
+    if (s.o.wind_speed == null || !s.h24) continue;
+    let R = roses.get(s.id);
+    if (!R) {
+      const el = document.createElement('div'); el.className = 'rose'; el.title = s.name;
+      el.onclick = (e) => { e.stopPropagation(); stationPopup(s.id); };
+      R = { el, marker: new maplibregl.Marker({ element: el }).setLngLat([s.lon, s.lat]) }; roses.set(s.id, R);
+    }
+    R.el.innerHTML = `${roseSVG(s)}<span></span>`; roseLabel(s, R.el);
+    if (on) R.marker.addTo(map); else R.marker.remove();
+  }
+  visible(['st-arrow'], layerState.stations !== false && map.getZoom() < ROSE_ZOOM);
+}
+function roseLabel(s, el) { const [t, col] = roseText(s), sp = el.querySelector('span'); if (sp) { sp.textContent = t; sp.style.color = col; } }
+setInterval(() => { roseFlip = !roseFlip; for (const s of STATIONS.list) { const R = roses.get(s.id); if (R) roseLabel(s, R.el); } }, 3000);
+map.on('zoomend', () => { if (STATIONS.list.length) drawRoses(); });
 // Click a station: its readings and the last 24 hours as small charts (wind and gusts, temperature, snow depth).
 function spark(vals, times, { color, color2 = null, vals2 = null, unit, w = 330, h = 54, zero = false }) {
   const all = [...vals, ...(vals2 ?? [])].filter((v) => v != null); if (!all.length) return '';
@@ -1723,8 +1807,8 @@ const LAYERS = [ // key, label, on, set
   ['routes', 'SKI ROUTES', true, (v) => { SHOW_ROUTES = v; visible(['r-tour', 'r-up', 'r-down', 'r-hit'], v); drawPeaks(); }],
   ['peaks', 'PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
   ['roads', 'ROADS TO TRAILHEADS', true, (v) => visible(['roads', 'closed', 'gates', 'spots', 'drive', 'drive-closed'], v)],
-  ['stations', 'WEATHER STATIONS (NWAC)', true, (v) => visible(['st-dot', 'st-arrow'], v)],
-  ['water', 'WATER', true, (v) => { SHOW_WATER = v; visible(['water'], v); refreshTiles(); }],
+  ['stations', 'WEATHER STATIONS (NWAC)', true, (v) => { visible(['st-dot', 'st-arrow'], v); layerState.stations = v; drawRoses(); }],
+  ['water', 'WATER', true, (v) => { SHOW_WATER = v; visible(['water', 'lake'], v); refreshTiles(); }],
   ['lights', 'CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['borders', 'STATE LINES', true, (v) => visible(['borders'], v)],
   null,
