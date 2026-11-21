@@ -166,6 +166,7 @@ addEventListener('keydown', (e) => {
 // Whatever forecast is saved is used straight away (any age); if it's over 3 hours old a fresh one is fetched in the
 // background and swapped in when it's ready. Only the very first open waits on Open-Meteo.
 let FORCING = null, QDAY = null, NEW24 = null, STORM = null; // the day's grades, and new / storm snow (in) per point and level
+let SURFU = null, SURFV = null, SURF = null; // per point: the day's surface wind (NBM 10 m, km/h toward east/north), and whether there is one
 let MOV = null, WDIR = null, MSPD = null, WINDU = null, WINDV = null; // (MSPD: the wind speed that moved it, km/h) // per point and level: snow the wind moved (0.1 in) and where from (0–255 → 0–360°); per point: the day's ridgetop wind (km/h, east/north, toward)
 let INC = null, SHD = null, HAS = null; // HAS: which points have a forecast (1/0) // the day's light per point and level (9 am–3 pm, 0–255): in cloud, and direct sun (your shadow)
 const FKEY = 'https://ski-map.local/forcing/wa2'; // (wa2: the grid plus the ski spots)
@@ -213,7 +214,7 @@ async function loadForcing(use) {
     for (let p = 0; p < PTS.length; p++) s.F[p] ??= null;
     use(s.F);
     // Stale, saved before the cloud layers were fetched, or without the ski spots: refresh in the background.
-    if (Date.now() - s.at > 3 * 3600e3 || !s.F.find(Boolean)?.rh850 || spotsMissing) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
+    if (Date.now() - s.at > 3 * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.ws10 || spotsMissing) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
       // Say so (the saved forecast stays up): e.g. Open-Meteo's free daily limit, which resets at midnight UTC.
       const age = Math.round((Date.now() - s.at) / 3600e3);
       status(`FORECAST NOT UPDATED (${e.message.toUpperCase()}) · SHOWING THE ONE FROM ${age} HR AGO${s.F.find(Boolean)?.rh850 ? '' : ', WITHOUT LOW CLOUD'}${spotsMissing ? ', GRID ONLY (NO SKI-SPOT FORECASTS YET)' : ''}`);
@@ -229,10 +230,13 @@ function gradesFor(iso) {
   NEW24 = new Uint8Array(PTS.length * NL); STORM = new Uint8Array(PTS.length * NL);
   INC = new Uint8Array(PTS.length * NL); SHD = new Uint8Array(PTS.length * NL).fill(255);
   MOV = new Uint8Array(PTS.length * NL); WDIR = new Uint8Array(PTS.length * NL); MSPD = new Uint8Array(PTS.length * NL); WINDU = new Float32Array(PTS.length * NL); WINDV = new Float32Array(PTS.length * NL);
+  SURFU = new Float32Array(PTS.length); SURFV = new Float32Array(PTS.length); SURF = new Uint8Array(PTS.length);
   PTS.forEach(([lat], p) => {
     const F = FORCING[p]; if (!F) return; // a lowland point: not fetched
     const i0 = F.time.indexOf(`${iso}T00:00`), sun = sunOf(iso, lat);
     if (i0 < 0) return;
+    // The surface wind (NBM, 10 m up), 9 am–3 pm, toward.
+    if (F.ws10) { let su = 0, sv = 0, sn = 0; for (let i = i0 + 9; i <= i0 + 15; i++) { const s = F.ws10[i], d = F.wd10?.[i]; if (s == null || d == null) continue; su -= s * Math.sin(d * D2R); sv -= s * Math.cos(d * D2R); sn++; } if (sn) { SURFU[p] = su / sn; SURFV[p] = sv / sn; SURF[p] = 1; } }
     LEVELS.forEach((ft, l) => {
       const m = ft * FT, b = { ...scoreDay(F, i0, m, m, sun.s), sunS: sun.s };
       // The wind at this height, 9 am–3 pm, for the wind streaks (each spot shows the wind at its own ground height):
@@ -1441,8 +1445,22 @@ function buildWindField() {
     const kx = Math.cos(ll.lat * D2R), d = 0.002, el = map.terrain ? map.terrain.getElevationForLngLatZoom(ll, map.transform.tileZoom) ?? 0 : 0;
     // The wind at this ground's own height (the terrain's height without its display exaggeration), between levels.
     const ex = map.getTerrain()?.exaggeration || 1, fl = clamp((el / ex / FT - L0) / LD, 0, NL - 1.001), lv = Math.floor(fl), wl = fl - lv;
-    let u = 0, v = 0;
-    for (const [p, wt] of gridW(ll.lat, ll.lng)) { const o = p * NL + lv; u += wt * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); v += wt * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl); }
+    let u = 0, v = 0, su = 0, sv = 0, sw = 0;
+    const Wg = gridW(ll.lat, ll.lng);
+    for (const [p, wt] of Wg) {
+      const o = p * NL + lv; u += wt * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); v += wt * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl);
+      if (SURF?.[p]) { su += wt * SURFU[p]; sv += wt * SURFV[p]; sw += wt; }
+    }
+    // The surface wind (NBM, 10 m up) where there is one, shaped by the terrain around (~400 m): sheltered ground (a
+    // valley, below its surroundings) keeps the surface wind, slowed a little more the deeper it sits; exposed ground
+    // (a crest, standing above them) blends toward the free wind at its height.
+    if (sw > 0.5) {
+      su /= sw; sv /= sw;
+      let around = 0, na = 0;
+      for (let k = 0; k < 8; k++) { const ang = k * Math.PI / 4, q = { lng: ll.lng + Math.sin(ang) * 0.0036 / kx, lat: ll.lat + Math.cos(ang) * 0.0036 }; const e2 = map.terrain ? map.terrain.getElevationForLngLatZoom(q, map.transform.tileZoom) : null; if (e2 != null) { around += e2; na++; } }
+      const tpi = na ? (el - around / na) / ex : 0, r = sstep(0, 200, tpi), shelter = 1 - 0.35 * sstep(0, 200, -tpi);
+      u = su * shelter * (1 - r) + u * r; v = sv * shelter * (1 - r) + v * r;
+    }
     const sp = Math.hypot(u, v); if (sp < 1) continue;
     // The wind's direction on screen: this point and one ~200 m downwind, both projected at this point's ground height
     // (projecting the downwind point onto its own ground, a ridge or valley there could flip the arrow on a tilted

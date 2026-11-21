@@ -7,7 +7,7 @@
 // All from Open-Meteo, hourly, in the requested time zone. Locations are fetched in batches; when Open-Meteo says
 // "too many requests" it waits a minute and carries on.
 (() => {
-  const NBM = 'precipitation,cloud_cover,precipitation_probability';
+  const NBM = 'precipitation,cloud_cover,precipitation_probability,wind_speed_10m,wind_direction_10m,wind_gusts_10m'; // (+ the surface wind, 10 m above the ground)
   // (No geopotential heights: the model uses standard ones, 1,450 / 3,000 / 5,600 m. Open-Meteo charges per 10
   // variables and per 14 days, so keeping each request to ≤10 variables keeps the statewide map quick.)
   const PROFILE = 'temperature_850hPa,temperature_700hPa,temperature_500hPa,'
@@ -34,7 +34,8 @@
   }
   // pts: [[lat, lon], ...]. Returns one merged hourly record per point: { time, elevation, P, cloud, pop, fl, t850, t700,
   // t500, z850, z700, z500, ws850, wd850, ws700, wd700, rh925, rh850, rh700, rh600 (%), cl, cm, ch (low/mid/high cloud
-  // %), vis (m) } (arrays; null where nothing has data).
+  // %), vis (m), ws10, wd10, wg10 (NBM surface wind 10 m up, direction from, gusts: km/h) } (arrays; null where nothing
+  // has data).
   async function fetchForcing(pts, { start, end, tz = 'America/Los_Angeles', batch = 50, onProgress, onWait } = {}) {
     const out = new Array(pts.length);
     const span = `&start_date=${start}&end_date=${end}&timezone=${encodeURIComponent(tz)}`;
@@ -56,6 +57,7 @@
           fl: prof('freezing_level_height'), t850: prof('temperature_850hPa'), t700: prof('temperature_700hPa'), t500: prof('temperature_500hPa'),
           z850: [], z700: [], z500: [],
           ws850: prof('wind_speed_850hPa'), wd850: prof('wind_direction_850hPa'), ws700: prof('wind_speed_700hPa'), wd700: prof('wind_direction_700hPa'),
+          ws10: pick([n, 'wind_speed_10m']), wd10: pick([n, 'wind_direction_10m']), wg10: pick([n, 'wind_gusts_10m']),
           rh925: pick([s, 'relative_humidity_925hPa']), rh850: pick([s, 'relative_humidity_850hPa']), rh700: pick([s, 'relative_humidity_700hPa']), rh600: pick([s, 'relative_humidity_600hPa']),
           cl: pick([s, 'cloud_cover_low']), cm: pick([s, 'cloud_cover_mid']), ch: pick([s, 'cloud_cover_high']), vis: pick([s, 'visibility']),
         };
