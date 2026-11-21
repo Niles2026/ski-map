@@ -928,7 +928,9 @@ const map = new maplibregl.Map({
       { id: 'water', type: 'raster', source: 'water', paint: { 'raster-fade-duration': 0 } },
       { id: 'lake', type: 'fill', source: 'lakes', minzoom: 10, paint: { 'fill-color': '#0d213d', 'fill-antialias': true } },
       { id: 'river', type: 'line', source: 'rivers', minzoom: 11, layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#3468a0', 'line-opacity': 0.85, 'line-width': ['*', ['interpolate', ['linear'], ['zoom'], 11, 0.6, 15, 1.6], ['interpolate', ['linear'], ['coalesce', ['get', 'visibilityfilter'], 100000], 100000, 1, 1000000, 1.8, 5000000, 2.8]] } },
+        paint: { 'line-color': '#3468a0', 'line-opacity': 0.85, 'line-width': ['interpolate', ['linear'], ['zoom'], // (zoom has to come first in a MapLibre expression)
+          11, ['*', 0.6, ['interpolate', ['linear'], ['coalesce', ['get', 'visibilityfilter'], 100000], 100000, 1, 1000000, 1.8, 5000000, 2.8]],
+          15, ['*', 1.6, ['interpolate', ['linear'], ['coalesce', ['get', 'visibilityfilter'], 100000], 100000, 1, 1000000, 1.8, 5000000, 2.8]]] } },
       { id: 'avy-terrain', type: 'raster', source: 'avy-t', minzoom: 9, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0, 9.7, 0.7], 'raster-fade-duration': 150 } },
       { id: 'wind-load', type: 'raster', source: 'load-t', minzoom: 10, layout: { visibility: 'none' }, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0, 10.6, 0.9], 'raster-fade-duration': 150 } },
       { id: 'cloud', type: 'raster', source: 'cloud', paint: { 'raster-fade-duration': 200 } },
