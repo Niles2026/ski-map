@@ -137,7 +137,7 @@ void main() {
       }
     }
     float sm = smoothstep(slope.x - 3.0, slope.x + 2.0, sl) * (1.0 - smoothstep(slope.y - 2.0, slope.y + 4.0, sl));
-    float good = smoothstep(0.10, 0.18, Q) * min(cover, 1.0) * sm;   // amber from ~0.15, green from ~0.4
+    float good = smoothstep(0.18, 0.25, Q) * min(cover, 1.0) * sm;   // amber from ~0.22 (fair), green from ~0.4
     float gq = smoothstep(0.32, 0.44, Q);
     vec3 pc = mix(vec3(1.0, 0.69, 0.28), vec3(0.30, 0.92, 0.52), gq);
     good *= mix(0.42, 0.85, gq);                                    // amber a light wash, green stronger: the relief stays readable
@@ -427,7 +427,7 @@ function pick(A, bands, best) {
   if (b.anyWind && b.windKmh >= 35) return { ...r, band: bands[0], c: lee, hw: 90, slope: [15, 30], note: 'sheltered trees, out of the wind' };
   return { ...r, band: b, c: 0, hw: 70, slope: [20, 35], note: 'shaded north aspects keep the older snow' };
 }
-// Every band and aspect graded for the day (0–1; ~0.15 up is amber, ~0.4 up green): the band's snow score, then
+// Every band and aspect graded for the day (0–1; ~0.22 up is amber, ~0.4 up green): the band's snow score, then
 // per aspect — windward faces scoured and lee faces loaded when it blew, south faces crusted by a sunny day, north kept cold.
 // On a day where nothing reaches amber, the best of it is lifted to amber: that's the least bad.
 const angDiff = (a, b) => Math.abs((((a - b) % 360) + 540) % 360 - 180);
@@ -441,7 +441,7 @@ function grade(bands) {
     q.push(clamp(b.score * m, 0, 1));
   }
   const top = Math.max(...q);
-  if (top < 0.16 && top > 0) for (let i = 0; i < q.length; i++) q[i] = q[i] >= top * 0.7 ? 0.2 + 0.08 * (q[i] / top) : 0;
+  if (top < 0.22 && top > 0) for (let i = 0; i < q.length; i++) q[i] = q[i] >= top * 0.75 ? 0.25 + 0.06 * (q[i] / top) : 0;
   return q;
 }
 function circMean(a, wa, b, wb) { const x = Math.sin(a * D2R) * wa + Math.sin(b * D2R) * wb, y = Math.cos(a * D2R) * wa + Math.cos(b * D2R) * wb; return (Math.atan2(x, y) / D2R + 360) % 360; }
@@ -523,6 +523,7 @@ function camAt(T) {
   // The spot sits in the middle of its monitor: the view centre is offset from it by the monitor's position.
   return { ...ph, F, A, side, span, mpp: spanM / W, x: mercX(lon) * WORLD + (0.5 - side) * spanM, y: mercY(lat) * WORLD };
 }
+window.skiDebug = { camAt: (t) => camAt(t), areaLayers, dayLayers, feat: (d) => feat(d) };
 const toScreen = (lat, lon, cam) => [(mercX(lon) * WORLD - cam.x) / cam.mpp + W / 2, (mercY(lat) * WORLD - cam.y) / cam.mpp + H / 2];
 
 // ---------- Sun: a late-November day at 47°N. Rises in the southeast (~122°), peaks ~22° up, sets in the southwest
@@ -722,7 +723,7 @@ function drawRoutes(cam, al) {
   o2.restore();
 }
 // The grade's colour: nothing, amber (least bad / fair), green (good).
-const gradeCol = (v, a = 0.85) => (v >= 0.38 ? css(GREEN, a) : v >= 0.14 ? css(AMBER, a) : 'rgba(220,230,245,0.10)');
+const gradeCol = (v, a = 0.85) => (v >= 0.38 ? css(GREEN, a) : v >= 0.22 ? css(AMBER, a) : 'rgba(220,230,245,0.10)');
 // Aspect rose for the day's band: each of the 8 aspects coloured by its grade.
 function rose(x, y, R, q8) {
   for (let s = 0; s < 8; s++) {
@@ -748,6 +749,12 @@ function gauge(x, y, h, A, b, q) {
 await document.fonts.ready;
 let T = T0, last = performance.now(), paused = false;
 window.__TAURI__?.event?.listen('pause', (e) => { paused = !!e.payload; });
+// Jump to a day (1–12), at its sunrise: Alt+1…9, 0 (10), − (11), = (12). The desktop app registers them system-wide
+// (the wallpaper never has focus); in a browser preview they work when the page has focus.
+const gotoDay = (n) => { if (n >= 1 && n <= NDAYS) { T = INTRO + (n - 1) * DAYLEN + 0.01; last = performance.now(); } };
+window.__TAURI__?.event?.listen('goto-day', (e) => gotoDay(+e.payload));
+const keyDay = { Digit0: 10, Minus: 11, Equal: 12 };
+addEventListener('keydown', (e) => { if (!e.altKey || e.ctrlKey || e.shiftKey) return; const n = keyDay[e.code] ?? (/^Digit[1-9]$/.test(e.code) ? +e.code.slice(5) : 0); if (n) { e.preventDefault(); gotoDay(n); } });
 function frame(now) { try { step(now); } catch (e) { showError(e); } }
 function step(now) {
   if (!STILL) requestAnimationFrame(frame);
