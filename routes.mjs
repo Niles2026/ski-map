@@ -222,6 +222,37 @@ for (const i of used) {
 }
 console.log(`access: ${n} descents with parking, ${used.size} parking places (${[...used].filter((i) => ACCESS[i].kind === 'road').length} nearest-road)`);
 
+// Glacier travel: a descent whose line, or the way up to it (parking → top) or out (bottom → parking), crosses a
+// glacier (OpenStreetMap natural=glacier) is marked; the map adds an hour to its tour (roping up, probing, the slower
+// pace).
+try {
+  const q = `[out:json][timeout:180];(way["natural"="glacier"](${BOX.s},${BOX.w},${BOX.n},${BOX.e});relation["natural"="glacier"](${BOX.s},${BOX.w},${BOX.n},${BOX.e}););out geom;`;
+  let j = null;
+  for (const host of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass-api.de/api/interpreter']) {
+    try { const r = await fetch(host, { method: 'POST', body: `data=${encodeURIComponent(q)}`, headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'ski-map-route-bake/1.0 (glacier outlines for ski route planning)' } }); if (r.ok) { j = await r.json(); break; } } catch { /* next */ }
+    await new Promise((res) => setTimeout(res, 5000));
+  }
+  if (!j) throw new Error('Overpass unreachable');
+  const rings = [];
+  for (const el of j.elements ?? []) {
+    if (el.type === 'way' && el.geometry) rings.push(el.geometry.map((p) => [p.lon, p.lat]));
+    if (el.type === 'relation') for (const m of el.members ?? []) if (m.role !== 'inner' && m.geometry) rings.push(m.geometry.map((p) => [p.lon, p.lat]));
+  }
+  const G = rings.filter((g) => g.length > 3).map((g) => { const xs = g.map((p) => p[0]), ys = g.map((p) => p[1]); return { g, b: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] }; });
+  const inRing = ([lon, lat], ring) => { let c = false; for (let i = 0, k = ring.length - 1; i < ring.length; k = i++) { const [xi, yi] = ring[i], [xk, yk] = ring[k]; if ((yi > lat) !== (yk > lat) && lon < (xk - xi) * (lat - yi) / (yk - yi) + xi) c = !c; } return c; };
+  const onIce = (p) => G.some(({ g, b }) => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && inRing(p, g));
+  const along = (a, b) => { const d = km(a, b), n2 = Math.max(1, Math.ceil(d / 0.1)), out = []; for (let k = 0; k <= n2; k++) out.push([a[0] + (b[0] - a[0]) * k / n2, a[1] + (b[1] - a[1]) * k / n2]); return out; };
+  let ng = 0;
+  for (const r of routes) {
+    if (r.kind !== 'down') continue;
+    const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]);
+    const a = r.acc != null ? ACCESS[r.acc] : null;
+    const line = [...P.flatMap((p, i) => (i ? along(P[i - 1], p) : [p])), ...(a ? [...along([a.lon, a.lat], P[0]), ...along(P[P.length - 1], [a.lon, a.lat])] : [])];
+    if (line.some(onIce)) { r.glacier = true; ng++; }
+  }
+  console.log(`glaciers: ${G.length} outlines; ${ng} descents involve glacier travel`);
+} catch (e) { console.log(`(no glacier check: ${e.message})`); }
+
 const lbl = [...new Map(labels.map((l) => [l[0].toLowerCase(), l])).values()];
 writeFileSync(join(here, 'routes.js'), `window.ROUTES=${JSON.stringify(routes)};\nwindow.ROUTE_LABELS=${JSON.stringify(lbl)};\nwindow.ROUTE_ACCESS=${JSON.stringify(ACCESS.map((a) => [a.name, +a.lat.toFixed(5), +a.lon.toFixed(5), a.z ?? null, a.min ?? null, a.mi ?? null, a.kind]))};\n`);
 const kinds = {}; for (const r of routes) kinds[r.kind] = (kinds[r.kind] || 0) + 1;

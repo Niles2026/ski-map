@@ -61,6 +61,7 @@
   .peak .t { display: inline-block; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 8px solid #f2f5fa; margin-right: 6px; }
   .peak .e { font-weight: 400; color: #aab9cd; margin-left: 6px; letter-spacing: 1px; }
   .peak.big { font-size: 13px; }
+  .tent { filter: drop-shadow(0 0 3px #000) drop-shadow(0 0 6px #000); pointer-events: none; }
   .spotlabel { white-space: nowrap; color: #dccbff; font: italic 500 10px Inter, sans-serif; letter-spacing: 1.2px; text-shadow: 0 0 3px #000, 0 0 8px #000; pointer-events: none; }
   .spotlabel::before { content: ''; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: #c9a2ff; margin-right: 5px; vertical-align: 1px; }
   .maplibregl-popup-content { background: #0e141e; color: #e8eef8; box-shadow: 0 4px 20px #000a; border-radius: 8px; font: 400 12px Inter, sans-serif; letter-spacing: 0.4px; line-height: 1.65; padding: 12px 16px; }
@@ -96,7 +97,8 @@
   <div><i style="background:#ffb048"></i>FAIR</div>
   <div><i style="background:#8f99a8"></i>LOW CLOUD (GROUND IN THE DECK, 9 AM–3 PM) · FLATTENED RELIEF: FLAT LIGHT, NO SHADOW</div>
   <div><i style="background:#dfe6f2"></i>SKIABLE SNOW TODAY (≥20″, NOAA, SHAPED BY TERRAIN)</div>
-  <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI DESCENTS · DOTTED: TRAVERSES, <span style="color:#7fe0d8">APPROACHES AND CLIMBS</span> · CLICK A RUN</div>
+  <div><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>SKI DESCENTS · THIN: TRAVERSES, <span style="color:#7fe0d8">APPROACHES AND CLIMBS</span> · CLICK A RUN</div>
+  <div><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="#f1dfb8" stroke-width="1.8" style="margin:0 7px -2px 0"><path d="M12 4L2.5 20h19z"/><path d="M12 4v16M9 20l3-6 3 6"/></svg>OVERNIGHT: DOESN'T FIT A 4 AM – 8 PM DAY · GLACIER TRAVEL ADDS AN HOUR</div>
   <div class="slopes" id="slopeleg" style="display:none"><i style="background:#f5dc28"></i>27–29° <i style="background:#fa8c1e"></i>30–34° <i style="background:#eb322d"></i>35–45° <i style="background:#aa5ae6"></i>45°+ · SLOPE ANGLE</div>
   <div><i style="background:#ff6b5a;height:3px;margin-bottom:3px"></i>ROAD CLOSED FOR WINTER · <span id="passmode"></span></div>
   <div><i style="background:#f1dfb8;height:3px;margin-bottom:3px"></i>ROADS TO TRAILHEADS · HOVER A TRAILHEAD FOR THE DRIVE FROM SEATTLE</div>
@@ -435,8 +437,9 @@ function paintCore(job) {
       const sh0 = 0.03 + 0.17 * lit * lit;
       let R = 0.027 + 0.58 * sh0, Gc = 0.039 + 0.70 * sh0, B = 0.063 + 0.95 * sh0;
       if (snow) {
-        const dp = depthAt(r, k, e), a = sstep(16, 30, dp) * (0.45 + 0.2 * sstep(30, 80, dp));
-        if (a > 0) { const w = 0.28 + 0.8 * lit; R += (0.80 * w - R) * a; Gc += (0.86 * w - Gc) * a; B += (0.97 * w - B) * a; }
+        // Skiable snow reads as white peaks: strong, and brighter the deeper it is (still shaded by the relief).
+        const dp = depthAt(r, k, e), a = sstep(16, 30, dp) * (0.62 + 0.25 * sstep(30, 80, dp));
+        if (a > 0) { const w = 0.42 + 0.75 * lit; R += (0.86 * w - R) * a; Gc += (0.91 * w - Gc) * a; B += (0.99 * w - B) * a; }
       }
       const sl = Math.atan(Math.hypot(gx, gy)) / D2R;
       if (Q && job.showGrades && sl > s1 && sl < 49 && e > 150) {
@@ -732,7 +735,9 @@ maplibregl.addProtocol('water', async (p) => {
       const i = stack.pop(); piece.push(i); const x = i & 255, y = i >> 8;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx > 255 || yy > 255) continue; const j = yy * 256 + xx; if (K[j] === 2 && !seenS[j]) { seenS[j] = 1; stack.push(j); } }
     }
-    if (piece.length < 15) for (const i of piece) K[i] = 0;
+    // (Also marsh symbols: little tufts, compact however many pixels they have. A stream piece runs 18+ px.)
+    let x0 = 255, x1 = 0, y0 = 255, y1 = 0; for (const i of piece) { const x = i & 255, y = i >> 8; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    if (piece.length < 15 || Math.max(x1 - x0, y1 - y0) < 18) for (const i of piece) K[i] = 0;
   }
   const lake = (x, y) => x >= 0 && y >= 0 && x < 256 && y < 256 && K[y * 256 + x] === 1;
   const near = (x, y, dx, dy) => { for (let s = 1; s <= 9; s++) if (lake(x + dx * s, y + dy * s)) return true; return false; };
@@ -745,24 +750,6 @@ maplibregl.addProtocol('water', async (p) => {
     else d[o + 3] = 0;
   }
   g.putImageData(img, 0, 0);
-  return { data: await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer() };
-});
-// hls:// NASA's Harmonized Landsat Sentinel-2 (30 m, true colour), the last two weeks stacked newest on top: each day's
-// pass only covers a strip, so older days fill in what newer ones don't.
-const HLS_DAYS = Array.from({ length: 16 }, (_, i) => addDays(today, -1 - i));
-const hlsURL = (sat, d, z, x, y) => `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/HLS_${sat}_Nadir_BRDF_Adjusted_Reflectance/default/${d}/GoogleMapsCompatible_Level12/${z}/${y}/${x}.png`;
-maplibregl.addProtocol('hls', async (p, ac) => {
-  const { z, x, y } = tileOf(p.url, 'hls');
-  const cv = new OffscreenCanvas(256, 256), g = cv.getContext('2d', { willReadFrequently: true });
-  g.globalCompositeOperation = 'destination-over'; // each older image goes under what's there
-  const get = (u) => fetch(u).then((r) => (r.ok ? r.blob() : null)).then((b) => (b && b.size > 400 ? createImageBitmap(b) : null)).catch(() => null);
-  for (let i = 0; i < HLS_DAYS.length; i += 4) {
-    gone(ac);
-    const batch = HLS_DAYS.slice(i, i + 4).flatMap((d) => [hlsURL('S30', d, z, x, y), hlsURL('L30', d, z, x, y)]);
-    for (const im of await Promise.all(batch.map(get))) if (im) { g.drawImage(im, 0, 0); im.close(); }
-    const a = g.getImageData(0, 0, 256, 256).data; let n = 0; for (let k = 3; k < a.length; k += 16) if (a[k] > 0) n++;
-    if (n >= 0.995 * a.length / 16) break; // covered
-  }
   return { data: await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer() };
 });
 // lights:// city lights. NASA's Black Marble (VIIRS) says how bright each place glows, but only at ~500 m; zoomed in,
@@ -808,7 +795,9 @@ const TS = (devicePixelRatio || 1) > 1.25 ? 256 : 512;
 let ver = 0;
 const skiURL = () => `ski://{z}/{x}/{y}?v=${ver}`;
 const startZoom = Math.min(Math.log2(innerWidth * 360 / (7.9 * 512)), Math.log2(innerHeight * 360 / (5.4 * 512))) - 0.05;
-const dash = (d) => ({ 'line-dasharray': d });
+// (No dashed lines: on the draped 3D terrain dashes crawl and strobe as the camera moves. Kinds of line differ by
+// colour, width and opacity instead.)
+const dash = () => ({});
 const hov = (a, b) => ['case', ['boolean', ['feature-state', 'hover'], false], a, b];
 const map = new maplibregl.Map({
   container: 'map', attributionControl: false, center: [-120.85, 47.3], zoom: startZoom, pitch: 40, maxPitch: 78, minZoom: 5.5, maxZoom: 17,
@@ -818,7 +807,6 @@ const map = new maplibregl.Map({
       ski: { type: 'raster', tiles: [skiURL()], tileSize: TS, minzoom: 5, maxzoom: 14 },
       dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 16, encoding: 'terrarium' },
       shade: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}.png'], tileSize: 256, minzoom: 9, maxzoom: 16, encoding: 'terrarium' }, // (its own source, as MapLibre wants for hillshade with 3D terrain)
-      hls: { type: 'raster', tiles: ['hls://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 12 },
       slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: TS, minzoom: 9, maxzoom: 16 },
       water: { type: 'raster', tiles: ['water://{z}/{x}/{y}'], tileSize: 256, maxzoom: 16 },
       'avy-t': { type: 'raster', tiles: ['avy://{z}/{x}/{y}?v=0'], tileSize: TS, minzoom: 9, maxzoom: 14 },
@@ -830,6 +818,7 @@ const map = new maplibregl.Map({
       drive: { type: 'geojson', data: EMPTY }, driveClosed: { type: 'geojson', data: EMPTY },
       routes: { type: 'geojson', data: lines(ROUTES.map((r) => co(r.pts)), (i) => ({ kind: ROUTES[i].kind })) },
       sel: { type: 'geojson', data: EMPTY },
+      selAnim: { type: 'geojson', data: EMPTY, lineMetrics: true },
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#070a10' } },
@@ -843,24 +832,25 @@ const map = new maplibregl.Map({
       { id: 'water', type: 'raster', source: 'water', paint: { 'raster-fade-duration': 0 } },
       { id: 'avy-terrain', type: 'raster', source: 'avy-t', minzoom: 9, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0, 9.7, 0.7], 'raster-fade-duration': 150 } },
       { id: 'cloud', type: 'raster', source: 'cloud', paint: { 'raster-fade-duration': 200 } },
-      { id: 'hls', type: 'raster', source: 'hls', layout: { visibility: 'none' }, paint: { 'raster-fade-duration': 250, 'raster-contrast': 0.15 } },
       { id: 'slope', type: 'raster', source: 'slope', layout: { visibility: 'none' }, paint: { 'raster-opacity': 0.5, 'raster-fade-duration': 150 } },
       { id: 'lights', type: 'raster', source: 'lights', paint: { 'raster-opacity': 0.95, 'raster-fade-duration': 0 } },
       { id: 'avy-fill', type: 'fill', source: 'avy', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 9, ['case', ['>', ['get', 'lvl'], 0], 0.16, 0.05], 10, 0.02] } }, // close in, the slopes carry the danger
       { id: 'avy-line', type: 'line', source: 'avy', paint: { 'line-color': ['get', 'col'], 'line-width': 1.4, 'line-opacity': 0.8, ...dash([3, 3]) } },
-      { id: 'borders', type: 'line', source: 'borders', paint: { 'line-color': '#c9d3e0', 'line-width': 1.3, 'line-opacity': 0.6, ...dash([5, 4]) } },
+      { id: 'borders', type: 'line', source: 'borders', paint: { 'line-color': '#c9d3e0', 'line-width': 0.9, 'line-opacity': 0.4, ...dash([5, 4]) } },
       { id: 'roads', type: 'line', source: 'roads', layout: { 'line-join': 'round' }, paint: { 'line-color': '#f1dfb8', 'line-width': 1.8, 'line-opacity': 0.8 } },
       { id: 'closed', type: 'line', source: 'closed', paint: { 'line-color': '#ff6b5a', 'line-width': 2.2, 'line-opacity': 0.8, ...dash([3, 3]) } },
       { id: 'drive', type: 'line', source: 'drive', layout: { 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 3, 'line-opacity': 0.85 } },
       { id: 'drive-closed', type: 'line', source: 'driveClosed', paint: { 'line-color': '#ff6b5a', 'line-width': 4, 'line-opacity': 0.95, ...dash([2, 1.5]) } },
       { id: 'r-tour', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'tour'], layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': hov('#e2ccff', '#c9a2ff'), 'line-width': hov(3, 1.5), 'line-opacity': hov(1, 0.6), ...dash([0.1, 3]) } },
+        paint: { 'line-color': hov('#e2ccff', '#a98bd6'), 'line-width': hov(3, 1.1), 'line-opacity': hov(1, 0.45), ...dash([0.1, 3]) } },
       { id: 'r-up', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'up'], layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': hov('#c4fff9', '#7fe0d8'), 'line-width': hov(3, 1.5), 'line-opacity': hov(1, 0.65), ...dash([0.1, 3]) } },
+        paint: { 'line-color': hov('#c4fff9', '#7fe0d8'), 'line-width': hov(3, 1.1), 'line-opacity': hov(1, 0.5), ...dash([0.1, 3]) } },
       { id: 'r-down', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'down'], layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': hov('#e2ccff', '#c9a2ff'), 'line-width': hov(4.2, 2.2), 'line-opacity': hov(1, 0.9) } },
       { id: 'sel-glow', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 10, 'line-opacity': 0.25, 'line-blur': 4 } },
-      { id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 3.2 } },
+      { id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 3.2, 'line-opacity': 0.55 } },
+      { id: 'sel-anim', type: 'line', source: 'selAnim', layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-width': 6, 'line-blur': 1, 'line-gradient': ['interpolate', ['linear'], ['line-progress'], 0, 'rgba(255,255,255,0)', 0.75, 'rgba(255,240,200,0.65)', 1, 'rgba(255,255,255,1)'] } },
       { id: 'r-hit', type: 'line', source: 'routes', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 14, 'line-opacity': 0 } },
       { id: 'gates', type: 'circle', source: 'gates', paint: { 'circle-radius': 4.5, 'circle-color': '#ff6b5a', 'circle-stroke-color': '#ff6b5a', 'circle-stroke-width': 2 } },
       { id: 'spots', type: 'circle', source: 'spots', paint: { 'circle-radius': 5, 'circle-color': '#070a10', 'circle-stroke-width': 2, 'circle-stroke-color': ['get', 'col'] } },
@@ -868,7 +858,7 @@ const map = new maplibregl.Map({
   },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
-map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Imagery NASA HLS · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Avalanche NWAC · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Lights NASA Black Marble, streets Esri · Routing OSRM' }), 'bottom-right');
+map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Avalanche NWAC · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Lights NASA Black Marble, streets Esri · Routing OSRM' }), 'bottom-right');
 const TERRAIN = { source: 'dem', exaggeration: 1.4 };
 // MapLibre 4 freezes the ground height under the camera during a flight and can leave it frozen when the flight is
 // cut short (a drag, a scroll): the camera then sits under the mountain. Unfreeze once moving stops.
@@ -1007,7 +997,8 @@ map.on('mousemove', 'r-hit', (e) => {
   const f = e.features[0]; if (!f) return;
   if (hoverId !== f.id) { unhover(); hoverId = f.id; map.setFeatureState({ source: 'routes', id: f.id }, { hover: true }); }
   const r = ROUTES[f.id]; pointer(true);
-  tip.setLngLat(e.lngLat).setHTML(`<b>${r.name.toUpperCase()}</b><br><span style="color:#aab9cd">${KIND_LABEL[r.kind] ?? 'ROUTE'} · ${r.src}</span>`).addTo(map);
+  const pl = r.kind === 'down' && r.acc != null ? dayPlan(r, day) : null;
+  tip.setLngLat(e.lngLat).setHTML(`<b>${pl && !pl.fits ? `${TENT(14)} ` : ''}${r.name.toUpperCase()}</b><br><span style="color:#aab9cd">${KIND_LABEL[r.kind] ?? 'ROUTE'} · ${r.src}${pl && !pl.fits ? ' · OVERNIGHT' : ''}${r.glacier ? ' · GLACIER' : ''}</span>`).addTo(map);
 });
 map.on('mouseleave', 'r-hit', () => { unhover(); pointer(false); tip.remove(); });
 
@@ -1131,7 +1122,7 @@ function dayPlan(r, iso) {
   const c = a[6] === 'trailhead' ? closureOf(a[0]) : null;
   if (c) { const rr = reroute(c, a[0]); drive = rr.gate.min; extraKm = rr.mi * 1.609; via = rr.gate.name; }
   const up = (r.app + extraKm + r.gain / 100) / 4, down = (r.len + (r.zt - r.zb) / 100) / 10, out = (r.exit + extraKm + r.exitGain / 100) / 4;
-  const tour = up + down + out + 0.5, dh = drive / 60;
+  const tour = up + down + out + 0.5 + (r.glacier ? 1 : 0), dh = drive / 60; // glacier travel: an hour more (roping up, the slower pace)
   const lat = r.pts[1], lon = r.pts[0], sun = sunTimes(iso, lat, lon);
   const start = Math.max(4 + dh, sun.rise - 0.5), finish = start + tour, home = finish + dh;
   const fits = finish <= sun.set + 0.25 && home <= 20;
@@ -1160,13 +1151,15 @@ const SNOW_ICON = {
   firm: '<path d="M12 3l8 5v8l-8 5-8-5V8z"/>',
 };
 const GOOD = '#4deb85', OKC = '#ffb048', BAD = '#ff6b5a', DIM = '#8e9db2';
+// A tent: a run that doesn't fit a 4 am – 8 pm day from Seattle (an overnight).
+const TENT = (size = 18, col = 'currentColor') => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="${col}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M12 4L2.5 20h19z"/><path d="M12 4v16M9 20l3-6 3 6"/></svg>`;
 const panel = document.createElement('div'); panel.id = 'best'; document.body.append(panel);
 let bestShown = null, SEL = null;
 const dayTag = () => `${document.getElementById('wd').textContent.slice(0, 3)} ${document.getElementById('md').textContent}`;
 function card(r, plan, s, head, foot) {
   const stat = (label, value, c) => `<div class="st"><span>${label}</span><b style="color:${c}">${value}</b></div>`;
   let h = `<div class="bh"><span>${head}</span>${SEL ? '<span class="x" title="Close (Esc)">×</span>' : ''}</div>
-    <div class="bn">${r.name.toUpperCase()}</div><div class="bs">${SEL ? `${KIND_LABEL[r.kind] ?? 'ROUTE'} · ` : ''}${r.src}${plan?.closed ? ' · <span style="color:#ff9d90">VIA WINTER GATE</span>' : ''}</div>`;
+    <div class="bn">${plan && !plan.fits ? `${TENT(20, '#f1dfb8')} ` : ''}${r.name.toUpperCase()}</div><div class="bs">${SEL ? `${KIND_LABEL[r.kind] ?? 'ROUTE'} · ` : ''}${r.src}${plan?.closed ? ' · <span style="color:#ff9d90">VIA WINTER GATE</span>' : ''}${r.glacier ? ' · <span style="color:#9fd3ff">GLACIER TRAVEL (+1 HR)</span>' : ''}</div>`;
   if (SEL && r.info) h += `<div class="bi">${r.info}</div>`;
   if (s) {
     const Wr = gridW(s.lat, s.lon), p = Wr.length ? Wr.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : 0; // the point that counts most there
@@ -1192,7 +1185,8 @@ function card(r, plan, s, head, foot) {
       ${stat('DRIVE EACH WAY', plan ? hm(plan.drive) : '–', plan ? (plan.drive < 120 ? GOOD : plan.drive < 180 ? OKC : BAD) : DIM)}
     </div>${s.danger != null ? `<div class="bf" style="font-size:10px;color:${probs.length ? '#ffb048' : '#8e9db2'}">${probs.length ? `ON ITS ASPECT (${comp(r.aspect)}) AND ELEVATION: ${probs.map((q) => `${q.name.toUpperCase()} (${(q.likelihood || '').toUpperCase()})`).join(', ')}` : `NO FORECAST AVALANCHE PROBLEM ON ITS ASPECT (${comp(r.aspect)}) AND ELEVATION`}${AVY_SAMPLE ? ` · ${sampleTag()}` : ''}</div>` : ''}`;
   } else if (r.zt != null) h += `<div class="bf">${FORCING ? '' : 'FORECAST LOADING'}</div>`;
-  if (plan) h += `<div class="times"><div><span>LEAVE SEATTLE</span><b>${fmtT(plan.depart)}</b></div><div><span>SKIING</span><b>${fmtT(plan.start)} – ${fmtT(plan.finish)}</b></div><div><span>HOME</span><b style="${plan.fits ? '' : `color:${BAD}`}">${fmtT(plan.home)}</b></div></div>`;
+  if (plan && !plan.fits) h += `<div class="times" style="align-items:center;justify-content:flex-start;gap:10px;color:#f1dfb8">${TENT(22)}<span style="color:#f1dfb8;font-size:10px">OVERNIGHT: ${plan.tour.toFixed(1)} HR OF TOURING DOESN'T FIT A 4 AM – 8 PM DAY</span></div>`;
+  else if (plan) h += `<div class="times"><div><span>LEAVE SEATTLE</span><b>${fmtT(plan.depart)}</b></div><div><span>SKIING</span><b>${fmtT(plan.start)} – ${fmtT(plan.finish)}</b></div><div><span>HOME</span><b style="${plan.fits ? '' : `color:${BAD}`}">${fmtT(plan.home)}</b></div></div>`;
   return `${h}<div class="bf">${foot}</div>`;
 }
 function bestRun() {
@@ -1213,7 +1207,7 @@ function showCard() {
   panel.classList.toggle('sel', !!SEL);
   if (SEL) {
     const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day);
-    const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', plan && !plan.fits ? `<span style="color:${BAD}">DOESN'T FIT A 4 AM – 8 PM DAY</span>` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
+    const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
     panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot);
   } else if (bestShown) {
     const { r, plan, s, n } = bestShown;
@@ -1230,6 +1224,7 @@ panel.onclick = () => { const r = SEL ?? bestShown?.r; if (r) selectRun(r); };
 // fly-by: the camera comes in facing the slope, then pans down the run while slowly swinging round. Any drag, scroll
 // or click on the map stops it.
 let tour = null;
+let runAnim = null;
 const stopTour = () => { tour = null; };
 for (const ev of ['mousedown', 'wheel', 'touchstart']) document.getElementById('map').addEventListener(ev, stopTour, { passive: true });
 function selectRun(r) {
@@ -1242,6 +1237,22 @@ function selectRun(r) {
   const total = Math.max(Ls[Ls.length - 1], 1), lat = P[0][1];
   const at = (d) => { d = clamp(d, 0, total); let i = 1; while (i < Ls.length - 1 && Ls[i] < d) i++; const u = (d - Ls[i - 1]) / Math.max(1e-6, Ls[i] - Ls[i - 1]); return [P[i - 1][0] + (P[i][0] - P[i - 1][0]) * u, P[i - 1][1] + (P[i][1] - P[i - 1][1]) * u]; };
   const smooth = (d) => { let x = 0, y = 0; for (let k = -4; k <= 4; k++) { const q = at(d + k * total * 0.025); x += q[0]; y += q[1]; } return [x / 9, y / 9]; };
+  // The run skied: a bright streak with a fading tail runs top to bottom, over and over, while it's selected.
+  const atok = runAnim = {}, AT = clamp(total / 250, 2.5, 8) * 1000, a0 = performance.now(); let last = 0;
+  const astep = (now) => {
+    if (runAnim !== atok) { setData('selAnim', EMPTY); return; }
+    if (now - last > 30) {
+      last = now; const ph = ((now - a0) % (AT + 700)) / AT;
+      if (ph > 1) setData('selAnim', EMPTY);
+      else {
+        const d = ph * total, d0 = Math.max(0, d - total * 0.2), seg = [at(d0)];
+        for (let i = 1; i < P.length - 1; i++) if (Ls[i] > d0 && Ls[i] < d) seg.push(P[i]);
+        seg.push(at(d)); setData('selAnim', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: seg } }] });
+      }
+    }
+    requestAnimationFrame(astep);
+  };
+  requestAnimationFrame(astep);
   // Facing the slope: a descent's aspect is the way it faces, so the camera looks the opposite way; other lines are
   // followed along their length.
   const dir = (Math.atan2((P[P.length - 1][0] - P[0][0]) * Math.cos(lat * D2R), P[P.length - 1][1] - P[0][1]) / D2R + 360) % 360;
@@ -1265,7 +1276,7 @@ function selectRun(r) {
 }
 function clearRun() {
   if (!SEL) return;
-  stopTour(); SEL = null; setLine('sel', null);
+  stopTour(); SEL = null; runAnim = null; setLine('sel', null);
   if (map.getTerrain()) map.setTerrain(TERRAIN);
   showCard();
 }
@@ -1281,7 +1292,6 @@ const LAYERS = [ // key, label, on, set
   ['avy', 'AVALANCHE FORECAST (NWAC)', false, (v) => { SHOW_AVY = v; visible(['avy-fill', 'avy-line', 'avy-terrain'], v); }],
   ['sample', `SAMPLE AVALANCHE FORECAST (${sampleDate})`, false, (v) => { AVY_SAMPLE = v; if (v && !AVY.geo) status('NWAC ZONES NOT LOADED (OFFLINE?)'); avyRefresh(); bestRun(); popup.remove(); }],
   ['slope', 'SLOPE ANGLE', false, (v) => { visible(['slope'], v); document.getElementById('slopeleg').style.display = v ? '' : 'none'; }],
-  ['sat', 'SATELLITE (LAST 2 WEEKS, NASA)', false, (v) => visible(['hls'], v)],
   null,
   ['routes', 'SKI ROUTES', true, (v) => { SHOW_ROUTES = v; visible(['r-tour', 'r-up', 'r-down', 'r-hit'], v); drawPeaks(); }],
   ['peaks', 'PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
@@ -1294,9 +1304,9 @@ const LAYERS = [ // key, label, on, set
   ['3d', '3D TERRAIN', true, (v) => { if (v) { map.setTerrain(TERRAIN); if (map.getPitch() < 20) map.easeTo({ pitch: 50 }); } else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0 }); } }],
 ];
 const VIEWS = {
-  ski: { label: 'SKI QUALITY', set: { grades: true, snow: true, cloud: false, avy: false, slope: false, sat: false } },
-  vis: { label: 'VISIBILITY', set: { grades: false, snow: true, cloud: true, avy: false, slope: false, sat: false } },
-  avy: { label: 'AVALANCHE', set: { grades: false, snow: false, cloud: false, avy: true, slope: false, sat: false } },
+  ski: { label: 'SKI QUALITY', set: { grades: true, snow: true, cloud: false, avy: false, slope: false } },
+  vis: { label: 'VISIBILITY', set: { grades: false, snow: true, cloud: true, avy: false, slope: false } },
+  avy: { label: 'AVALANCHE', set: { grades: false, snow: false, cloud: false, avy: true, slope: false } },
 };
 const layerState = Object.fromEntries(LAYERS.filter(Boolean).map(([k, , on]) => [k, on])), boxes = {};
 function setLayer(k, v) {
@@ -1366,6 +1376,16 @@ function drawPeaks() {
     if (!free(box)) continue;
     boxes.push(box);
     peakMarkers.push(label(lon, lat, `<div class="spotlabel">${n.toUpperCase()}</div>`, [-3, -5]));
+  }
+  // Overnights: a tent at the top of each run that doesn't fit a day trip that day (from zoom 10, at most 40).
+  if (map.getZoom() >= 10 && SHOW_ROUTES) {
+    let nt = 0;
+    for (const r of ROUTES) {
+      if (nt >= 40 || r.kind !== 'down' || r.acc == null) continue;
+      const p = onScreen(r.pts[0], r.pts[1]); if (!p) continue;
+      const pl = dayPlan(r, day); if (!pl || pl.fits) continue;
+      nt++; peakMarkers.push(label(r.pts[0], r.pts[1], `<div class="tent" title="">${TENT(16, '#f1dfb8')}</div>`, [-8, -16]));
+    }
   }
 }
 map.on('moveend', () => { clearTimeout(peakT); peakT = setTimeout(drawPeaks, tour ? 600 : 120); });
