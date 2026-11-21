@@ -943,11 +943,19 @@ const map = new maplibregl.Map({
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
 map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Avalanche NWAC · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Lights NASA Black Marble, streets Esri · Routing OSRM' }), 'bottom-right');
 const TERRAIN = { source: 'dem', exaggeration: 1.4 };
+// Height exaggeration by zoom: 1.4× for the statewide view (the range reads as mountains), easing to true scale
+// close in (at 1.4× a peak like Little Tahoma turned into a needle). Applied when the view settles.
+const exagAt = (z) => 1.4 - 0.4 * clamp((z - 9) / 4, 0, 1);
+const terrainNow = () => ({ ...TERRAIN, exaggeration: +exagAt(map.getZoom()).toFixed(2) });
+map.on('moveend', () => {
+  const t = map.getTerrain(); if (!t || tour) return;
+  const want = exagAt(map.getZoom()); if (Math.abs((t.exaggeration ?? 1) - want) > 0.04) map.setTerrain(terrainNow());
+});
 // MapLibre 4 freezes the ground height under the camera during a flight and can leave it frozen when the flight is
 // cut short (a drag, a scroll): the camera then sits under the mountain. Unfreeze once moving stops.
 map.on('moveend', () => setTimeout(() => { if (map._elevationFreeze && !map.isMoving()) { map._elevationFreeze = false; map.triggerRepaint(); } }, 0));
 let ready = false;
-map.on('load', () => { ready = true; map.setTerrain(TERRAIN); drawContext(); avyRefresh(); drawPeaks(); haze(); });
+map.on('load', () => { ready = true; map.setTerrain(terrainNow()); drawContext(); avyRefresh(); drawPeaks(); haze(); });
 // Atmospheric haze in 3D: clear near you, a blue-grey veil thickening toward the horizon, which melts into a dark sky
 // (the distant, coarse tiles fade out instead of popping in at the edge).
 function haze() {
@@ -1356,7 +1364,7 @@ function selectRun(r) {
   const b0 = (r.aspect != null ? r.aspect + 180 : dir) - 20;
   const zoom = clamp(Math.log2(WORLD * Math.cos(lat * D2R) * 0.3 * Math.min(innerWidth, innerHeight) / (512 * total)), 11.5, 14.3);
   const tok = tour = {};
-  map.setTerrain({ ...TERRAIN, exaggeration: 1.1 }); // true-ish proportions close in (1.4 is for the overview)
+  map.setTerrain({ ...TERRAIN, exaggeration: 1.05 }); // close to true proportions for the fly-by
   // Tours, traverses and long lines (a circumnavigation): the camera follows the dot along the route at a steady pace
   // (~0.5 km a second, 20 s – 2 min in all). Calm on purpose: it tracks a smoothed line (~1 km wide, so switchbacks don't
   // swing it) and turns slowly toward the general way ahead (~2.5 km on); the dot moves within a steady view.
@@ -1400,7 +1408,7 @@ function selectRun(r) {
 function clearRun() {
   if (!SEL) return;
   stopTour(); SEL = null; runAnim = null; setLine('sel', null); setData('selDot', EMPTY);
-  if (map.getTerrain()) map.setTerrain(TERRAIN);
+  if (map.getTerrain()) map.setTerrain(terrainNow());
   showCard();
 }
 
@@ -1484,7 +1492,7 @@ const LAYERS = [ // key, label, on, set
   ['borders', 'STATE LINES', true, (v) => visible(['borders'], v)],
   null,
   ['lidar', 'LIDAR RELIEF CLOSE IN', true, (v) => { LIDAR_ON = v; visible(['shade'], v); refreshTiles(); }],
-  ['3d', '3D TERRAIN', true, (v) => { if (v) { map.setTerrain(TERRAIN); if (map.getPitch() < 20) map.easeTo({ pitch: 50 }); } else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0 }); } }],
+  ['3d', '3D TERRAIN', true, (v) => { if (v) { map.setTerrain(terrainNow()); if (map.getPitch() < 20) map.easeTo({ pitch: 50 }); } else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0 }); } }],
 ];
 const VIEWS = {
   ski: { label: 'SKI QUALITY', set: { grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
