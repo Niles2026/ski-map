@@ -1186,7 +1186,7 @@ function card(r, plan, s, head, foot) {
     const Wr = gridW(s.lat, s.lon), p = Wr.length ? Wr.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : 0; // the point that counts most there
     const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1, sun = sunOf(day, s.lat);
     const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null;
-    const st = b ? SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0 }) : null; // the surface on this run's aspect, aged
+    const st = b ? SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }) : null; // the surface on this run's aspect, aged
     const ty = b ? snowType(b, s.zmid, st) : { key: 'firm', label: 'UNKNOWN' };
     const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid) : null;
     const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
@@ -1459,9 +1459,12 @@ map.on('click', async (ev) => {
         + (sl < 22 ? ' <span style="color:#8e9db2">(gentler than 22°: not shaded)</span>' : sl > 45 ? ' <span style="color:#8e9db2">(steeper than 45°: not shaded)</span>' : '');
       const inch = (v) => (v < 1 ? 'trace' : `${Math.round(v)}"`);
       const rsu = b.rsu < -1.5 ? ' · right-side-up' : b.rsu > 1.5 ? ' · upside-down' : '';
-      const st = SkiModel.ageSnow(F, i0 + 11, e, { az, slope: clamp(sl, 5, 50), lat, lon: lng, dayStart: i0 }), ty = SkiModel.snowType(b, e, st);
+      // How far below the nearest crest (highest ground within ~500 m) this spot is: wind loads most just below ridges.
+      let crest = e; for (let a = 0; a < 16; a++) for (let rr = 15; rr <= 500; rr += 60) { const qx = Math.round(px + Math.cos(a * Math.PI / 8) * rr / cell), qy = Math.round(py + Math.sin(a * Math.PI / 8) * rr / cell); if (qx >= 0 && qy >= 0 && qx < 256 && qy < 256) crest = Math.max(crest, E[qy * 256 + qx]); }
+      const st = SkiModel.ageSnow(F, i0 + 11, e, { az, slope: clamp(sl, 5, 50), lat, lon: lng, dayStart: i0, ridgeDrop: crest - e }), ty = SkiModel.snowType(b, e, st);
       body += `${lbl} (${Math.round(q * 100)}) · <b>${ty.label}</b><br>${inch(b.depthIn)} in 24 hr · ${inch(b.stormIn)} storm total · SLR ${b.slr}:1 (${b.dens}%)${rsu}`
-        + `${st.recentIn >= 1 ? ` · ${inch(st.recentIn)} loose on top (${Math.round(st.rho)} kg/m³)` : ''}<br>`
+        + `${st.recentIn >= 1 ? ` · ${inch(st.recentIn)} loose on top (${Math.round(st.rho)} kg/m³)` : ''}`
+        + `${st.movedIn >= 0.5 ? ` · wind moved ~${Math.round(st.movedIn)}" from ${comp(st.windFrom)}${st.loadIn >= 0.5 ? `, ~${Math.round(st.loadIn)}" deposited here` : st.scourIn >= 0.5 ? `, ~${Math.round(st.scourIn)}" stripped here` : ''} (${Math.round(crest - e)} m below the crest)` : ''}<br>`
         + `${b.rain > 0.2 ? `rain ${b.rain.toFixed(1)} mm · ` : ''}wind from ${comp(b.windFrom)} ${Math.round(b.windKmh * 0.621)} mph · cloud ${Math.round(b.cloud)}%`
         + `${b.daySnowLine > 0 ? ` · snow line ${Math.round((b.daySnowLine) / FT / 100) * 100} ft by day` : ''}<br>`
         + (Lt ? lightHTML(Lt) : '')

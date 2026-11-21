@@ -208,7 +208,10 @@ for (const r of routes) {
     const app = km([a.lon, a.lat], top) * 1.25, exit = km(bot, [a.lon, a.lat]) * 1.2;
     const dx = km(top, bot) * 1000, slope = Math.atan2(Math.max(0, zt - zb), Math.max(1, len * 1000)) * 180 / Math.PI;
     const aspect = (Math.atan2((bot[0] - top[0]) * Math.cos(top[1] * Math.PI / 180), bot[1] - top[1]) * 180 / Math.PI + 360) % 360;
-    Object.assign(r, { acc: best, zt: Math.round(zt), zb: Math.round(zb), len: +len.toFixed(2), slope: Math.round(slope), aspect: Math.round(aspect),
+    // How far the run's top is below the nearest crest (highest ground within ~500 m): wind loads most just below ridges.
+    let crest = zt;
+    for (let k = 0; k < 16; k++) for (const rr of [0.1, 0.25, 0.5]) { const dx = Math.cos(k * Math.PI / 8) * rr / (111.32 * Math.cos(top[1] * Math.PI / 180)), dy = Math.sin(k * Math.PI / 8) * rr / 111.32; crest = Math.max(crest, await elevAt(top[0] + dx, top[1] + dy)); }
+    Object.assign(r, { ridge: Math.round(crest - zt), acc: best, zt: Math.round(zt), zb: Math.round(zb), len: +len.toFixed(2), slope: Math.round(slope), aspect: Math.round(aspect),
       app: +app.toFixed(2), gain: Math.round(Math.max(0, zt - a.z)), exit: +exit.toFixed(2), exitGain: Math.round(Math.max(0, a.z - zb)) });
     void dx; n++;
   } catch (e) { console.log(`  ${r.name}: ${e.message}`); }

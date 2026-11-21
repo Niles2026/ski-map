@@ -66,10 +66,20 @@
     const az = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(ph) - Math.tan(dec) * Math.cos(ph)) / D2R + 180;
     return { alt: alt / D2R, az };
   }
+  // Wind: the snow it moves each hour grows with the cube of how far it blows past the speed that lifts the surface
+  // snow (~25 km/h for fresh snow, more as it settles: ~50 km/h at 200 kg/m³), as much as there is loose snow to take.
+  // Where it lands depends on the terrain (opt.ridgeDrop: metres below the nearest crest within ~500 m; below
+  // treeline the trees catch most of it): `exposure` 0–1 scales how much a slope gets scoured or loaded.
+  function exposureOf(z, ridgeDrop) {
+    const ridge = ridgeDrop == null ? 0.6 : clamp(1 - ridgeDrop / 250, 0.15, 1); // just below a crest: most; far down: little
+    const ft = z / FT_M, trees = ft < 4500 ? 0.35 : ft < 5500 ? 0.35 + 0.65 * (ft - 4500) / 1000 : 1;
+    return ridge * trees;
+  }
+  const FT_M = 0.3048;
   function ageSnow(F, iEnd, z, opt = {}) {
-    const { az = null, slope = 30, lat = 47.5, lon = -121.5, dayStart = iEnd - 11 } = opt;
+    const { az = null, slope = 30, lat = 47.5, lon = -121.5, dayStart = iEnd - 11, ridgeDrop = null } = opt;
     const sl = slope * D2R, n = az == null ? null : [Math.sin(sl) * Math.sin(az * D2R), Math.sin(sl) * Math.cos(az * D2R), Math.cos(sl)];
-    let water = 0, rho = 100, ageH = 999, crust = false, moist = 0, windH = 0, wu = 0, wv = 0, softens = false;
+    let water = 0, rho = 100, ageH = 999, crust = false, moist = 0, windH = 0, wu = 0, wv = 0, softens = false, moved = 0;
     for (let i = Math.max(0, iEnd - 120); i <= Math.max(iEnd, dayStart + 15); i++) {
       if (F.P[i] === undefined) break;
       const L = levels(F, i); if (!L) continue;
@@ -79,18 +89,31 @@
       if (i > iEnd) { if (i >= dayStart + 9 && heat > 0.5 && water > 0) softens = true; continue; } // (later in the day: only whether it softens)
       if (s > 0.05) {
         const k = kuchera(L, z), cm = s * k / 10;
-        if (crust && cm >= 3) { crust = false; water = 0; windH = 0; wu = wv = 0; } // a new layer on the buried crust
+        if (crust && cm >= 3) { crust = false; water = 0; windH = 0; wu = wv = 0; moved = 0; } // a new layer on the buried crust
         rho = water + s > 0 ? (rho * water + (1000 / k) * s) / (water + s) : 1000 / k; water += s;
         if (cm >= 0.5) ageH = 0; else ageH++;
       } else ageH++;
       if (water <= 0) continue;
       rho += (350 - rho) * 0.006 * Math.exp(0.12 * Math.min(T, 0));               // settling
-      const w = windAt(F, i, z); if (w) { const sp = Math.hypot(w[0], w[1]); if (sp >= 30 && rho < 220) { windH++; wu += w[0]; wv += w[1]; rho = Math.min(350, rho + 4); } }
+      const w = windAt(F, i, z);
+      if (w && !crust) {
+        const sp = Math.hypot(w[0], w[1]), ut = clamp(25 + 0.25 * (rho - 100), 25, 60); // km/h that lifts this snow
+        if (sp > ut) {
+          const loose = water / Math.max(rho, 50) * 100, cm = Math.min(loose * 0.25, 1e-5 * (sp ** 3 - ut ** 3)); // cm of snow moved this hour
+          moved += cm; windH++; wu += w[0] * cm; wv += w[1] * cm; rho = Math.min(350, rho + 3 + cm * 4); // (drifted snow packs denser)
+        }
+      }
       if (r > 0.3) moist = 6;                                                       // rain on it
       if (heat > 0.5) { moist = Math.min(6, moist + 1); rho = Math.min(450, rho + 3); if (i >= dayStart + 9 && i <= dayStart + 15) softens = true; }
       else if (moist > 0 && heat < -1) { crust = true; moist = 0; }                 // refroze: a crust
     }
-    return { az, recentIn: water / Math.max(rho, 50) * 100 / 2.54, rho, ageH, crust, moist: moist > 0, windH, windFrom: windH ? (Math.atan2(wu, wv) / D2R + 360) % 360 : null, softens };
+    // Snow moved past this slope, and what the terrain does with it: lee slopes gain it (loaded), windward ones lose it.
+    const exposure = exposureOf(z, ridgeDrop), windFrom = moved > 0.05 ? (Math.atan2(wu, wv) / D2R + 360) % 360 : null;
+    const facing = windFrom == null || az == null ? 90 : angDiff(az, windFrom); // <60 windward, >120 lee
+    const lee = facing > 120 ? 1 : facing > 60 ? (facing - 60) / 60 * 0.6 : 0, windward = facing < 60 ? 1 : 0;
+    const loadIn = moved * exposure * lee / 2.54, scourIn = moved * exposure * windward / 2.54;
+    const recentIn = Math.max(0, water / Math.max(rho, 50) * 100 / 2.54 - scourIn * 0.8);
+    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, exposure, facing, loadIn, scourIn, softens };
   }
 
   // One location, one elevation band (lo–hi, m), one day (i0: that day's midnight in the hourly series).
@@ -180,10 +203,12 @@
     if (st) {
       const days = st.ageH < 999 ? Math.max(1, Math.round(st.ageH / 24)) : null, old = days ? `, ${days} DAY${days > 1 ? 'S' : ''} OLD` : '';
       if (st.crust) return st.softens ? { key: 'corn', label: 'MELT-FREEZE CRUST, SOFTENS MIDDAY' } : { key: 'crust', label: 'MELT-FREEZE CRUST' };
-      if (st.windH >= 4 && st.recentIn >= 1) {
-        const d = st.windFrom == null || st.az == null ? 90 : angDiff(st.az, st.windFrom);
-        return d < 60 ? { key: 'wind', label: 'WIND-SCOURED, PACKED' } : d > 120 ? { key: 'wind', label: 'WIND-LOADED (SLAB)' } : { key: 'wind', label: 'WIND-AFFECTED' };
-      }
+      // Wind, by how much snow it moved here (inches, after the terrain's share): loaded lee slopes (a slab likely when
+      // it's a lot), scoured windward ones, cross-loaded sides.
+      if (st.loadIn >= 6) return { key: 'wind', label: 'WIND-LOADED, SLAB LIKELY' };
+      if (st.loadIn >= 2) return { key: 'wind', label: 'WIND-LOADED' };
+      if (st.scourIn >= 1.5) return { key: 'wind', label: 'WIND-SCOURED, PACKED' };
+      if (st.facing >= 60 && st.facing <= 120 && st.movedIn * st.exposure >= 2) return { key: 'wind', label: 'WIND-AFFECTED (CROSS-LOADED)' };
       if (st.recentIn >= 2) {
         if ((st.moist || st.softens) && st.rho >= 170) return { key: 'heavy', label: 'WET, HEAVY SNOW' };
         if (st.softens) return { key: 'crust', label: 'POWDER, SUN/WARMTH DAMPENS IT MIDDAY' };
