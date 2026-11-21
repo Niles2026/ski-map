@@ -307,7 +307,7 @@ const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(ne
 async function fetchForecast() {
   if (q.has('demo')) return demoForecast();
   const url = 'https://ensemble-api.open-meteo.com/v1/ensemble?latitude=' + AREAS.map((a) => a.lat) + '&longitude=' + AREAS.map((a) => a.lon)
-    + '&hourly=precipitation,temperature_850hPa,wind_speed_850hPa,wind_direction_850hPa,cloud_cover&models=ecmwf_ifs025&past_days=1&forecast_days=14&timezone=' + encodeURIComponent(TZ);
+    + '&hourly=precipitation,temperature_850hPa,wind_speed_850hPa,wind_direction_850hPa,cloud_cover&models=ecmwf_ifs025&past_days=5&forecast_days=14&timezone=' + encodeURIComponent(TZ);
   const r = await fetch(url); if (!r.ok) throw new Error(`forecast ${r.status}`);
   const j = await r.json(); return Array.isArray(j) ? j : [j];
 }
@@ -331,7 +331,8 @@ function scoreRun(h, sfx, i0, lo, hi) {
   const snowHrs = []; let water = 0, rain = 0, wu = 0, wv = 0, ws = 0;
   for (let i = i0 - 10; i < i0 + 14; i++) {
     const P = v('precipitation', i); if (P == null || P <= 0.05) continue;
-    const t = v('temperature_850hPa', i) ?? 0, fl = 1450 + t / 0.0062, f = clamp((mid - (fl - 300)) / 300 + 0.5, 0, 1), s = P * f;
+    const t8 = v('temperature_850hPa', i) ?? 0, fl = 1450 + t8 / 0.0062, f = clamp((mid - (fl - 300)) / 300 + 0.5, 0, 1), s = P * f;
+    const t = t8 - 0.0062 * (mid - 1450); // at the band's height (850 hPa is ~1,450 m), which sets how fluffy the snow is
     water += s; rain += P - s;
     if (s > 0) snowHrs.push([s, t]);
     const wd = v('wind_direction_850hPa', i), sp = v('wind_speed_850hPa', i);
@@ -347,10 +348,21 @@ function scoreRun(h, sfx, i0, lo, hi) {
   cloud = cn ? cloud / cn : 60;
   const windKmh = water > 0 ? ws / water : 0;
   const daySnowLine = 1450 + dayT / 0.0062 - 300;
+  // Storm total: fresh snow back to the last full dry day (24 h without precipitation), at most 5 days, each hour at
+  // its own snow-to-liquid ratio. No settlement: it's what fell, not the depth you'd measure.
+  let stormCm = 0;
+  for (let i = i0 + 13, dry = 0; i >= Math.max(0, i0 + 13 - 120) && dry < 24; i--) {
+    const P = v('precipitation', i); if (P == null) break;
+    if (P <= 0.1) { dry++; continue; } dry = 0;
+    const t8 = v('temperature_850hPa', i) ?? 0, f = clamp((mid - (1450 + t8 / 0.0062 - 300)) / 300 + 0.5, 0, 1), t = t8 - 0.0062 * (mid - 1450);
+    stormCm += P * f * clamp(7 + (-t - 1) * 0.95, 6, 18) / 10;
+  }
   // Density: 12:1 (8%) or drier is full marks, Cascade-typical 9:1 (11%) about half, 6:1 (17%) cement.
-  const score = (1 - Math.exp(-depth / 22)) * clamp((slr - 5) / 7, 0.3, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
+  // Snow that counts: the last 24 h, plus half of what fell earlier in the storm (it has settled some, but it's there).
+  const fresh = depth + 0.5 * Math.max(0, stormCm - depth);
+  const score = (1 - Math.exp(-fresh / 22)) * clamp((slr - 5) / 7, 0.3, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
     * (rain > 4 ? 0.25 : rain > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1) * (daySnowLine > mid && cloud < 50 ? 0.75 : 1);
-  return { score, depth, slr, rsu, rain, wu, wv, windKmh, cloud, dayP, daySnowLine };
+  return { score, depth, slr, rsu, rain, wu, wv, windKmh, cloud, dayP, daySnowLine, stormCm: Math.max(stormCm, depth) };
 }
 const median = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : 0; };
 function analyse(fc) {
@@ -365,8 +377,9 @@ function analyse(fc) {
         const rs = runs.map((sfx) => scoreRun(h, sfx, i0, lo * FT, hi * FT));
         const mean = (f) => rs.reduce((s, r) => s + f(r), 0) / rs.length;
         const sc = mean((r) => r.score), depthIn = median(rs.map((r) => r.depth)) / 2.54;
-        return { bi, lo, hi, score: sc + bi * 1e-4, depthIn, dens: Math.round(100 / median(rs.map((r) => r.slr))), rsu: median(rs.map((r) => r.rsu)),
-          rain: median(rs.map((r) => r.rain)), pGood: rs.filter((r) => r.score >= 0.45 && r.depth >= 10).length / rs.length,
+        const slr = median(rs.map((r) => r.slr));
+        return { bi, lo, hi, score: sc + bi * 1e-4, depthIn, slr: Math.round(slr), dens: Math.round(100 / slr), stormIn: median(rs.map((r) => r.stormCm)) / 2.54, rsu: median(rs.map((r) => r.rsu)),
+          rain: median(rs.map((r) => r.rain)), pGood: rs.filter((r) => r.score >= 0.45 && (r.depth >= 10 || r.stormCm >= 15)).length / rs.length,
           windFrom: (Math.atan2(mean((r) => r.wu), mean((r) => r.wv)) / D2R + 360) % 360, windKmh: mean((r) => r.windKmh),
           cloud: mean((r) => r.cloud), dayP: mean((r) => r.dayP), daySnowLine: mean((r) => r.daySnowLine), anyWind: mean((r) => Math.hypot(r.wu, r.wv)) > 0.05 };
       });
@@ -383,8 +396,8 @@ function analyse(fc) {
 }
 function pick(A, bands, best) {
   const b = best, lee = (b.windFrom + 180) % 360, windy = b.anyWind && b.windKmh >= 25, sunny = b.cloud < 50;
-  const good = b.score >= 0.4 && b.depthIn >= 4;
-  const r = { score: b.score, rating: good ? 'good' : 'least', pGood: b.pGood, depthIn: b.depthIn, dens: b.dens, rsu: b.rsu, windFrom: b.windFrom, windKmh: b.windKmh, sunny };
+  const good = b.score >= 0.4 && (b.depthIn >= 4 || b.stormIn >= 6);
+  const r = { score: b.score, rating: good ? 'good' : 'least', pGood: b.pGood, depthIn: b.depthIn, stormIn: b.stormIn, slr: b.slr, dens: b.dens, rsu: b.rsu, windFrom: b.windFrom, windKmh: b.windKmh, sunny };
   if (good) {
     let c = lee, hw = 65, why = `lee of the ${comp(b.windFrom)} wind`;
     if (windy && sunny) { c = circMean(lee, 0.65, 0, 0.35); why = `lee and shaded`; }
@@ -418,6 +431,10 @@ async function refreshForecast() {
 }
 await refreshForecast();
 setInterval(refreshForecast, 3 * 3600 * 1000);
+window.skiStatus = () => ({ updated, error: fcError && String(fcError.stack || fcError) });
+// For checking from the console: every region and band, every day.
+window.skiBands = () => DAYS?.flatMap((d) => d.per.flatMap((p) => p.bands.map((b) => ({ date: d.date, region: p.A.name, band: BANDN[b.bi],
+  score: +b.score.toFixed(2), inches: +b.depthIn.toFixed(1), storm: +b.stormIn.toFixed(1), slr: b.slr, rainMm: +b.rain.toFixed(1), pGood: Math.round(b.pGood * 100) }))));
 // For checking from the console: the 12 days as a table.
 window.skiDays = () => DAYS?.map((d) => ({ date: d.date, region: d.feat.A.name, rating: d.feat.rating, band: BANDN[d.feat.band.bi], inches: +d.feat.depthIn.toFixed(1),
   pct: Math.round(d.feat.pGood * 100), density: d.feat.dens, aspect: `${Math.round(d.feat.c)}±${d.feat.hw}`, wind: `${Math.round(d.feat.windFrom)} ${Math.round(d.feat.windKmh)}`, note: d.feat.note }));
@@ -560,7 +577,7 @@ function overlay(cam) {
     if (isF) { const ph = (tau % 2.4) / 2.4; o2.strokeStyle = css(c, 0.6 * (1 - ph)); o2.lineWidth = 1.5 * K; o2.beginPath(); o2.arc(x, y, (8 + 26 * ph) * K, 0, 7); o2.stroke(); }
     font(600, isF ? 17 : 14, 3); o2.fillStyle = isF ? 'rgba(245,248,252,0.95)' : 'rgba(205,215,230,0.8)'; o2.fillText(p.A.name.toUpperCase(), x + 14 * K, y + 5 * K);
     font(500, 12, 2); o2.fillStyle = css(c, 0.9);
-    o2.fillText(p.rating === 'good' ? `${fmtIn(p.depthIn)} · ${Math.round(p.pGood * 100)}%` : 'LEAST BAD', x + 14 * K, y + 24 * K);
+    o2.fillText(p.rating === 'good' ? `+${fmtIn(p.depthIn)} · ${fmtIn(p.stormIn ?? p.depthIn)} TOTAL · ${p.slr ?? '-'}:1 · ${Math.round(p.pGood * 100)}%` : 'LEAST BAD', x + 14 * K, y + 24 * K);
   }
   o2.globalAlpha = 1;
 
@@ -603,9 +620,11 @@ function callout(cam, al) {
   o2.fillText(`${BANDN[b.bi]}  ${ftLabel(b.lo)}–${ftLabel(b.hi)} FT  ·  ${aspectLabel(r.c, r.hw)}  ·  ${r.slope[0]}–${r.slope[1]}°`, tx, ty + 72 * K);
   font(600, 17, 2.5); o2.fillStyle = css(c, 0.97);
   const rsu = r.rsu < -1.5 ? 'RIGHT-SIDE-UP' : r.rsu > 1.5 ? 'UPSIDE-DOWN' : '';
+  // New in the last 24 h, the storm's total so far, and how fluffy it is (snow-to-liquid ratio, and the same as % water).
+  const snow = [`+${fmtIn(r.depthIn)} IN 24 HR`, r.stormIn >= 1 ? `${fmtIn(r.stormIn)} STORM TOTAL` : '', r.depthIn >= 1 || r.stormIn >= 1 ? `SLR ${r.slr}:1 (${r.dens}%)` : ''];
   const line3 = r.rating === 'good'
-    ? [`+${fmtIn(r.depthIn)} NEW`, `${r.dens}% DENSITY`, rsu, `${Math.round(r.pGood * 100)}% OF RUNS`].filter(Boolean).join('  ·  ')
-    : ['LEAST BAD', r.depthIn >= 1 ? `+${fmtIn(r.depthIn)}` : ''].filter(Boolean).join('  ·  ');
+    ? [...snow, rsu, `${Math.round(r.pGood * 100)}% OF RUNS`].filter(Boolean).join('  ·  ')
+    : ['LEAST BAD', ...(r.depthIn >= 1 || r.stormIn >= 1 ? snow : [])].filter(Boolean).join('  ·  ');
   o2.fillText(line3, tx, ty + 102 * K);
   font(400, 16, 2); o2.fillStyle = 'rgba(190,202,218,0.85)';
   const wind = r.windKmh >= 8 ? `WIND FROM ${comp(r.windFrom)} ${Math.round(r.windKmh * 0.621)} MPH` : 'LIGHT WIND';
@@ -639,7 +658,9 @@ function drawRoutes(cam, al) {
     }
     o2.setLineDash([]);
     // Name at the route's first on-screen point.
-    const i0 = P.findIndex(([x, y]) => x > 60 * K && x < W - 300 * K && y > 60 * K && y < H - 60 * K);
+    const cx0 = (cam.side > 0.6 ? W / 2 : 0) + 60 * K;
+    const clear = (x, y) => !(x > cx0 - 300 * K && x < cx0 + 900 * K && y > H - 470 * K) && !(x < 640 * K && y < 420 * K); // callout text, date
+    const i0 = P.findIndex(([x, y]) => x > 60 * K && x < W - 300 * K && y > 60 * K && y < H - 60 * K && clear(x, y));
     if (i0 >= 0) {
       font(600, 14, 2.5); o2.fillStyle = 'rgba(240,244,250,0.92)'; o2.shadowColor = 'rgba(0,0,0,0.9)'; o2.shadowBlur = 8 * K; o2.textAlign = 'left';
       o2.fillText(r.name.toUpperCase(), P[i0][0] + 10 * K, P[i0][1] - 10 * K);
@@ -647,8 +668,6 @@ function drawRoutes(cam, al) {
     }
     // The high point on this monitor: why the summit isn't the best skiing today.
     // (Not where the day's callout text sits, bottom left of the monitor, nor under the date.)
-    const cx0 = (cam.side > 0.6 ? W / 2 : 0) + 60 * K;
-    const clear = (x, y) => !(x > cx0 && x < cx0 + 900 * K && y > H - 470 * K) && !(x < 640 * K && y < 420 * K);
     let hi = -1; for (let i = 0; i < n; i++) if (cls[i] >= 0 && onMon(P[i][0]) && clear(P[i][0], P[i][1]) && P[i][1] > 150 * K && P[i][1] < H - 120 * K && (hi < 0 || el[i] > el[hi])) hi = i;
     if (hi < 0) continue;
     const [x, y] = P[hi], why = [];
