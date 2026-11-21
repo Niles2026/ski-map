@@ -1124,6 +1124,41 @@ map.on('mouseenter', 'st-dot', (e) => {
     + `<br><span style="color:#8e9db2">NWAC${s.partner ? ` · ${s.partner}` : ''}${ago != null ? ` · ${ago < 120 ? `${ago} min` : `${Math.round(ago / 60)} hr`} ago` : ''}</span>`).addTo(map);
 });
 map.on('mouseleave', 'st-dot', () => { pointer(false); tip.remove(); });
+// Click a station: its readings and the last 24 hours as small charts (wind and gusts, temperature, snow depth).
+function spark(vals, times, { color, color2 = null, vals2 = null, unit, w = 330, h = 54, zero = false }) {
+  const all = [...vals, ...(vals2 ?? [])].filter((v) => v != null); if (!all.length) return '';
+  let lo = Math.min(...all), hi = Math.max(...all); if (zero) lo = Math.min(0, lo); if (hi - lo < 1) { hi += 0.5; lo -= 0.5; }
+  const X = (i) => 4 + i / Math.max(1, vals.length - 1) * (w - 40), Y = (v) => h - 6 - (v - lo) / (hi - lo) * (h - 14);
+  const path = (V) => V.map((v, i) => (v == null ? null : `${X(i).toFixed(1)},${Y(v).toFixed(1)}`)).filter(Boolean).join(' ');
+  const last = [...vals].reverse().find((v) => v != null);
+  return `<svg width="${w}" height="${h}" style="display:block;margin-top:2px">`
+    + (vals2 ? `<polyline points="${path(vals2)}" fill="none" stroke="${color2}" stroke-width="1.2" stroke-dasharray="3 2"/>` : '')
+    + `<polyline points="${path(vals)}" fill="none" stroke="${color}" stroke-width="1.8"/>`
+    + `<text x="${w - 32}" y="12" fill="#8e9db2" font-size="9">${Math.round(hi)}${unit}</text><text x="${w - 32}" y="${h - 4}" fill="#8e9db2" font-size="9">${Math.round(lo)}${unit}</text>`
+    + (last != null ? `<text x="${w - 32}" y="${h / 2 + 3}" fill="${color}" font-size="10" font-weight="600">${Math.round(last)}${unit}</text>` : '') + '</svg>';
+}
+async function stationPopup(id) {
+  const s = STATIONS.list.find((x) => String(x.id) === String(id)); if (!s) return;
+  tip.remove();
+  const head = `<b>${s.name.toUpperCase()}</b> · ${Math.round(s.ft).toLocaleString('en-US')} FT<br><span style="color:#8e9db2">NWAC${s.partner ? ` · ${s.partner}` : ''} · last 24 hours</span>`;
+  popup.setLngLat([s.lon, s.lat]).setHTML(`${head}<br><span style="color:#8e9db2">loading…</span>`).addTo(map);
+  const t = (d) => d.toISOString().slice(0, 16).replace(/[-T:]/g, ''), now = new Date();
+  try {
+    const j = await (await fetch(`${SNOWOBS}/timeseries/?token=${SNOWOBS_KEY}&stid=${s.id}&source=nwac&start_date=${t(new Date(now - 24 * 3600e3))}&end_date=${t(now)}&units=default`)).json();
+    const o = j.STATION?.[0]?.observations ?? {}, T = o.date_time ?? [];
+    if (!T.length) { popup.setHTML(`${head}<br>no readings in the last 24 hours`); return; }
+    const ws = o.wind_speed, wd = o.wind_direction, lastDir = wd ? [...wd].reverse().find((v) => v != null) : null;
+    const hs = o.snow_depth, hs0 = hs?.find((v) => v != null), hs1 = hs ? [...hs].reverse().find((v) => v != null) : null;
+    const lbl = (txt) => `<div style="margin-top:8px;font-size:10px;letter-spacing:1.5px;color:#aab9cd">${txt}</div>`;
+    let body = head;
+    if (ws?.some((v) => v != null)) body += lbl(`WIND, MPH${o.wind_gust ? ' (DASHED: GUSTS)' : ''}${lastDir != null ? ` · NOW FROM ${comp(lastDir)}` : ''}`) + spark(ws, T, { color: '#4deb85', vals2: o.wind_gust, color2: '#ffb048', unit: '', zero: true });
+    if (o.air_temp?.some((v) => v != null)) body += lbl('TEMPERATURE, °F') + spark(o.air_temp, T, { color: '#9fd8ff', unit: '°' });
+    if (hs?.some((v) => v != null)) body += lbl(`SNOW DEPTH, IN${hs0 != null && hs1 != null ? ` · ${hs1 - hs0 >= 0 ? '+' : ''}${Math.round(hs1 - hs0)}" IN 24 HR` : ''}`) + spark(hs, T, { color: '#dfe6f2', unit: '"' });
+    if (o.precip_accum_one_hour?.some((v) => v)) body += lbl(`PRECIPITATION · ${o.precip_accum_one_hour.reduce((a, v) => a + (v ?? 0), 0).toFixed(2)}" IN 24 HR`);
+    body += `<div style="margin-top:6px;font-size:10px;color:#6f7d90">${new Date(T[0]).toLocaleTimeString('en-US', { hour: 'numeric', timeZone: TZ })} → ${new Date(T.at(-1)).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: TZ })}</div>`;
+    popup.setHTML(body);
+  } catch { popup.setHTML(`${head}<br>readings unavailable`); }
+}
 map.on('load', () => { loadStations(); setInterval(loadStations, 15 * 60e3); });
 { // the legend says where closures come from, and offers to switch to live WSDOT status
   const el = document.getElementById('passmode'); let code = null; try { code = localStorage.getItem('wsdot-code'); } catch { /* none */ }
@@ -1786,6 +1821,8 @@ map.on('moveend', () => { clearTimeout(peakT); peakT = setTimeout(drawPeaks, tou
 // ---------- Click: a run selects it; anywhere else, the model at that exact spot (nearest forecast point, that
 // elevation and aspect) and the avalanche danger there.
 map.on('click', async (ev) => {
+  { const st = map.getLayer('st-dot') && map.getLayoutProperty('st-dot', 'visibility') !== 'none' ? map.queryRenderedFeatures([[ev.point.x - 6, ev.point.y - 6], [ev.point.x + 6, ev.point.y + 6]], { layers: ['st-dot'] }) : [];
+    if (st.length) { stationPopup(st[0].properties.id); return; } }
   if (SHOW_ROUTES) { const hit = map.queryRenderedFeatures(ev.point, { layers: ['r-hit'] }); if (hit.length) { selectRun(ROUTES[hit[0].id]); return; } }
   const { lng, lat } = ev.lngLat;
   const z = 14, n = 2 ** z, fx = (lng + 180) / 360 * n, sy = Math.sin(lat * D2R), fy = (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n;
