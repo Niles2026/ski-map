@@ -834,7 +834,7 @@ maplibregl.addProtocol('water', async (p) => {
   const nearLake = (x, y) => { for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) if (lake(x + dx, y + dy)) return true; return false; };
   for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
     const i = y * 256 + x, o = i * 4; let k = K[i];
-    if (vectorLakes) { if (k === 1 || (k === 2 && nearLake(x, y))) k = 0; }
+    if (vectorLakes) { if (k === 1 || (k === 2 && (c.z >= 12 || nearLake(x, y)))) k = 0; } // (from zoom-12 tiles the streams are NHD lines too)
     else if (k !== 1 && near(x, y, 1, 0) && near(x, y, -1, 0) && near(x, y, 0, 1) && near(x, y, 0, -1)) k = 1; // a label (or island speck) inside a lake
     if (k === 1) { d[o] = 13; d[o + 1] = 33; d[o + 2] = 61; d[o + 3] = 255; }
     else if (k === 2 && streams) { d[o] = 52; d[o + 1] = 104; d[o + 2] = 160; d[o + 3] = 210 * streams; }
@@ -908,7 +908,7 @@ const map = new maplibregl.Map({
       avy: { type: 'geojson', data: EMPTY },
       borders: { type: 'geojson', data: lines(CTX.borders.map(co)) },
       roads: { type: 'geojson', data: EMPTY }, closed: { type: 'geojson', data: EMPTY }, gates: { type: 'geojson', data: EMPTY }, spots: { type: 'geojson', data: EMPTY },
-      stations: { type: 'geojson', data: EMPTY }, stationArrows: { type: 'geojson', data: EMPTY }, lakes: { type: 'geojson', data: EMPTY },
+      stations: { type: 'geojson', data: EMPTY }, stationArrows: { type: 'geojson', data: EMPTY }, lakes: { type: 'geojson', data: EMPTY }, rivers: { type: 'geojson', data: EMPTY },
       rosePetals: { type: 'geojson', data: EMPTY }, roseHubs: { type: 'geojson', data: EMPTY }, roseLabels: { type: 'geojson', data: EMPTY },
       drive: { type: 'geojson', data: EMPTY }, driveClosed: { type: 'geojson', data: EMPTY },
       routes: { type: 'geojson', data: lines(ROUTES.map((r) => co(r.pts)), (i) => ({ kind: ROUTES[i].kind })) },
@@ -927,6 +927,8 @@ const map = new maplibregl.Map({
         'hillshade-shadow-color': 'rgba(0,0,0,0.9)', 'hillshade-highlight-color': 'rgba(255,255,255,0.3)', 'hillshade-accent-color': 'rgba(0,0,0,0.55)' } },
       { id: 'water', type: 'raster', source: 'water', paint: { 'raster-fade-duration': 0 } },
       { id: 'lake', type: 'fill', source: 'lakes', minzoom: 10, paint: { 'fill-color': '#0d213d', 'fill-antialias': true } },
+      { id: 'river', type: 'line', source: 'rivers', minzoom: 11, layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#3468a0', 'line-opacity': 0.85, 'line-width': ['*', ['interpolate', ['linear'], ['zoom'], 11, 0.6, 15, 1.6], ['interpolate', ['linear'], ['coalesce', ['get', 'visibilityfilter'], 100000], 100000, 1, 1000000, 1.8, 5000000, 2.8]] } },
       { id: 'avy-terrain', type: 'raster', source: 'avy-t', minzoom: 9, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0, 9.7, 0.7], 'raster-fade-duration': 150 } },
       { id: 'wind-load', type: 'raster', source: 'load-t', minzoom: 10, layout: { visibility: 'none' }, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0, 10.6, 0.9], 'raster-fade-duration': 150 } },
       { id: 'cloud', type: 'raster', source: 'cloud', paint: { 'raster-fade-duration': 200 } },
@@ -1145,27 +1147,34 @@ map.on('mouseenter', 'st-dot', (e) => {
 map.on('mouseleave', 'st-dot', () => { pointer(false); tip.remove(); });
 // Lakes and reservoirs close in (zoom 10 and up): NHD's outlines (USGS National Hydrography, large scale), fetched by
 // zoom-10 tile as the view moves, kept for the session (the oldest let go past 300 tiles).
-const LAKES = new Map(); // 'x,y' -> features (or a pending promise)
-async function loadLakes() {
-  if (map.getZoom() < 9.5) return;
-  const b = map.getBounds(), z = 10, n = 2 ** z, tx = (lon) => Math.floor((lon + 180) / 360 * n), ty = (lat) => { const s = Math.sin(lat * D2R); return Math.floor((0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n); };
-  const need = [];
-  for (let x = tx(b.getWest()); x <= tx(b.getEast()); x++) for (let y = ty(b.getNorth()); y <= ty(b.getSouth()); y++) if (!LAKES.has(`${x},${y}`)) need.push([x, y]);
-  if (!need.length || need.length > 40) return;
-  const lon = (x) => x / n * 360 - 180, lat = (y) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) / D2R;
-  await Promise.all(need.map(([x, y]) => {
-    const k = `${x},${y}`, bb = [lon(x), lat(y + 1), lon(x + 1), lat(y)].map((v) => v.toFixed(5)).join(',');
-    const p = fetch(`https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer/12/query?geometry=${bb}&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&spatialRel=esriSpatialRelIntersects&where=${encodeURIComponent('ftype IN (390,436)')}&outFields=objectid&maxAllowableOffset=0.00003&geometryPrecision=5&f=geojson`)
-      .then((r) => r.json()).then((j) => { LAKES.set(k, j.features ?? []); }, () => { LAKES.delete(k); });
-    LAKES.set(k, p); return p;
-  }));
-  while (LAKES.size > 300) LAKES.delete(LAKES.keys().next().value);
-  const seen = new Set(), feats = [];
-  for (const v of LAKES.values()) if (Array.isArray(v)) for (const f of v) { const id = f.id ?? f.properties?.objectid; if (seen.has(id)) continue; seen.add(id); feats.push(f); }
-  setData('lakes', { type: 'FeatureCollection', features: feats });
+// Streams too, from zoom 11: NHD flowlines (rivers, streams and canals that are named or NHD shows at 1:100,000 or
+// smaller scales: the countless tiny unnamed ones stay out), fetched by zoom-11 tile, wider for bigger rivers.
+function nhdLoader({ layer, where, fields, tz, minZoom, source, max }) {
+  const cache = new Map(); // 'x,y' -> features (or a pending promise)
+  return async function load() {
+    if (map.getZoom() < minZoom) return;
+    const b = map.getBounds(), n = 2 ** tz, tx = (lon) => Math.floor((lon + 180) / 360 * n), ty = (lat) => { const s = Math.sin(lat * D2R); return Math.floor((0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n); };
+    const c = map.getCenter(), need = [];
+    for (let x = tx(b.getWest()); x <= tx(b.getEast()); x++) for (let y = ty(b.getNorth()); y <= ty(b.getSouth()); y++) if (!cache.has(`${x},${y}`)) need.push([x, y]);
+    need.sort((a, d) => Math.hypot(a[0] - tx(c.lng), a[1] - ty(c.lat)) - Math.hypot(d[0] - tx(c.lng), d[1] - ty(c.lat))); need.length = Math.min(need.length, 24); // nearest first, at most 24 at a time
+    if (!need.length) return;
+    const lon = (x) => x / n * 360 - 180, lat = (y) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) / D2R;
+    await Promise.all(need.map(([x, y]) => {
+      const k = `${x},${y}`, bb = [lon(x), lat(y + 1), lon(x + 1), lat(y)].map((v) => v.toFixed(5)).join(',');
+      const p = fetch(`https://hydro.nationalmap.gov/arcgis/rest/services/nhd/MapServer/${layer}/query?geometry=${bb}&geometryType=esriGeometryEnvelope&inSR=4326&outSR=4326&spatialRel=esriSpatialRelIntersects&where=${encodeURIComponent(where)}&outFields=${fields}&maxAllowableOffset=0.00003&geometryPrecision=5&f=geojson`)
+        .then((r) => r.json()).then((j) => { cache.set(k, j.features ?? []); }, () => { cache.delete(k); });
+      cache.set(k, p); return p;
+    }));
+    while (cache.size > max) cache.delete(cache.keys().next().value);
+    const seen = new Set(), feats = [];
+    for (const v of cache.values()) if (Array.isArray(v)) for (const f of v) { const id = f.id ?? f.properties?.objectid ?? f.properties?.OBJECTID; if (seen.has(id)) continue; seen.add(id); feats.push(f); }
+    setData(source, { type: 'FeatureCollection', features: feats });
+  };
 }
-map.on('moveend', () => { loadLakes(); });
-map.on('load', () => { loadLakes(); });
+const loadLakes = nhdLoader({ layer: 12, where: 'ftype IN (390,436)', fields: 'objectid', tz: 10, minZoom: 9.5, source: 'lakes', max: 300 });
+const loadRivers = nhdLoader({ layer: 6, where: 'ftype IN (460,558) AND (gnis_name IS NOT NULL OR visibilityfilter >= 100000)', fields: 'objectid,visibilityfilter', tz: 11, minZoom: 10.5, source: 'rivers', max: 400 });
+map.on('moveend', () => { loadLakes(); loadRivers(); });
+map.on('load', () => { loadLakes(); loadRivers(); });
 // Wind roses (zoom 8.5 and in): at each station with wind, the last 24 hours - a petal for each of 16 directions, as
 // long as the share of hours it blew from there (square-rooted so light directions still show), coloured by its mean
 // speed there; in the middle the current temperature and the 24-hour new snow take turns. Click for the charts.
@@ -1819,7 +1828,7 @@ const LAYERS = [ // key, label, on, set
   ['peaks', 'PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
   ['roads', 'ROADS TO TRAILHEADS', true, (v) => visible(['roads', 'closed', 'gates', 'spots', 'drive', 'drive-closed'], v)],
   ['stations', 'WEATHER STATIONS (NWAC)', true, (v) => { visible(['st-dot', 'st-arrow'], v); layerState.stations = v; drawRoses(); }],
-  ['water', 'WATER', true, (v) => { SHOW_WATER = v; visible(['water', 'lake'], v); refreshTiles(); }],
+  ['water', 'WATER', true, (v) => { SHOW_WATER = v; visible(['water', 'lake', 'river'], v); refreshTiles(); }],
   ['lights', 'CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['borders', 'STATE LINES', true, (v) => visible(['borders'], v)],
   null,
@@ -1959,6 +1968,30 @@ map.on('click', async (ev) => {
   body += avyHTML(lat, lng, ft, az);
   popup.setLngLat(ev.lngLat).setHTML(body).addTo(map);
 });
+
+// ---------- Keyboard: smooth, continuous movement. Arrow keys pan (any together: diagonals), easing in and out;
+// with Shift they turn (left/right) and tilt (up/down); + and − zoom. (Alt+digit keys stay the day hotkeys.)
+map.keyboard.disable();
+const KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']), held = new Set();
+let kbRaf = 0, kbLast = 0, kv = [0, 0], kr = [0, 0];
+function kbStep(t) {
+  const dt = Math.min(0.05, (t - (kbLast || t)) / 1000); kbLast = t;
+  const x = (held.has('ArrowRight') ? 1 : 0) - (held.has('ArrowLeft') ? 1 : 0), y = (held.has('ArrowDown') ? 1 : 0) - (held.has('ArrowUp') ? 1 : 0), l = Math.hypot(x, y) || 1;
+  const turning = held.shift, ease = Math.min(1, dt * 7);
+  const tp = turning ? [0, 0] : [x / l * 850, y / l * 850], tr = turning ? [x * 80, -y * 40] : [0, 0]; // px/s; deg/s of turn and tilt
+  kv = [kv[0] + (tp[0] - kv[0]) * ease, kv[1] + (tp[1] - kv[1]) * ease]; kr = [kr[0] + (tr[0] - kr[0]) * ease, kr[1] + (tr[1] - kr[1]) * ease];
+  if (Math.hypot(...kv) > 0.5) map.panBy([kv[0] * dt, kv[1] * dt], { duration: 0 });
+  if (Math.hypot(...kr) > 0.05) map.jumpTo({ bearing: map.getBearing() + kr[0] * dt, pitch: clamp(map.getPitch() + kr[1] * dt, 0, 70) });
+  if (held.size || Math.hypot(...kv) > 0.5 || Math.hypot(...kr) > 0.05) kbRaf = requestAnimationFrame(kbStep); else { kbRaf = 0; kbLast = 0; map.fire('moveend'); }
+}
+addEventListener('keydown', (e) => {
+  if (e.altKey || e.ctrlKey || e.metaKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? '')) return;
+  if (KEYS.has(e.key)) { e.preventDefault(); held.add(e.key); held.shift = e.shiftKey; stopTour(); if (!kbRaf) kbRaf = requestAnimationFrame(kbStep); }
+  else if (e.key === '+' || e.key === '=') map.easeTo({ zoom: map.getZoom() + 0.6, duration: 280 });
+  else if (e.key === '-' || e.key === '_') map.easeTo({ zoom: map.getZoom() - 0.6, duration: 280 });
+});
+addEventListener('keyup', (e) => { held.delete(e.key); held.shift = e.shiftKey; });
+addEventListener('blur', () => held.clear());
 
 // ---------- Go.
 setDay(day);
