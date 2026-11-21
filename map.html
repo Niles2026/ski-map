@@ -387,6 +387,7 @@ function paintCore(job) {
         if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
         const cs = skyAt(W, e / FT)[1]; lit = 0.5 + (lit - 0.5) * (0.3 + 0.7 * cs);
       }
+      if (job.liveShade) lit = 0.5 + (lit - 0.5) * (z >= 15 ? 0.3 : z >= 14 ? 0.45 : z >= 13 ? 0.75 : 1); // close in, the live lidar shading takes over
       const sh0 = 0.03 + 0.17 * lit * lit;
       let R = 0.027 + 0.58 * sh0, Gc = 0.039 + 0.70 * sh0, B = 0.063 + 0.95 * sh0;
       if (snow) {
@@ -514,14 +515,40 @@ function paint(c, E, N, z, snowArea) {
     const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= snowArea.fit;
     snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
   }
-  return runJob({ kind: 'grade', c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD });
+  return runJob({ kind: 'grade', c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON });
 }
 const tileOf = (url, scheme) => { const [z, x, y] = url.slice(scheme.length + 3).split(/[?.]/)[0].split('/').map(Number); return { z, x, y }; };
 const gone = (ac) => { if (ac?.signal?.aborted) throw new DOMException('aborted', 'AbortError'); };
 
 // Tile sources for MapLibre, served from here:
 // dem:// elevation for the 3D terrain mesh (Terrarium, from the shared cache)
-maplibregl.addProtocol('dem', async (p) => ({ data: await (await cachedTile(`${TERRARIUM}/${p.url.slice(6)}`)).arrayBuffer() }));
+// Close in (zoom 14–16: ~6 down to ~1.6 m pixels) from USGS 3DEP at full detail (1 m bare-earth lidar where flown),
+// re-encoded as Terrarium, for both the 3D mesh and the live shading; else (or if it's slow or has gaps) the terrain
+// tiles. The first look at a place takes a few seconds; then it's saved.
+let LIDAR_ON = true;
+async function terrariumPNG(E, N) {
+  const px = new Uint8ClampedArray(N * N * 4);
+  for (let i = 0; i < N * N; i++) { const v = E[i] + 32768, o = i * 4; px[o] = Math.floor(v / 256); px[o + 1] = Math.floor(v) % 256; px[o + 2] = Math.floor((v - Math.floor(v)) * 256); px[o + 3] = 255; }
+  const cv = new OffscreenCanvas(N, N); cv.getContext('2d').putImageData(new ImageData(px, N, N), 0, 0);
+  return (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer();
+}
+maplibregl.addProtocol('dem', async (p, ac) => {
+  const c = tileOf(p.url, 'dem');
+  if (LIDAR_ON && c.z >= 14) {
+    try {
+      const t = await Promise.race([lidar(c, 256), sleep(12000).then(() => { throw new Error('slow'); })]); gone(ac);
+      let gaps = 0; for (let i = 0; i < t.E.length; i += 7) if (!(t.E[i] > -1000)) gaps++;
+      if (gaps < t.E.length / 7 * 0.01) return { data: await terrariumPNG(t.E, 256) };
+    } catch (e) { if (e.name === 'AbortError') throw e; }
+  }
+  if (c.z <= 15) return { data: await (await cachedTile(`${TERRARIUM}/${c.z}/${c.x}/${c.y}.png`)).arrayBuffer() };
+  // (The terrain tiles stop at 15: a quarter of the parent, pixels doubled. Nearest-neighbour: the encoded heights
+  // can't be blended.)
+  const bmp = await createImageBitmap(await (await cachedTile(`${TERRARIUM}/15/${c.x >> 1}/${c.y >> 1}.png`)).blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  const cv = new OffscreenCanvas(256, 256), g = cv.getContext('2d'); g.imageSmoothingEnabled = false;
+  g.drawImage(bmp, (c.x & 1) * 128, (c.y & 1) * 128, 128, 128, 0, 0, 256, 256); bmp.close();
+  return { data: await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer() };
+});
 // ski:// the graded terrain (snow waits up to 1.5 s; later snow redraws the tiles once arrivals settle)
 maplibregl.addProtocol('ski', async (p, ac) => {
   const c = tileOf(p.url, 'ski'), { E, N, z } = await elevation(c); gone(ac);
@@ -549,12 +576,16 @@ function tiffF32(buf) { // an uncompressed single-band float32 TIFF (tiled or st
   }
   return { E, N: W };
 }
-async function lidar(c) {
-  const url = `${LIDAR}?bbox=${merc(c.x, c.y, c.z).join(',')}&bboxSR=3857&imageSR=3857&size=512,512&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image`;
-  const cache = await lidarCacheP;
-  let res = null; try { res = cache && await cache.match(url); } catch { res = null; }
-  if (!res) { res = await fetch(url); if (!res.ok) throw new Error(res.status); cache?.put(url, res.clone()).catch(() => {}); }
-  const t = tiffF32(await res.arrayBuffer()); if (t.N !== 512) throw new Error('size'); return t;
+const lidarLive = new Map(); // requests in flight (the terrain and the shading ask for the same tiles)
+function lidar(c, size = 512) {
+  const url = `${LIDAR}?bbox=${merc(c.x, c.y, c.z).join(',')}&bboxSR=3857&imageSR=3857&size=${size},${size}&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image`;
+  if (!lidarLive.has(url)) lidarLive.set(url, (async () => {
+    const cache = await lidarCacheP;
+    let res = null; try { res = cache && await cache.match(url); } catch { res = null; }
+    if (!res) { res = await fetch(url); if (!res.ok) throw new Error(res.status); cache?.put(url, res.clone()).catch(() => {}); }
+    const t = tiffF32(await res.arrayBuffer()); if (t.N !== size) throw new Error('size'); return t;
+  })().finally(() => setTimeout(() => lidarLive.delete(url), 5000)));
+  return lidarLive.get(url);
 }
 maplibregl.addProtocol('slope', async (p, ac) => {
   const c = tileOf(p.url, 'slope');
@@ -692,7 +723,8 @@ const map = new maplibregl.Map({
     version: 8,
     sources: {
       ski: { type: 'raster', tiles: [skiURL()], tileSize: TS, minzoom: 5, maxzoom: 14 },
-      dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 14, encoding: 'terrarium' },
+      dem: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}.png'], tileSize: 256, maxzoom: 16, encoding: 'terrarium' },
+      shade: { type: 'raster-dem', tiles: ['dem://{z}/{x}/{y}.png'], tileSize: 256, minzoom: 9, maxzoom: 16, encoding: 'terrarium' }, // (its own source, as MapLibre wants for hillshade with 3D terrain)
       hls: { type: 'raster', tiles: ['hls://{z}/{x}/{y}'], tileSize: 256, minzoom: 6, maxzoom: 12 },
       slope: { type: 'raster', tiles: ['slope://{z}/{x}/{y}'], tileSize: TS, minzoom: 9, maxzoom: 16 },
       water: { type: 'raster', tiles: ['water://{z}/{x}/{y}'], tileSize: 256, maxzoom: 16 },
@@ -709,6 +741,12 @@ const map = new maplibregl.Map({
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#070a10' } },
       { id: 'ski', type: 'raster', source: 'ski', paint: { 'raster-fade-duration': 120 } },
+      // Live relief, lit on the GPU from the lidar: a low sun from the northwest, deep shadows and bright highlights,
+      // coming in from zoom 11 and strong close in (the painted relief underneath flattens to make room for it).
+      { id: 'shade', type: 'hillshade', source: 'shade', minzoom: 10.5, paint: {
+        'hillshade-illumination-direction': 315, 'hillshade-illumination-anchor': 'map',
+        'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 10.5, 0, 12, 0.6, 14, 0.9, 16, 1],
+        'hillshade-shadow-color': 'rgba(0,0,0,0.9)', 'hillshade-highlight-color': 'rgba(255,255,255,0.3)', 'hillshade-accent-color': 'rgba(0,0,0,0.55)' } },
       { id: 'water', type: 'raster', source: 'water', paint: { 'raster-fade-duration': 0 } },
       { id: 'avy-terrain', type: 'raster', source: 'avy-t', minzoom: 9, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0, 9.7, 0.7], 'raster-fade-duration': 150 } },
       { id: 'cloud', type: 'raster', source: 'cloud', paint: { 'raster-fade-duration': 200 } },
@@ -1146,6 +1184,7 @@ const PEAKS = window.PEAKS ?? [];
 let SHOW_PEAKS = true, SHOW_ROUTES = true;
 const LAYERS = [
   ['SKIABLE SNOW TODAY (≥20″)', true, (v) => { SHOW_SNOW = v; refreshTiles(); }],
+  ['LIDAR RELIEF CLOSE IN', true, (v) => { LIDAR_ON = v; visible(['shade'], v); refreshTiles(); }],
   ['LOW CLOUD & FLAT LIGHT', true, (v) => { SHOW_CLOUD = v; visible(['cloud'], v && !SEL); refreshTiles(); }],
   ['WATER', true, (v) => { SHOW_WATER = v; visible(['water'], v); refreshTiles(); }],
   ['CITY LIGHTS', true, (v) => visible(['lights'], v)],
