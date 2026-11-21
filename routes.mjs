@@ -89,9 +89,18 @@ async function addGeojson(j, src) {
 function dedupe() {
   const key = (r) => r.name.toLowerCase().replace(/\bmt\.?\s/g, 'mount ').replace(/[^a-z0-9]+/g, ' ').trim();
   const mid = (r) => [r.pts[(r.pts.length >> 2) * 2], r.pts[(r.pts.length >> 2) * 2 + 1]];
+  // Or the same line under different names: every point of each within ~150 m of the other (sampled both ways).
+  const pairs = (r) => { const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]); return P; };
+  const segDist = (p, a, b) => { // km from p to segment a–b (flat, at 47°N)
+    const kx = 111.32 * Math.cos(47 * Math.PI / 180), ky = 111.32, ax = a[0] * kx, ay = a[1] * ky, bx = b[0] * kx, by = b[1] * ky, px = p[0] * kx, py = p[1] * ky;
+    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy || 1e-12, t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2));
+    return Math.hypot(px - ax - t * dx, py - ay - t * dy);
+  };
+  const near = (A, B) => A.every((p) => { let d = 1e9; for (let i = 1; i < B.length; i++) d = Math.min(d, segDist(p, B[i - 1], B[i])); return d < 0.15; });
+  const sameLine = (o, r) => o.kind === r.kind && km(mid(o), mid(r)) < 3 && (() => { const A = pairs(o), B = pairs(r); return near(A, B) && near(B, A); })();
   const out = [];
   for (const r of routes) {
-    const twin = out.find((o) => key(o) === key(r) && km(mid(o), mid(r)) < 1);
+    const twin = out.find((o) => (key(o) === key(r) && km(mid(o), mid(r)) < 1) || sameLine(o, r));
     if (!twin) { out.push(r); continue; }
     if ((r.info?.length ?? 0) > (twin.info?.length ?? 0) || (!twin.info && r.pts.length > twin.pts.length)) out[out.indexOf(twin)] = r;
   }

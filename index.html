@@ -638,6 +638,7 @@ function drawRoutes(cam, al) {
   const F = cam.F, good = F.rating === 'good' ? GREEN : AMBER, colOf = [null, good, CORAL, AMBER];
   const onMon = (x) => (cam.side > 0.6 ? x > W / 2 + 40 * K && x < W - 40 * K : cam.side < 0.4 ? x > 40 * K && x < W / 2 - 40 * K : x > 0 && x < W);
   o2.save(); o2.globalAlpha = al; o2.lineCap = 'round'; o2.lineJoin = 'round'; o2.shadowBlur = 0;
+  const names = [], highs = [];
   for (const { r, cls, el } of s.routes) {
     const n = cls.length, P = new Array(n);
     let vis = 0;
@@ -657,34 +658,47 @@ function drawRoutes(cam, al) {
       o2.beginPath(); o2.moveTo(...P[i - 1]); o2.lineTo(...P[i]); o2.stroke();
     }
     o2.setLineDash([]);
-    // Name at the route's first on-screen point.
-    const cx0 = (cam.side > 0.6 ? W / 2 : 0) + 60 * K;
-    const clear = (x, y) => !(x > cx0 - 300 * K && x < cx0 + 900 * K && y > H - 470 * K) && !(x < 640 * K && y < 420 * K); // callout text, date
-    const i0 = P.findIndex(([x, y]) => x > 60 * K && x < W - 300 * K && y > 60 * K && y < H - 60 * K && clear(x, y));
-    if (i0 >= 0) {
-      font(600, 14, 2.5); o2.fillStyle = 'rgba(240,244,250,0.92)'; o2.shadowColor = 'rgba(0,0,0,0.9)'; o2.shadowBlur = 8 * K; o2.textAlign = 'left';
-      o2.fillText(r.name.toUpperCase(), P[i0][0] + 10 * K, P[i0][1] - 10 * K);
-      font(500, 11, 2); o2.fillStyle = 'rgba(170,185,205,0.8)'; o2.fillText(r.src, P[i0][0] + 10 * K, P[i0][1] + 6 * K); o2.shadowBlur = 0;
-    }
-    // The high point on this monitor: why the summit isn't the best skiing today.
-    // (Not where the day's callout text sits, bottom left of the monitor, nor under the date.)
-    let hi = -1; for (let i = 0; i < n; i++) if (cls[i] >= 0 && onMon(P[i][0]) && clear(P[i][0], P[i][1]) && P[i][1] > 150 * K && P[i][1] < H - 120 * K && (hi < 0 || el[i] > el[hi])) hi = i;
-    if (hi < 0) continue;
-    const [x, y] = P[hi], why = [];
-    const nearCrest = cls.slice(Math.max(0, hi - 3), hi + 4).some((c) => c === 2);
-    if (nearCrest || F.windKmh >= 15) why.push([CORAL, F.windKmh >= 15 ? `WIND-SCOURED: ${comp(F.windFrom)} ${Math.round(F.windKmh * 0.621)} MPH ACROSS THE CREST` : 'EXPOSED CREST: WIND-PACKED, RIMED']);
-    if (F.sunny) why.push([AMBER, 'SUN ON THE SOUTH FACES: CRUST BY AFTERNOON']);
-    if (el[hi] > F.band.hi * FT) why.push([[0.75, 0.82, 0.92], `ABOVE TODAY'S BEST BAND (${ftLabel(F.band.lo)}–${ftLabel(F.band.hi)} FT)`]);
-    if (!why.length) continue;
-    o2.fillStyle = 'rgba(245,248,252,0.95)'; o2.beginPath(); o2.moveTo(x, y - 7 * K); o2.lineTo(x + 6 * K, y + 4 * K); o2.lineTo(x - 6 * K, y + 4 * K); o2.closePath(); o2.fill();
-    // Note above the summit (clear of the spot's marker below it), with a short tick up to it.
-    const tx = x + 14 * K, ty = y - 92 * K;
-    o2.strokeStyle = 'rgba(235,240,250,0.6)'; o2.lineWidth = 1 * K; o2.beginPath(); o2.moveTo(x, y - 10 * K); o2.lineTo(x, ty + 4 * K); o2.lineTo(tx - 4 * K, ty + 4 * K); o2.stroke();
-    o2.shadowColor = 'rgba(0,0,0,0.9)'; o2.shadowBlur = 8 * K; o2.textAlign = 'left';
-    font(600, 15, 2.5); o2.fillStyle = 'rgba(245,248,252,0.95)'; o2.fillText(`HIGH POINT  ${ftLabel(Math.round(el[hi] / FT / 10) * 10)} FT`, tx, ty);
-    why.forEach(([c, t], j) => { font(500, 12, 2); o2.fillStyle = css(c, 0.95); o2.fillText(t, tx, ty + (20 + 17 * j) * K); });
-    o2.shadowBlur = 0;
+    // Label candidates; placed after all the lines, without overlaps (see below).
+    let len = 0; for (let i = 1; i < n; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
+    const i0 = P.findIndex(([x, y]) => x > 60 * K && x < W - 300 * K && y > 60 * K && y < H - 60 * K);
+    if (i0 >= 0) names.push({ r, x: P[i0][0], y: P[i0][1], len });
+    let hi = -1; for (let i = 0; i < n; i++) if (cls[i] >= 0 && onMon(P[i][0]) && P[i][1] > 150 * K && P[i][1] < H - 120 * K && (hi < 0 || el[i] > el[hi])) hi = i;
+    if (hi >= 0) highs.push({ x: P[hi][0], y: P[hi][1], z: el[hi], crest: cls.slice(Math.max(0, hi - 3), hi + 4).some((c) => c === 2) });
   }
+  // Labels: nothing over the date or the day's callout, nothing over each other. Route names: the longest on screen,
+  // at most 10. High-point notes: the highest few (3), well apart, one per summit.
+  const cx0 = (cam.side > 0.6 ? W / 2 : 0) + 60 * K;
+  const boxes = [[0, 0, 680 * K, 330 * K], [cx0 - 40 * K, H - 480 * K, cx0 + 980 * K, H]];
+  const free = (bx) => !boxes.some((o) => bx[0] < o[2] && bx[2] > o[0] && bx[1] < o[3] && bx[3] > o[1]);
+  o2.shadowColor = 'rgba(0,0,0,0.9)'; o2.textAlign = 'left';
+  const notes = [];
+  for (const h of highs.sort((p1, p2) => p2.z - p1.z)) {
+    if (notes.length >= 3 || notes.some((o) => Math.hypot(o.x - h.x, o.y - h.y) < 260 * K)) continue;
+    const why = [];
+    if (h.crest || F.windKmh >= 15) why.push([CORAL, F.windKmh >= 15 ? `WIND-SCOURED: ${comp(F.windFrom)} ${Math.round(F.windKmh * 0.621)} MPH ACROSS THE CREST` : 'EXPOSED CREST: WIND-PACKED, RIMED']);
+    if (F.sunny) why.push([AMBER, 'SUN ON THE SOUTH FACES: CRUST BY AFTERNOON']);
+    if (h.z > F.band.hi * FT) why.push([[0.75, 0.82, 0.92], `ABOVE TODAY'S BEST BAND (${ftLabel(F.band.lo)}–${ftLabel(F.band.hi)} FT)`]);
+    if (!why.length) continue;
+    const tx = h.x + 14 * K, ty = h.y - 92 * K, bx = [h.x - 8 * K, ty - 18 * K, tx + 470 * K, h.y + 8 * K];
+    if (!free(bx)) continue;
+    boxes.push(bx); notes.push(h);
+    o2.shadowBlur = 0; o2.fillStyle = 'rgba(245,248,252,0.95)'; o2.beginPath(); o2.moveTo(h.x, h.y - 7 * K); o2.lineTo(h.x + 6 * K, h.y + 4 * K); o2.lineTo(h.x - 6 * K, h.y + 4 * K); o2.closePath(); o2.fill();
+    o2.strokeStyle = 'rgba(235,240,250,0.6)'; o2.lineWidth = 1 * K; o2.beginPath(); o2.moveTo(h.x, h.y - 10 * K); o2.lineTo(h.x, ty + 4 * K); o2.lineTo(tx - 4 * K, ty + 4 * K); o2.stroke();
+    o2.shadowBlur = 8 * K;
+    font(600, 15, 2.5); o2.fillStyle = 'rgba(245,248,252,0.95)'; o2.fillText(`HIGH POINT  ${ftLabel(Math.round(h.z / FT / 10) * 10)} FT`, tx, ty);
+    why.forEach(([c, s2], j) => { font(500, 12, 2); o2.fillStyle = css(c, 0.95); o2.fillText(s2, tx, ty + (20 + 17 * j) * K); });
+  }
+  let placed = 0;
+  for (const nm of names.sort((p1, p2) => p2.len - p1.len)) {
+    if (placed >= 10) break;
+    font(600, 14, 2.5); const w = Math.max(o2.measureText(nm.r.name.toUpperCase()).width, 120 * K);
+    const bx = [nm.x + 6 * K, nm.y - 28 * K, nm.x + 16 * K + w, nm.y + 12 * K];
+    if (!free(bx)) continue;
+    boxes.push(bx); placed++;
+    o2.shadowBlur = 8 * K; o2.fillStyle = 'rgba(240,244,250,0.92)'; o2.fillText(nm.r.name.toUpperCase(), nm.x + 10 * K, nm.y - 10 * K);
+    font(500, 11, 2); o2.fillStyle = 'rgba(170,185,205,0.8)'; o2.fillText(nm.r.src, nm.x + 10 * K, nm.y + 6 * K);
+  }
+  o2.shadowBlur = 0;
   o2.restore();
 }
 // The grade's colour: nothing, amber (least bad / fair), green (good).
