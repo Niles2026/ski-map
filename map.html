@@ -324,8 +324,11 @@ async function loadForcing(use) {
     // background, but not again within 2 hours of the last try (it failed, or the window closed before it finished).
     // Sparing on purpose: a refresh is ~500 places × 4 requests, a big share of Open-Meteo's free daily allowance.
     let tried = 0; try { tried = +localStorage.getItem('ski-forcing-tried') || 0; } catch { /* none */ }
-    const want = Date.now() - s.at > (SK.refreshH ?? 12) * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.hrrr10 || !s.F.find(Boolean)?.rh800 || spotsMissing;
-    const go = want && Date.now() - tried > 2 * 3600e3;
+    // (Settings: refreshH 0 = every time the map opens - but not again within 4 hours, which keeps a day of restarts
+    // inside Open-Meteo's free daily allowance: a fetch is ~300 places × 4 requests, ~1,200 of its 10,000 a day.)
+    const onOpen = SK.refreshH === 0;
+    const want = onOpen || Date.now() - s.at > (SK.refreshH ?? 12) * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.hrrr10 || !s.F.find(Boolean)?.rh800 || spotsMissing;
+    const go = want && Date.now() - tried > (onOpen ? 4 : 2) * 3600e3;
     if (go) try { localStorage.setItem('ski-forcing-tried', String(Date.now())); } catch { /* fine */ }
     if (go) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
       // Say so (the saved forecast stays up): e.g. Open-Meteo's free daily limit, which resets at midnight UTC.

@@ -45,7 +45,7 @@
     ['pixelCap', 1.5, 'Map sharpness on high-DPI screens', 'sel', [[1, 'Standard (fastest)'], [1.5, 'Sharper'], [3, 'Full screen resolution']], 'Resources'],
     ['prefetch', true, 'Prepare the day before and after in the background', 'on', null, 'Resources'],
 
-    ['refreshH', 12, 'Fetch a new forecast when the saved one is older than', 'sel', [[6, '6 hr'], [12, '12 hr'], [24, '24 hr'], [48, '48 hr']], 'Data'],
+    ['refreshH', 12, 'Fetch a new forecast (it arrives ~3 min after the map opens; the saved one shows meanwhile)', 'sel', [[0, 'Every time the map opens (at most every 4 hr)'], [6, 'When older than 6 hr'], [12, 'When older than 12 hr'], [24, 'When older than 24 hr'], [48, 'When older than 48 hr']], 'Data'],
     ['mbUse', true, 'Use meteoblue cloud from opened meteograms', 'on', null, 'Data'],
     ['mbHours', 36, 'Keep meteoblue cloud for', 'sel', [[6, '6 hr'], [12, '12 hr'], [24, '24 hr'], [36, '36 hr'], [48, '48 hr']], 'Data'],
   ];
@@ -199,9 +199,10 @@
       ['balanced', 'Balanced', 'Most computers.'],
       ['full', 'Full', 'Desktop with a good graphics card. More streaks, full screen resolution.']] },
     { k: 'refreshH', q: 'How often should it fetch a new forecast?', o: [
-      [6, 'Every 6 hours', 'Freshest. Uses more of Open-Meteo\'s free allowance (about 500 places a time).'],
-      [12, 'Every 12 hours', 'Recommended: the models update a few times a day.'],
-      [24, 'Once a day', 'Least data.']] },
+      [0, 'Every time the map opens', 'At most every 4 hours. The new forecast arrives about 3 minutes after opening; the saved one shows meanwhile.'],
+      [6, 'When it opens, if the saved one is over 6 hours old', 'Each fetch is about 1,200 of Open-Meteo\'s 10,000 free calls a day.'],
+      [12, 'When it opens, if over 12 hours old', 'Recommended: the models update a few times a day.'],
+      [24, 'When it opens, if over a day old', 'Least data.']] },
     { k: 'mbUse', q: 'Use meteoblue\'s cloud when you open a meteogram?', o: [
       [true, 'Yes', 'Its cloud by height replaces the map\'s own near that spot, for a while.'],
       [false, 'No', 'Keep the map\'s own cloud everywhere.']] },
