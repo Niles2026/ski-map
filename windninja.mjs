@@ -35,7 +35,7 @@ const km = (a, b) => Math.hypot((a[0] - b[0]) * 111.2, (a[1] - b[1]) * 111.2 * M
 for (const c of [...cells.values()].sort((a, b) => b.n - a.n)) { const p = [c.lat / c.n, c.lon / c.n]; if (c.n >= 2 && S.every((q) => km(q, p) > 10)) S.push(p); }
 const AREAS = S.slice(0, MAX).map(([lat, lon], i) => ({ id: `a${String(i).padStart(2, '0')}`, lat: +lat.toFixed(4), lon: +lon.toFixed(4) }));
 
-// ---- The days' surface wind at each area's centre (HRRR 10 m and free-air blend, below): 9 am–3 pm mean vector.
+// ---- The days' surface wind at each area's centre (Open-Meteo NBM, 10 m): 9 am–3 pm mean vector.
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
 const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const end = addDays(today, DAYS - 1);
@@ -44,44 +44,14 @@ const testWind = arg('test-wind', null)?.split(',').map(Number); // (--test-wind
 if (testWind) for (const a of AREAS) { winds[a.id] = {}; for (let d = 0; d < DAYS; d++) winds[a.id][addDays(today, d)] = { kph: testWind[0], from: testWind[1] }; }
 for (let b = 0; b < AREAS.length && !testWind; b += 50) {
   const B = AREAS.slice(b, b + 50);
-  // HRRR (Open-Meteo's GFS-seamless: HRRR for ~2 days, then GFS): the 10 m wind and the free wind at the area's
-  // height (between 850 and 700 hPa by their heights): speeds averaged, the free wind's direction - the best mix against NWAC's mountain
-  // stations (a week of hours, 21 Nov 2026); 10 m winds alone run far too light on exposed ground.
-  const V8 = 'wind_speed_10m,wind_direction_10m,wind_speed_850hPa,wind_direction_850hPa,wind_speed_700hPa,wind_direction_700hPa,geopotential_height_850hPa,geopotential_height_700hPa';
-  const url = `https://api.open-meteo.com/v1/forecast?latitude=${B.map((a) => a.lat)}&longitude=${B.map((a) => a.lon)}&models=gfs_seamless&hourly=${V8}&start_date=${today}&end_date=${end}&timezone=America%2FLos_Angeles`;
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${B.map((a) => a.lat)}&longitude=${B.map((a) => a.lon)}&models=ncep_nbm_conus&hourly=wind_speed_10m,wind_direction_10m&start_date=${today}&end_date=${end}&timezone=America%2FLos_Angeles`;
   const r = await fetch(url); if (!r.ok) throw new Error(`Open-Meteo ${r.status}: ${(await r.text()).slice(0, 120)}`);
   const j = await r.json(), arr = Array.isArray(j) ? j : [j];
-  const vec = (s, d) => [s * Math.sin(d * Math.PI / 180), s * Math.cos(d * Math.PI / 180)]; // (from-vector)
-  // The free wind is taken at the area's ridgeline height (the 85th percentile of a 7×7 sample of its ground), not
-  // its centre's: the centres sit near the valleys, and the ridges are where the free wind reaches the ground.
-  // (Kept in ridge.json: ground doesn't change, so it's looked up once per area, not every morning.)
-  const RF = join(WORK, 'ridge.json'), ridge = existsSync(RF) ? JSON.parse(readFileSync(RF, 'utf8')) : {};
-  for (const a of B) {
-    const rk = `${a.lat},${a.lon}`; if (ridge[rk] != null) { ridge[a.id] = ridge[rk]; continue; }
-    const kx = Math.cos(a.lat * Math.PI / 180), P = [];
-    for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) P.push([a.lat + y * HALF_KM / 3 / 111.2, a.lon + x * HALF_KM / 3 / (111.2 * kx)]);
-    try {
-      const e = (await (await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${P.map((p) => p[0].toFixed(4))}&longitude=${P.map((p) => p[1].toFixed(4))}`)).json()).elevation.filter((z) => z != null).sort((p, q) => p - q);
-      ridge[a.id] = ridge[rk] = e[Math.floor(e.length * 0.85)];
-    } catch { /* the centre's height, below */ }
-  }
-  try { mkdirSync(WORK, { recursive: true }); writeFileSync(RF, JSON.stringify(Object.fromEntries(Object.entries(ridge).filter(([k]) => k.includes(','))))); } catch { /* next time */ }
   B.forEach((a, k) => {
-    const h = arr[k].hourly, zg = ridge[a.id] ?? arr[k].elevation; winds[a.id] = {};
-    const blend = (i) => {
-      if (h.wind_speed_10m[i] == null) return null;
-      const s10 = vec(h.wind_speed_10m[i], h.wind_direction_10m[i]), z8 = h.geopotential_height_850hPa[i], z7 = h.geopotential_height_700hPa[i];
-      if (h.wind_speed_850hPa[i] == null || h.wind_speed_700hPa[i] == null || z8 == null || z7 == null) return s10;
-      const w = Math.min(1, Math.max(0, (zg - z8) / (z7 - z8))), a8 = vec(h.wind_speed_850hPa[i], h.wind_direction_850hPa[i]), a7 = vec(h.wind_speed_700hPa[i], h.wind_direction_700hPa[i]);
-      const fr = [a8[0] + (a7[0] - a8[0]) * w, a8[1] + (a7[1] - a8[1]) * w];
-      // Speeds averaged, the free wind's direction (averaging the vectors cancels out when the 10 m wind is turned
-      // against the flow above, as at Crystal on 21 Nov: 2 mph against 23 measured).
-      const f = Math.hypot(...fr); if (f < 0.1) return s10;
-      const sp = (Math.hypot(...s10) + f) / 2; return [fr[0] / f * sp, fr[1] / f * sp];
-    };
+    const h = arr[k].hourly; winds[a.id] = {};
     for (let d = 0; d < DAYS; d++) {
       const iso = addDays(today, d); let u = 0, v = 0, n = 0;
-      h.time.forEach((t, i) => { const hr = +t.slice(11, 13); const b = t.startsWith(iso) && hr >= 9 && hr <= 15 ? blend(i) : null; if (b) { u += b[0]; v += b[1]; n++; } });
+      h.time.forEach((t, i) => { const hr = +t.slice(11, 13); if (t.startsWith(iso) && hr >= 9 && hr <= 15 && h.wind_speed_10m[i] != null) { const s = h.wind_speed_10m[i], dr = h.wind_direction_10m[i] * Math.PI / 180; u += s * Math.sin(dr); v += s * Math.cos(dr); n++; } });
       if (n) winds[a.id][iso] = { kph: Math.max(1, Math.hypot(u, v) / n), from: (Math.atan2(u, v) * 180 / Math.PI + 360) % 360 };
     }
   });
