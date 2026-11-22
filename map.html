@@ -475,7 +475,7 @@ function setDay(iso, go = false) {
   const d = new Date(iso + 'T12:00:00Z');
   document.getElementById('wd').textContent = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
   document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
-  if (FORCING) { useDay(iso); refreshTiles(false); bestRun(); prefetchSoon(); window.rankRefresh?.(); }
+  if (FORCING) { useDay(iso); refreshTiles(false); bestRun(); prefetchSoon(); window.rankRefresh?.(); warmDays(); }
   popup.remove(); avyRefresh(false);
   if (go) { updateKey(DAY_LAYERS); showConfidence(); } // (the day's layers changed: flash them in the key)
   const r = go && !SEL && bestShown?.r;
@@ -513,7 +513,9 @@ function gridW(lat, lon) {
   let W = [[j * G.nlon + i, (1 - u) * (1 - v)], [j * G.nlon + i + 1, u * (1 - v)], [(j + 1) * G.nlon + i, (1 - u) * v], [(j + 1) * G.nlon + i + 1, u * v]];
   if (HAS) { W = W.map(([p, w]) => [HAS[p], w]).filter(([p]) => p >= 0); const t = W.reduce((s, x) => s + x[1], 0); if (t > 0) W = W.map(([p, w]) => [p, w / t]); }
   const kx = Math.cos(lat * D2R), S = [];
-  for (let s = 0; s < SPOTS.length; s++) { if (HAS && HAS[NG + s] < 0) continue; const d = Math.hypot(SPOTS[s][0] - lat, (SPOTS[s][1] - lon) * kx) * 111.2; if (d < 10) S.push([NG + s, clamp((10 - d) / 7, 0, 1)]); }
+  // (A spot 10 km off north-south or east-west alone is out of reach - hypot is never less than either side - so most
+  // are skipped before the hypot; the ones left get exactly the same d as before.)
+  for (let s = 0; s < SPOTS.length; s++) { if (HAS && HAS[NG + s] < 0) continue; const sp = SPOTS[s], a = sp[0] - lat, b = (sp[1] - lon) * kx; if (Math.abs(a) * 111.2 >= 10 || Math.abs(b) * 111.2 >= 10) continue; const d = Math.hypot(a, b) * 111.2; if (d < 10) S.push([NG + s, clamp((10 - d) / 7, 0, 1)]); }
   if (S.length) {
     const share = Math.max(...S.map((x) => x[1])), tot = S.reduce((a, x) => a + x[1], 0);
     W = W.map(([p, w]) => [p, w * (1 - share)]); for (const [p, w] of S) W.push([p, share * w / tot]);
@@ -549,6 +551,50 @@ function gradeAt(W, ft, az) {
     const o0 = (p * NL + l) * 8, o1 = o0 + 8;
     q += w * ((QDAY[o0 + s0] * (1 - wa) + QDAY[o0 + s1] * wa) * (1 - wl) + (QDAY[o1 + s0] * (1 - wa) + QDAY[o1 + s1] * wa) * wl);
   }
+  return q / 255;
+}
+// The same for the tile painters, which ask for weights tens of thousands of times a tile: gridWT writes gridW's
+// weights into fixed typed scratch (WT_P, WT_W: WT_N of them) and skyAtT, loadAtT and gradeAtT read them from there,
+// with the same arithmetic in the same order (so the same values to the bit), and nothing allocated per call. (The
+// scratch is shared: a painter fills it and reads it straight back, one tile at a time. The workers declare their own.)
+const WT_P = new Int32Array(4 + SPOTS.length), WT_W = new Float64Array(4 + SPOTS.length), WT_SI = new Int32Array(SPOTS.length), WT_S = new Float64Array(SPOTS.length), SKYV = new Float64Array(2), LOADV = new Float64Array(2); let WT_N = 0;
+// The spots that can be within 10 km of some point of a tile, in their order: the distance to the tile's box with the
+// narrowest longitude scale is never more than gridW's, and a km to spare covers the rounding.
+function spotsNear(c) {
+  const n = tile2lat(c.y, c.z), s = tile2lat(c.y + 1, c.z), w = tile2lon(c.x, c.z), e = tile2lon(c.x + 1, c.z), kx = Math.cos(Math.max(Math.abs(n), Math.abs(s)) * D2R), out = [];
+  for (let i = 0; i < SPOTS.length; i++) { const dl = Math.max(0, s - SPOTS[i][0], SPOTS[i][0] - n), dg = Math.max(0, w - SPOTS[i][1], SPOTS[i][1] - e); if (Math.hypot(dl, dg * kx) * 111.2 < 11) out.push(i); }
+  return Int32Array.from(out);
+}
+function gridWT(lat, lon, SP) {
+  const fj = clamp((lat - G.lat0) / G.d, 0, G.nlat - 1.001), fi = clamp((lon - G.lon0) / G.d, 0, G.nlon - 1.001);
+  const j = Math.floor(fj), i = Math.floor(fi), v = fj - j, u = fi - i, p0 = j * G.nlon + i;
+  WT_P[0] = p0; WT_W[0] = (1 - u) * (1 - v); WT_P[1] = p0 + 1; WT_W[1] = u * (1 - v); WT_P[2] = p0 + G.nlon; WT_W[2] = (1 - u) * v; WT_P[3] = p0 + G.nlon + 1; WT_W[3] = u * v;
+  let n = 4;
+  if (HAS) { let t = 0; n = 0; for (let q = 0; q < 4; q++) { const p = HAS[WT_P[q]]; if (p >= 0) { const w = WT_W[q]; WT_P[n] = p; WT_W[n] = w; t += w; n++; } } if (t > 0) for (let q = 0; q < n; q++) WT_W[q] = WT_W[q] / t; }
+  const kx = Math.cos(lat * D2R); let ns = 0;
+  for (let m = 0; m < SP.length; m++) { const s = SP[m]; if (HAS && HAS[NG + s] < 0) continue; const sp = SPOTS[s], a = sp[0] - lat, b = (sp[1] - lon) * kx; if (Math.abs(a) * 111.2 >= 10 || Math.abs(b) * 111.2 >= 10) continue; const d = Math.hypot(a, b) * 111.2; if (d < 10) { WT_SI[ns] = NG + s; WT_S[ns] = clamp((10 - d) / 7, 0, 1); ns++; } }
+  if (ns) {
+    // (every spot's weight is above 0, so a running max from 0 is Math.max)
+    let share = 0, tot = 0; for (let m = 0; m < ns; m++) { if (WT_S[m] > share) share = WT_S[m]; tot += WT_S[m]; }
+    for (let q = 0; q < n; q++) WT_W[q] = WT_W[q] * (1 - share);
+    for (let m = 0; m < ns; m++) { WT_P[n] = WT_SI[m]; WT_W[n] = share * WT_S[m] / tot; n++; }
+  }
+  WT_N = n;
+}
+function skyAtT(ft) {
+  const fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l; let c = 0, s = 0, wt = 0;
+  for (let q = 0; q < WT_N; q++) { const w = WT_W[q]; if (!w) continue; const o = WT_P[q] * NL + l; c += w * (INC[o] * (1 - wl) + INC[o + 1] * wl); s += w * (SHD[o] * (1 - wl) + SHD[o + 1] * wl); wt += w; }
+  if (wt) { SKYV[0] = c / 255; SKYV[1] = s / 255; } else { SKYV[0] = 0; SKYV[1] = 1; }
+}
+function loadAtT(ft) {
+  const fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l; let a = 0, s = 0;
+  for (let q = 0; q < WT_N; q++) { const w = WT_W[q]; if (!w) continue; const o = WT_P[q] * NL + l; a += w * (NEW24[o] * (1 - wl) + NEW24[o + 1] * wl); s += w * (STORM[o] * (1 - wl) + STORM[o + 1] * wl); }
+  LOADV[0] = a; LOADV[1] = s;
+}
+function gradeAtT(ft, az) {
+  const fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l;
+  const fa = (((az % 360) + 360) % 360) / 45, s0 = Math.floor(fa) % 8, s1 = (s0 + 1) % 8, wa = fa - Math.floor(fa); let q = 0;
+  for (let m = 0; m < WT_N; m++) { const w = WT_W[m]; if (!w) continue; const o0 = (WT_P[m] * NL + l) * 8, o1 = o0 + 8; q += w * ((QDAY[o0 + s0] * (1 - wa) + QDAY[o0 + s1] * wa) * (1 - wl) + (QDAY[o1 + s0] * (1 - wa) + QDAY[o1 + s1] * wa) * wl); }
   return q / 255;
 }
 
@@ -593,7 +639,9 @@ async function terrarium(z, x, y) {
   if (decoded.size > 160) decoded.delete(decoded.keys().next().value);
   return p;
 }
-// A tile's elevation at the most detail there is: its four next-zoom tiles as one 512×512 grid.
+// A tile's elevation at the most detail there is: its four next-zoom tiles as one 512×512 grid. (That merged grid is
+// the caller's alone and the tile painters move it to their worker - don't keep or share it; at zoom 15 and up it is
+// the shared decoded tile, which is never moved.)
 async function elevation(c) {
   if (c.z >= 15) return { E: await terrarium(c.z, c.x, c.y), N: 256, z: c.z };
   const parts = await Promise.all([[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) => terrarium(c.z + 1, 2 * c.x + i, 2 * c.y + j)));
@@ -602,7 +650,8 @@ async function elevation(c) {
   return { E, N, z: c.z + 1 };
 }
 // The same grid with a margin of P cells from the neighbouring tiles on every side (for work that looks past the
-// tile's edge, so neighbours agree along it). The tile's own data is required; a missing neighbour leaves 0.
+// tile's edge, so neighbours agree along it). The tile's own data is required; a missing neighbour leaves 0. (Always a
+// new grid, moved to the worker that paints it: don't keep or share it.)
 async function elevationPad(c, P) {
   const deep = c.z < 15, z = deep ? c.z + 1 : c.z, n = deep ? 2 : 1, N = 256 * n, NP = N + 2 * P, E = new Float32Array(NP * NP);
   const m = Math.ceil(P / 256), lim = 2 ** z, jobs = [];
@@ -806,22 +855,35 @@ function paintCore(job) {
   const ex = z <= 9 ? 3 : z <= 11 ? 2 : 1.4;
   // Zoomed out a pixel averages a lot of ground and slopes read gentler: lower the bar to match (22° from zoom 12).
   const s0 = [6, 9, 13, 17, 20][z - 7] ?? 22, s1 = s0 - 3;
-  // Snow depth at a pixel from the block fits (blended between blocks, across areas) and its own elevation.
-  const sc = snow ? 2 ** snow.dz : 1;
-  const depthAt = (r, k, e) => {
-    const fx = snow.ax * NB + (snow.ox + (k + 0.5) / N) / sc * NB - 0.5, fy = snow.ay * NB + (snow.oy + (r + 0.5) / N) / sc * NB - 0.5;
-    const i0 = Math.floor(fx), j0 = Math.floor(fy), u = fx - i0, v = fy - j0;
-    const at = (gi, gj) => {
-      const f = snow.fits[`${snow.zs}/${Math.floor(gi / NB)}/${Math.floor(gj / NB)}`] ?? snow.fits[snow.own];
-      const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB);
-      return Math.max(0, f.A[o] + f.B[o] * e);
+  // Snow depth at a pixel from the block fits (blended between blocks, across areas) and its own elevation. The block
+  // position goes with the column (fx) and the row (fy) alone, so each is worked out once; and the fits' A and B at
+  // every block corner the tile touches are looked up once a tile (same keys, same fallback), not by a string key four
+  // times a pixel.
+  let depthAt = null;
+  if (snow) {
+    const sc = 2 ** snow.dz, CI = new Int32Array(N), CU = new Float64Array(N), RJ = new Int32Array(N), RV = new Float64Array(N);
+    for (let k = 0; k < N; k++) { const fx = snow.ax * NB + (snow.ox + (k + 0.5) / N) / sc * NB - 0.5, i0 = Math.floor(fx); CI[k] = i0; CU[k] = fx - i0; }
+    for (let r = 0; r < N; r++) { const fy = snow.ay * NB + (snow.oy + (r + 0.5) / N) / sc * NB - 0.5, j0 = Math.floor(fy); RJ[r] = j0; RV[r] = fy - j0; }
+    // (fx only grows with k and fy with r, so the corners run from the first pixel's to one past the last's)
+    const gi0 = CI[0], gj0 = RJ[0], LW = CI[N - 1] - gi0 + 2, LH = RJ[N - 1] - gj0 + 2, LA = new Float64Array(LW * LH), LB = new Float64Array(LW * LH);
+    for (let b = 0; b < LH; b++) for (let a = 0; a < LW; a++) {
+      const gi = gi0 + a, gj = gj0 + b, f = snow.fits[`${snow.zs}/${Math.floor(gi / NB)}/${Math.floor(gj / NB)}`] ?? snow.fits[snow.own];
+      const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB); LA[b * LW + a] = f.A[o]; LB[b * LW + a] = f.B[o];
+    }
+    depthAt = (r, k, e) => {
+      const q = (RJ[r] - gj0) * LW + (CI[k] - gi0), u = CU[k], v = RV[r];
+      const d00 = Math.max(0, LA[q] + LB[q] * e), d10 = Math.max(0, LA[q + 1] + LB[q + 1] * e);
+      const d01 = Math.max(0, LA[q + LW] + LB[q + LW] * e), d11 = Math.max(0, LA[q + LW + 1] + LB[q + LW + 1] * e);
+      return Math.min(250, (d00 * (1 - u) + d10 * u) * (1 - v) + (d01 * (1 - u) + d11 * u) * v);
     };
-    return Math.min(250, (at(i0, j0) * (1 - u) + at(i0 + 1, j0) * u) * (1 - v) + (at(i0, j0 + 1) * (1 - u) + at(i0 + 1, j0 + 1) * u) * v);
-  };
+  }
+  // The forecast weights: each column's longitude once, and only the spots near enough to this tile to count.
+  const LON = new Float64Array(N); for (let k = 0; k < N; k++) LON[k] = tile2lon(c.x + (k + 0.5) / N, c.z);
+  const SP = spotsNear(c), showCloud = !!(job.showCloud && INC), showGrades = !!(Q && job.showGrades);
   for (let r = 0; r < N; r++) {
     const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
     const rm = Math.max(0, r - 1), rp = Math.min(N - 1, r + 1);
-    let W = null, wLon = -999;
+    let hasW = false, wLon = -999;
     for (let k = 0; k < N; k++) {
       const km = Math.max(0, k - 1), kp = Math.min(N - 1, k + 1), e = E[r * N + k];
       const gx = (E[r * N + kp] - E[r * N + km]) / ((kp - km) * cell), gy = (E[rp * N + k] - E[rm * N + k]) / ((rp - rm) * cell);
@@ -829,10 +891,10 @@ function paintCore(job) {
       let lit = clamp(0.5 + (nx * SUN[0] + ny * SUN[1] + nz * SUN[2] - SUN[2]) * 2.4, 0, 1);
       // Flat light: where no sun reaches, the relief loses its shading (as the snow does to the eye). (The cloud deck
       // itself is its own layer, over lakes and the avalanche shading: cloudCore.)
-      if (job.showCloud && INC) {
-        const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
-        if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
-        const cs = 1 - (1 - skyAt(W, e / FT)[1]) * gridFade(lat, lon); lit = 0.5 + (lit - 0.5) * (0.3 + 0.7 * cs);
+      if (showCloud) {
+        const lon = LON[k];
+        if (!hasW || Math.abs(lon - wLon) > 0.002) { gridWT(lat, lon, SP); hasW = true; wLon = lon; }
+        skyAtT(e / FT); const cs = 1 - (1 - SKYV[1]) * gridFade(lat, lon); lit = 0.5 + (lit - 0.5) * (0.3 + 0.7 * cs);
       }
       if (job.liveShade) lit = 0.5 + (lit - 0.5) * (z >= 15 ? 0.3 : z >= 14 ? 0.45 : z >= 13 ? 0.75 : 1); // close in, the live lidar shading takes over
       const sh0 = 0.03 + 0.17 * lit * lit;
@@ -843,11 +905,11 @@ function paintCore(job) {
         if (a > 0) { const w = 0.42 + 0.75 * lit; R += (0.86 * w - R) * a; Gc += (0.91 * w - Gc) * a; B += (0.99 * w - B) * a; }
       }
       const sl = Math.atan(Math.hypot(gx, gy)) / D2R;
-      if (Q && job.showGrades && sl > s1 && sl < 49 && e > 150) {
-        const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
-        if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
-        const [n24, nst] = loadAt(W, e / FT);
-        const q = gradeAt(W, e / FT, (Math.atan2(-gx, gy) / D2R + 360) % 360) * loadFactor(sl, n24, nst); // too much snow: bogging on low angles, loading on steeps
+      if (showGrades && sl > s1 && sl < 49 && e > 150) {
+        const lon = LON[k];
+        if (!hasW || Math.abs(lon - wLon) > 0.002) { gridWT(lat, lon, SP); hasW = true; wLon = lon; }
+        loadAtT(e / FT);
+        const q = gradeAtT(e / FT, (Math.atan2(-gx, gy) / D2R + 360) % 360) * loadFactor(sl, LOADV[0], LOADV[1]); // too much snow: bogging on low angles, loading on steeps
         const gq = sstep(0.32, 0.44, q), a = sstep(0.18, 0.25, q) * sstep(s1, s0 + 2, sl) * (1 - sstep(43, 49, sl)) * (0.42 + 0.43 * gq);
         if (a > 0) {
           const sh = 0.22 + 0.9 * lit;
@@ -877,28 +939,36 @@ function cloudCore(job) {
   // Toward each hour's sun: unit steps in the grid (east = +k, north = −r) and the rise per cell the terrain must beat.
   const S = sun.filter((s) => s.alt > 1).map((s) => ({ dk: Math.sin(s.az * D2R), dr: -Math.cos(s.az * D2R), tan: Math.tan(s.alt * D2R) * cell, sx: Math.cos(s.alt * D2R) * Math.sin(s.az * D2R), sy: Math.cos(s.alt * D2R) * Math.cos(s.az * D2R), sz: Math.sin(s.alt * D2R) }));
   const STEPS = [1, 2, 3, 5, 8, 12, 18, 27, 40, 60, 90, 135, 200, 256].filter((d) => d <= P);
-  const st = N > 256 ? 2 : 1;
+  const st = N > 256 ? 2 : 1, NS = STEPS.length, NSUN = S.length, fast = P >= st;
+  // Each sun's march as offsets in the padded grid and the rise each step must beat, worked out once a tile. (A step
+  // moves at most d <= P cells either way, so it never leaves the padding: the old bounds test never fired.)
+  const OFF = new Int32Array(NSUN * NS), THR = new Float64Array(NSUN * NS);
+  for (let j = 0; j < NSUN; j++) for (let q = 0; q < NS; q++) { const d = STEPS[q]; OFF[j * NS + q] = Math.round(S[j].dr * d) * NP + Math.round(S[j].dk * d); THR[j * NS + q] = d * S[j].tan; }
+  const LON = new Float64Array(N); for (let k = 0; k < N; k++) LON[k] = tile2lon(c.x + (k + 0.5) / N, c.z);
+  const SP = spotsNear(c);
   for (let r = 0; r < N; r++) {
-    const lat = tile2lat(c.y + (r + 0.5) / N, c.z); let W = null, wLon = -999, wfrom = 0, wsp = 0;
+    const lat = tile2lat(c.y + (r + 0.5) / N, c.z); let hasW = false, wLon = -999, wfrom = 0, wsp = 0;
     for (let k = 0; k < N; k++) {
-      const lon = tile2lon(c.x + (k + 0.5) / N, c.z), e = at(r, k);
-      if (!W || Math.abs(lon - wLon) > 0.002) {
-        W = gridW(lat, lon); wLon = lon; wsp = 0;
-        if (WINDU) { const fl = Math.max(0, Math.min(NL - 1.001, (e / FT - L0) / LD)), l = Math.floor(fl); let wu = 0, wv = 0, ww = 0; for (const [p, w] of W) { if (!w) continue; wu += w * WINDU[p * NL + l]; wv += w * WINDV[p * NL + l]; ww += w; } if (ww > 0) { wu /= ww; wv /= ww; wsp = Math.hypot(wu, wv); wfrom = Math.atan2(-wu, -wv); } }
+      const lon = LON[k], i0 = (r + P) * NP + k + P, e = EP[i0];
+      if (!hasW || Math.abs(lon - wLon) > 0.002) {
+        gridWT(lat, lon, SP); hasW = true; wLon = lon; wsp = 0;
+        if (WINDU) { const fl = Math.max(0, Math.min(NL - 1.001, (e / FT - L0) / LD)), l = Math.floor(fl); let wu = 0, wv = 0, ww = 0; for (let q = 0; q < WT_N; q++) { const p = WT_P[q], w = WT_W[q]; if (!w) continue; wu += w * WINDU[p * NL + l]; wv += w * WINDV[p * NL + l]; ww += w; } if (ww > 0) { wu /= ww; wv /= ww; wsp = Math.hypot(wu, wv); wfrom = Math.atan2(-wu, -wv); } }
       }
       const fade = gridFade(lat, lon); if (fade <= 0.02) continue;
-      // The slope here (over ±st cells): its normal, aspect, angle.
-      const gx = (at(r, Math.min(N - 1 + P, k + st)) - at(r, Math.max(-P, k - st))) / (2 * st * cell), gy = (at(Math.min(N - 1 + P, r + st), k) - at(Math.max(-P, r - st), k)) / (2 * st * cell);
+      // The slope here (over ±st cells): its normal, aspect, angle. (With the padding at least st, as cloudTile always
+      // sends, the neighbours are straight reads; the clamped form is for a thinner one.)
+      const gx = fast ? (EP[i0 + st] - EP[i0 - st]) / (2 * st * cell) : (at(r, Math.min(N - 1 + P, k + st)) - at(r, Math.max(-P, k - st))) / (2 * st * cell);
+      const gy = fast ? (EP[i0 + st * NP] - EP[i0 - st * NP]) / (2 * st * cell) : (at(Math.min(N - 1 + P, r + st), k) - at(Math.max(-P, r - st), k)) / (2 * st * cell);
       const slope = Math.atan(Math.hypot(gx, gy)), aspect = Math.atan2(-gx, gy);
       let wf = 0; if (wsp > 0 && slope > 0.09) { let d = Math.abs(aspect - wfrom) % (2 * Math.PI); if (d > Math.PI) d = 2 * Math.PI - d; wf = Math.cos(d) * Math.min(1, wsp / 40) * Math.min(1, Math.max(0.3, slope / 0.52)); }
-      const [ci0, shd] = skyAt(W, (e + 250 * wf) / FT), ci = ci0 * fade;
+      skyAtT((e + 250 * wf) / FT); const shd = SKYV[1], ci = SKYV[0] * fade;
       // Shade: hours the sun is off this face or behind terrain toward it.
       let shaded = 0;
-      if (S.length && shd > 0.15) {
+      if (NSUN && shd > 0.15) {
         const nl = Math.hypot(gx, gy, 1), nx = -gx / nl, ny = gy / nl, nz = 1 / nl; // (gy: per row, i.e. southward; north = −gy)
-        for (const s of S) {
-          if (nx * s.sx + ny * s.sy + nz * s.sz < 0.05) { shaded++; continue; }
-          for (const d of STEPS) { const rr = Math.round(r + s.dr * d), kk = Math.round(k + s.dk * d); if (rr < -P || kk < -P || rr >= N + P || kk >= N + P) break; if (at(rr, kk) - e > d * s.tan) { shaded++; break; } }
+        for (let j = 0; j < NSUN; j++) {
+          const s = S[j]; if (nx * s.sx + ny * s.sy + nz * s.sz < 0.05) { shaded++; continue; }
+          for (let q = j * NS, qe = q + NS; q < qe; q++) if (EP[i0 + OFF[q]] - e > THR[q]) { shaded++; break; }
         }
       }
       const sh = S.length ? shaded / S.length * shd * fade : 0;
@@ -1030,7 +1100,8 @@ try {
     `const SUN = ${JSON.stringify(SUN)}, GREEN = ${JSON.stringify(GREEN)}, AMBER = ${JSON.stringify(AMBER)};`,
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
-    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
+    `const WT_P = new Int32Array(${4 + SPOTS.length}), WT_W = new Float64Array(${4 + SPOTS.length}), WT_SI = new Int32Array(${SPOTS.length}), WT_S = new Float64Array(${SPOTS.length}), SKYV = new Float64Array(2), LOADV = new Float64Array(2); let WT_N = 0;`,
+    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
     `onmessage = async (m) => { const d = m.data; if (d.state) { STS.set(d.key, d.state); if (STS.size > 8) STS.delete(STS.keys().next().value); return; }
        const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; WINDU = s.WINDU; WINDV = s.WINDV; }
        const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : paintCore(j);
@@ -1065,10 +1136,15 @@ function pump() {
     // (look-ahead jobs for other days, bg, only when no tile on screen is waiting)
     let bi = 0; for (let i = 1; i < QUEUE.length; i++) { const a = QUEUE[i], b = QUEUE[bi]; if (!!a.bg !== !!b.bg ? !a.bg : a.job.c.z > b.job.c.z || (a.job.c.z === b.job.c.z && a.seq > b.seq)) bi = i; }
     const q = QUEUE.splice(bi, 1)[0];
-    w.busy = true; pending.set(q.seq, q.resolve); w.postMessage({ id: q.seq, job: q.job });
+    // A grid built for this job alone is moved to the worker, not copied (megabytes a tile otherwise serialised here);
+    // only when it is the whole of its buffer and not moved already.
+    const E = q.own && q.job.E, xfer = E && E.byteLength > 0 && E.byteOffset === 0 && E.buffer.byteLength === E.byteLength ? [E.buffer] : [];
+    w.busy = true; pending.set(q.seq, q.resolve); w.postMessage({ id: q.seq, job: q.job }, xfer);
   }
 }
-function runJob(job, signal, bg = false) {
+// own: the job's grid E was built for it alone and nothing here reads it again (so it may be moved to the worker).
+// Never for a shared one: a cached decoded tile or lidar's shared request would be left empty for the others.
+function runJob(job, signal, bg = false, own = false) {
   if (!POOL.length) { // no workers: here, with the job's day as the page's state for the moment
     const keep = [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV], S = [...DS.values()].find((x) => x.key === job.sk);
     if (S) ({ Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV } = S);
@@ -1076,7 +1152,7 @@ function runJob(job, signal, bg = false) {
     [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV] = keep;
     return encode(px, job.N, job.kind === 'grade' ? 'jpeg' : 'png');
   }
-  return new Promise((resolve, reject) => { QUEUE.push({ seq: ++jobSeq, job, signal, bg, resolve, reject }); pump(); });
+  return new Promise((resolve, reject) => { QUEUE.push({ seq: ++jobSeq, job, signal, bg, resolve, reject, own }); pump(); });
 }
 // Painted tiles, kept by their address (which holds the day, the forecast and the layers' settings: see refreshTiles):
 // a day seen before, or painted ahead, comes back without painting. The last ~600 (some 40 MB).
@@ -1092,11 +1168,16 @@ const urlDay = (url) => url.match(/[?&]d=([\d-]+)/)?.[1] ?? day;
 function paint(c, E, N, z, snowArea, signal, iso = day, bg = false) {
   let snow = null;
   if (snowArea) {
-    const fits = {}; for (const [k, f] of snowFits) if (k.startsWith(`${snowArea.zs}/`)) { const [, x, y] = k.split('/').map(Number); if (Math.abs(x - snowArea.ax) <= 1 && Math.abs(y - snowArea.ay) <= 1) fits[k] = f; }
-    const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= snowArea.fit;
+    // (all paintCore reads of a fit is A and B, 64 floats each, the same arrays by reference, set once and never
+    // replaced; D - the area's 256×256 NOAA depths, 256 KB, kept for coverOf - and Mx stay here instead of being
+    // copied to a worker with every tile)
+    const lite = (f) => f && (f.lite ??= { A: f.A, B: f.B });
+    const fits = {}; for (const [k, f] of snowFits) if (k.startsWith(`${snowArea.zs}/`)) { const [, x, y] = k.split('/').map(Number); if (Math.abs(x - snowArea.ax) <= 1 && Math.abs(y - snowArea.ay) <= 1) fits[k] = lite(f); }
+    const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= lite(snowArea.fit);
     snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
   }
-  return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES }, signal, bg);
+  // (elevation() merged a fresh grid for this tile when it went a zoom deeper; at its own zoom E is the shared decoded tile)
+  return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES }, signal, bg, z > c.z);
 }
 const tileOf = (url, scheme) => { const [z, x, y] = url.slice(scheme.length + 3).split(/[?.]/)[0].split('/').map(Number); return { z, x, y }; };
 const gone = (ac) => { if (ac?.signal?.aborted) throw new DOMException('aborted', 'AbortError'); };
@@ -1227,7 +1308,7 @@ async function cloudTile(c, iso, ac, bg = false) {
   const N = c.z < 15 ? 512 : 256, lat0 = tile2lat(c.y + 0.5, c.z), lon0 = tile2lon(c.x + 0.5, c.z), cell = WORLD * Math.cos(lat0 * D2R) / (N * 2 ** c.z);
   const sun = [9, 11, 13, 15].map((h) => SkiModel.sunPos(`${iso}T${String(h).padStart(2, '0')}:00`, lat0, lon0));
   const sk = stateFor(iso).key, t = await elevationPad(c, Math.min(256, Math.max(4, Math.round(3000 / cell)))); gone(ac);
-  return runJob({ kind: 'cloud', sk, c, E: t.E, N: t.N, P: t.P, sun }, ac?.signal, bg);
+  return runJob({ kind: 'cloud', sk, c, E: t.E, N: t.N, P: t.P, sun }, ac?.signal, bg, true);
 }
 maplibregl.addProtocol('cloud', (p, ac) => cachedData(p.url, () => cloudTile(tileOf(p.url, 'cloud'), urlDay(p.url), ac)));
 // avy:// avalanche danger by aspect and elevation (see avyCore).
@@ -1236,7 +1317,7 @@ async function loadTile(c, iso, ac, bg = false) {
   if (!FORCING) return encode(new Uint8ClampedArray(256 * 256 * 4), 256, 'png');
   const N = c.z < 15 ? 512 : 256, cell = WORLD * Math.cos(tile2lat(c.y + 0.5, c.z) * D2R) / (N * 2 ** c.z);
   const sk = stateFor(iso).key, t = await elevationPad(c, Math.min(256, Math.max(2, Math.round(500 / cell)) + 1)); gone(ac);
-  return runJob({ kind: 'load', sk, c, E: t.E, N: t.N, P: t.P }, null, bg);
+  return runJob({ kind: 'load', sk, c, E: t.E, N: t.N, P: t.P }, null, bg, true);
 }
 maplibregl.addProtocol('load', (p, ac) => cachedData(p.url, () => loadTile(tileOf(p.url, 'load'), urlDay(p.url), ac)));
 maplibregl.addProtocol('avy', (p, ac) => cachedData(p.url, () => avyTile(tileOf(p.url, 'avy'), urlDay(p.url), ac)));
@@ -1253,7 +1334,7 @@ async function avyTile(c, iso, ac, bg = false) {
   const N = 256;
   if (!zones.length) return encode(new Uint8ClampedArray(N * N * 4), N, 'png');
   const t = await elevation(c); gone(ac);
-  return runJob({ kind: 'avy', c, E: t.E, N: t.N, zones, cols: DANGER_COL.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16))) }, ac?.signal, bg);
+  return runJob({ kind: 'avy', c, E: t.E, N: t.N, zones, cols: DANGER_COL.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16))) }, ac?.signal, bg, t.z > c.z);
 }
 // water:// lakes and rivers from the USGS National Hydrography (its cached map), in the map's water colour: the
 // terrain alone misses lakes whose surface isn't dead flat in the data (Baker Lake, Lake Chelan). Lake names printed
@@ -1417,9 +1498,7 @@ const map = new maplibregl.Map({
       towns: { type: 'geojson', data: { type: 'FeatureCollection', features: (window.TOWNS ?? []).map(([n, lat, lon, r, p]) => ({ type: 'Feature', properties: { n, r, p }, geometry: { type: 'Point', coordinates: [lon, lat] } })) } },
       drive: { type: 'geojson', data: EMPTY }, driveClosed: { type: 'geojson', data: EMPTY },
       routes: { type: 'geojson', data: lines(ROUTES.map(rco), (i) => ({ kind: ROUTES[i].kind })) },
-      sel: { type: 'geojson', data: EMPTY },
-      selAnim: { type: 'geojson', data: EMPTY, lineMetrics: true },
-      selDot: { type: 'geojson', data: EMPTY },
+      sel: { type: 'geojson', data: EMPTY }, // (the run skied, its dot and streak, are drawn on their own canvas: drawSel)
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#070a10' } },
@@ -1456,10 +1535,6 @@ const map = new maplibregl.Map({
         paint: { 'line-color': hov('#e2ccff', ['coalesce', ['feature-state', 'c'], '#c9a2ff']), 'line-width': hov(4.2, 2.2), 'line-opacity': hov(1, 0.9) } },
       { id: 'sel-glow', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 10, 'line-opacity': 0.25, 'line-blur': 4 } },
       { id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 3.2, 'line-opacity': 0.55 } },
-      { id: 'sel-anim', type: 'line', source: 'selAnim', layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-width': 6, 'line-blur': 1, 'line-gradient': ['interpolate', ['linear'], ['line-progress'], 0, 'rgba(255,255,255,0)', 0.75, 'rgba(255,240,200,0.65)', 1, 'rgba(255,255,255,1)'] } },
-      { id: 'sel-dot-halo', type: 'circle', source: 'selDot', paint: { 'circle-radius': 16, 'circle-color': '#fff4dc', 'circle-opacity': 0.22, 'circle-blur': 0.8, 'circle-pitch-alignment': 'viewport' } },
-      { id: 'sel-dot', type: 'circle', source: 'selDot', paint: { 'circle-radius': 6, 'circle-color': '#ffffff', 'circle-stroke-color': '#f1dfb8', 'circle-stroke-width': 2.5, 'circle-pitch-alignment': 'viewport' } },
       { id: 'r-hit', type: 'line', source: 'routes', layout: { 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 14, 'line-opacity': 0 } },
       // Weather stations: an arrow the way the wind blows (longer the harder), a dot coloured by wind speed (grey: no wind sensor).
       { id: 'st-arrow', type: 'line', source: 'stationArrows', layout: { 'line-cap': 'round' }, paint: { 'line-color': ['get', 'col'], 'line-width': 2.4, 'line-opacity': 0.95 } },
@@ -2028,8 +2103,9 @@ const bandOf = (ft) => (ft < 4500 ? 0 : ft < 6000 ? 1 : 2); // below, near, abov
 // The problems on one aspect (0–7) and band (0–2).
 const problemsAt = (z, a, b) => zoneProblems(z).filter((q) => q.loc?.includes(`${ASPECTS[a]} ${BANDS[b]}`));
 function avyRefresh(bump = true) { // bump: the forecast or a setting changed (not just the day)
+  if (bump) avyVer++; // (before the map is ready too: the run scores kept by runScore go by it)
   if (!ready) return;
-  if (bump) avyVer++; src('avy-t')?.setTiles([tileURL('avy')]);
+  src('avy-t')?.setTiles([tileURL('avy')]);
   if (!AVY.geo) return;
   setData('avy', { type: 'FeatureCollection', features: AVY.geo.features.map((f) => {
     const z = AVY.byId.get(f.id), d = z && dayDanger(z, DAYS.indexOf(day)), lvl = d ? Math.max(d.lower ?? 0, d.middle ?? 0, d.upper ?? 0) : 0;
@@ -2064,8 +2140,8 @@ fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC').then((r) =>
       z.problems = (p.forecast_avalanche_problems ?? []).sort((a, b) => a.rank - b.rank).map((q) => ({ name: q.name, loc: q.location, likelihood: q.likelihood, size: q.size?.map(Number) }));
     } catch { /* no forecast */ }
   }));
-  AVY.loaded = true; avyRefresh(); bestRun();
-}).catch(() => { AVY.loaded = true; avyNote(); /* offline: no overlay */ });
+  AVY.loaded = true; SC_VER++; avyRefresh(); bestRun(); warmDays(); // (the other days' scores waited for this: see warmDays)
+}).catch(() => { AVY.loaded = true; SC_VER++; avyNote(); warmDays(); /* offline: no overlay */ });
 // A problem's rose (as NWAC draws it): aspects round the compass, the alpine in the middle, below treeline outside;
 // the forecast's aspects and bands filled, this spot's outlined.
 function rose(q, a, b, size = 58) {
@@ -2121,13 +2197,15 @@ function lightHTML(L) {
 // hour of transitions. Closed roads: parked at the gate, the closed road skinned both ways. A clicked run gets the
 // same card.
 const ACC = window.ROUTE_ACCESS ?? [];
+const TZ_OFF = new Map(); // date -> the Pacific clock's offset from UTC that day (h): a time-zone formatter is built on every call otherwise, and dayPlan asks for every run on every day click
 const fmtT = (h) => { const t = Math.round(h * 60), hh = Math.floor(t / 60) % 24, mm = t % 60, h12 = ((hh + 11) % 12) + 1; return `${h12}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`; };
 function sunTimes(iso, lat, lon) { // local hours (NOAA's approximation)
   const d = new Date(iso + 'T12:00:00Z'), doy = Math.round((d - Date.UTC(d.getUTCFullYear(), 0, 0)) / 864e5), g = 2 * Math.PI / 365 * (doy - 1);
   const eq = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
   const dec = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g) - 0.002697 * Math.cos(3 * g) + 0.00148 * Math.sin(3 * g);
   const ha = Math.acos(Math.cos(90.833 * D2R) / (Math.cos(lat * D2R) * Math.cos(dec)) - Math.tan(lat * D2R) * Math.tan(dec)) / D2R;
-  const off = +new Date(iso + 'T12:00:00Z').toLocaleString('en-US', { timeZone: TZ, hour: 'numeric', hour12: false }) - 12;
+  let off = TZ_OFF.get(iso);
+  if (off === undefined) { off = +new Date(iso + 'T12:00:00Z').toLocaleString('en-US', { timeZone: TZ, hour: 'numeric', hour12: false }) - 12; TZ_OFF.set(iso, off); }
   return { rise: (720 - 4 * (lon + ha) - eq) / 60 + off, set: (720 - 4 * (lon - ha) - eq) / 60 + off };
 }
 // The plan for one run on a day: null if it doesn't fit.
@@ -2148,8 +2226,38 @@ function dayPlan(r, iso) {
   const fits = finish <= sun.set + (SK.darkMin ?? 15) / 60 && home <= (SK.homeBy ?? 20);
   return { depart: start - GEAR_UP - dh, start, finish, home, tour, drive, via, closed: !!c, sun, fits };
 }
-// How good a run is that day: the grade at its middle height and aspect, less for too much snow and avalanche danger.
+// Speed: each run scored once per day state, whoever asks (the best-run pick, run colours, stay-home reasons, the card,
+// the rank grid, the idle warm-up). What runScoreRaw reads, and what keeps it:
+//  - the day state (QDAY with NEW24, STORM, INC, SHD, WINDU/WINDV and HAS, always set together): QDAY is a new array
+//    for each day and forecast generation, so it keys the store;
+//  - the forecast: GEN and the FORCING object (applyMB rewrites F.mb in place, and only ever with GEN++, which also
+//    catches a capture expiring while the shown day's QDAY is still the old one);
+//  - the avalanche forecast: avyVer (bumped as it loads and when the sample is toggled) and AVY_SAMPLE; nothing is
+//    kept until every zone's forecast is in (AVY.loaded), since the dangers land one zone at a time;
+//  - the run's snow cover: its COVER entry, by identity (a measured one is never replaced; pending, or none and asked
+//    again after 10 min, are new entries), so a run scored while its cover loaded is redone once it arrives, and
+//    coverOf is still asked on every call without a cover, as before;
+//  - SC_VER: bumped for anything else that changes a score without a new day state. Any new input to runScoreRaw (a
+//    setting, more avalanche data, a clock) must go into this key or bump SC_VER.
+// It reads no settings, no selected run and not the shown day (iso throughout). Callers get a copy: dayRuns scales s.q.
+let SC_VER = 0;
+const RS_MEMO = new WeakMap(); // QDAY -> Map(run -> { s, k, f, cv })
 function runScore(r, iso) {
+  if (!QDAY || !FORCING || r.zt == null) return null;
+  const k = `${iso}|${GEN}|${avyVer}|${AVY_SAMPLE ? 1 : 0}|${SC_VER}`;
+  let M = RS_MEMO.get(QDAY); if (!M) RS_MEMO.set(QDAY, (M = new Map()));
+  const hit = M.get(r);
+  if (hit && hit.k === k && hit.f === FORCING) {
+    if (hit.s.cover) return { ...hit.s };
+    coverOf(r); // (as before: asks for the cover once, or again 10 min after NOAA had none)
+    if (COVER.get(r) === hit.cv) return { ...hit.s };
+  }
+  const s = runScoreRaw(r, iso); if (!s) return null;
+  if (AVY.loaded) M.set(r, { s, k, f: FORCING, cv: COVER.get(r) });
+  return { ...s };
+}
+// How good a run is that day: the grade at its middle height and aspect, less for too much snow and avalanche danger.
+function runScoreRaw(r, iso) {
   if (!QDAY || !FORCING || r.zt == null) return null;
   const lat = (r.pts[1] + r.pts[r.pts.length - 1]) / 2, lon = (r.pts[0] + r.pts[r.pts.length - 2]) / 2, W = gridW(lat, lon);
   const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
@@ -2192,7 +2300,7 @@ function runScore(r, iso) {
   // (On the run's own aspect: windward faces in cloud more, shaded faces in flat light, blowing snow; model.js lightHour.)
   let [inC, shd] = skyAt(W, ft), [inT, shT] = skyAt(W, r.zt / FT);
   const pv = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING[pv], i0 = F ? F.time.indexOf(`${iso}T00:00`) : -1;
-  const asp = { az: r.aspect, slope: r.slope }, Lm = i0 >= 0 ? lightDay(F, i0, zmid, { ...asp, hz: r.hz }) : null, Lt = i0 >= 0 ? lightDay(F, i0, r.zt, asp) : null; // (its skyline, horizon.mjs, at the middle: the top is clear of it)
+  const asp = { az: r.aspect, slope: r.slope }, Lm = i0 >= 0 ? lightDay(F, i0, zmid, { ...asp, hz: r.hz, noDeck: true }) : null, Lt = i0 >= 0 ? lightDay(F, i0, r.zt, { ...asp, noDeck: true }) : null; // (its skyline, horizon.mjs, at the middle: the top is clear of it; noDeck: only the means are read here, so lightDay skips the deck scan)
   if (Lm) { inC = Lm.inCloud; shd = Lm.shadow; } if (Lt) { inT = Lt.inCloud; shT = Lt.shadow; }
   const vk = Math.min(Lm?.visKm ?? 20, Lt?.visKm ?? 20);
   const poor = Math.max(inC, inT, clamp((1.5 - vk) / 1.2, 0, 1)) * (1 - 0.75 * tr), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
@@ -2305,22 +2413,66 @@ function card(r, plan, s, head, foot) {
   else if (plan) h += `<div class="times"><div><span>LEAVE SEATTLE</span><b>${fmtT(plan.depart)}</b></div><div><span>SKIING</span><b>${fmtT(plan.start)} – ${fmtT(plan.finish)}</b></div><div><span>HOME</span><b style="${plan.fits ? '' : `color:${BAD}`}">${fmtT(plan.home)}</b></div></div>`;
   return `${h}<div class="bf">${foot}</div>`;
 }
+// A day-trip run within your limits that day: its plan, else null.
+function dayFits(r, iso) {
+  if (r.kind !== 'down' || r.acc == null) return null;
+  const plan = dayPlan(r, iso); if (!plan?.fits) return null;
+  // Your limits (settings, Run picks): drive, tour length, glacier travel, the steepest you'll ski, unnamed lines.
+  if ((SK.maxDrive && plan.drive > SK.maxDrive) || (SK.maxTour && plan.tour > SK.maxTour) || (SK.glacier === false && r.glacier)
+    || (SK.maxSteep && (r.steep ?? r.slope) > SK.maxSteep) || (SK.unnamed === false && r.name.startsWith('Unnamed'))) return null;
+  return plan;
+}
 // Every day-trip run scored for a day (the day's state must be in use: useDay). n: how many fit a day.
 function dayRuns(iso) {
   let n = 0; const all = [];
   for (const r of ROUTES) {
-    if (r.kind !== 'down' || r.acc == null) continue;
-    const plan = dayPlan(r, iso); if (!plan?.fits) continue;
-    // Your limits (settings, Run picks): drive, tour length, glacier travel, the steepest you'll ski, unnamed lines.
-    if ((SK.maxDrive && plan.drive > SK.maxDrive) || (SK.maxTour && plan.tour > SK.maxTour) || (SK.glacier === false && r.glacier)
-      || (SK.maxSteep && (r.steep ?? r.slope) > SK.maxSteep) || (SK.unnamed === false && r.name.startsWith('Unnamed'))) continue;
+    const plan = dayFits(r, iso); if (!plan) continue;
     n++;
-    const s = runScore(r, iso); if (!s) continue;
+    const s = runScore(r, iso); if (!s) continue; // (a copy: scaled here for the trip)
     // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it.
     s.q *= (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - (SK.preferTour ?? 4))) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
     all.push({ r, plan, s });
   }
   return { n, all };
+}
+// Another day's state as the page's own while fn runs, then the shown day's put back (scoring only: no worker post).
+function withDay(S, fn) {
+  const keep = [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, WINDU, WINDV, SURFU, SURFV, SURF, HAS];
+  ({ Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, MOV, WDIR, MSPD, WINDU, WINDV, SURFU, SURFV, SURF, HAS } = S);
+  try { return fn(); } finally { [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, WINDU, WINDV, SURFU, SURFV, SURF, HAS] = keep; }
+}
+// Speed: while the page is idle, the other days' grades and run scores are worked out ahead, nearest days first, a
+// slice at a time, so a day picked later is already scored (runScore keeps them). The same runs a click scores: every
+// descent with run colours on, else the ones that fit. Never while you're using the map: nothing while it moves, input
+// is waiting or the idle time is nearly gone, and a day's grades (gradesFor, 0.1 s+ in one go) only in a long idle
+// spell. Dropped when another day is picked or the forecast changes (GEN); the scores wait for the map and the
+// avalanche forecasts (none are kept before those). Off with the look-ahead (settings, Resources).
+let warmTok = 0;
+function warmDays() {
+  if (!FORCING || SK.prefetch === false || typeof requestIdleCallback !== 'function') return;
+  const tok = ++warmTok, g = GEN, d0 = DAYS.indexOf(day);
+  const order = DAYS.filter((x) => x !== day).sort((a, b) => Math.abs(DAYS.indexOf(a) - d0) - Math.abs(DAYS.indexOf(b) - d0));
+  let di = 0, ri = 0;
+  const busy = () => map.isMoving() || navigator.scheduling?.isInputPending?.() === true;
+  const later = (ms) => setTimeout(() => requestIdleCallback(step), ms);
+  const step = (dl) => {
+    if (tok !== warmTok || GEN !== g || !FORCING) return;
+    // (A forecast or meteoblue change not taken in yet, or a capture expiring: left to the page's own refresh, which
+    // restarts this, so the warm-up never clears the day states and painted tiles under the shown day.)
+    if (DS_F !== FORCING || DS_MB !== MB_GEN || mbLive().length !== MBCAP.length) return;
+    if (!ready || busy() || dl.timeRemaining() < 4) { later(250); return; }
+    const end = performance.now() + dl.timeRemaining() - 1;
+    while (di < order.length && performance.now() < end) {
+      const iso = order[di], S = DS.get(iso);
+      if (!S) { if (dl.timeRemaining() > 30 && !busy()) { dayState(iso); break; } later(500); return; } // (one day's grades per idle spell)
+      if (!AVY.loaded) { di++; ri = 0; continue; } // (grades only until then: warmDays runs again once it's in)
+      withDay(S, () => { for (; ri < ROUTES.length && performance.now() < end; ri++) { const r = ROUTES[ri]; if (RUN_COL !== 'off' ? r.kind === 'down' : dayFits(r, iso)) runScore(r, iso); } });
+      if (tok !== warmTok || GEN !== g) return;
+      if (ri >= ROUTES.length) { di++; ri = 0; }
+    }
+    if (di < order.length) requestIdleCallback(step);
+  };
+  requestIdleCallback(step);
 }
 // ---------- Runs coloured by the day (the RC button in the layer strip, or U, cycles): by the snow on them (the
 // card's snow colour: its type and age, on the run's own aspect), by the run's score (the card's GOOD / FAIR / POOR),
@@ -2330,7 +2482,11 @@ function dayRuns(iso) {
 const RC_MODES = ['off', 'snow', 'score', 'vis', 'avy'], RC_TAG = { off: 'RC', snow: 'RS', score: 'RQ', vis: 'RV', avy: 'RA' };
 const RC_NAME = { off: 'RUN COLOURS OFF', snow: 'RUNS BY SNOW QUALITY', score: 'RUNS BY SCORE', vis: 'RUNS BY VISIBILITY', avy: 'RUNS BY AVALANCHE DANGER (NWAC, HIGHEST BAND THE RUN CROSSES)' };
 let RUN_COL = (() => { try { const v = localStorage.getItem('ski-run-col'); return RC_MODES.includes(v) ? v : 'off'; } catch { return 'off'; } })();
-let rcDone = null, rcBtn = null; const rcSnow = new Map(), rcSet = new Set();
+// (Each day's snow colours are kept while the forecast is the same (GEN): a day picked again reuses them. rcLast: the
+// colour each run was last given, so only a change is sent to MapLibre, which redoes a run's paint in every tile on
+// each call. If the 'routes' source is ever re-created or the style reloaded, clear rcSet and rcLast and set rcDone to
+// null there.)
+let rcDone = null, rcBtn = null, rcSnow = new Map(), rcGen = -1; const rcSet = new Set(), rcLast = new Map(), rcSnowDays = new Map();
 function runSnowCol(r, s) {
   const W = gridW(s.lat, s.lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING?.[p]; if (!F) return null;
   const key = `${p}|${Math.round(s.zmid / 100)}|${Math.round(r.aspect / 45) % 8}|${Math.round(r.slope / 10)}`; if (rcSnow.has(key)) return rcSnow.get(key);
@@ -2347,14 +2503,17 @@ function runAvyCol(r, s) { // the highest NWAC danger over the bands from the ru
 function colorRuns() {
   if (!QDAY || !FORCING) return;
   if (!map.style?._loaded || !map.getSource('routes')) { if (!colorRuns.wait) { colorRuns.wait = true; map.once('load', () => { colorRuns.wait = false; colorRuns(); }); } return; }
-  const key = `${RUN_COL}|${day}|${GEN}`; if (rcDone === key) return; rcDone = key; rcSnow.clear();
+  const key = `${RUN_COL}|${day}|${GEN}`; if (rcDone === key) return; rcDone = key;
+  if (rcGen !== GEN) { rcSnowDays.clear(); rcGen = GEN; }
+  rcSnow = rcSnowDays.get(day); if (!rcSnow) rcSnowDays.set(day, (rcSnow = new Map()));
   ROUTES.forEach((r, i) => {
     if (r.kind !== 'down') return;
     const s = RUN_COL === 'off' ? null : runScore(r, day);
     const c = !s ? null : RUN_COL === 'score' ? (s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : RUN_COL === 'avy' ? runAvyCol(r, s) : runSnowCol(r, s);
     // (Only clear a colour that was set: removeFeatureState on a run with no state breaks MapLibre 4.7's render -
     // it throws in coalesceChanges on every frame, silently, and the map stays blank.)
-    if (c) { map.setFeatureState({ source: 'routes', id: i }, { c }); rcSet.add(i); } else if (rcSet.has(i)) { map.setFeatureState({ source: 'routes', id: i }, { c: null }); rcSet.delete(i); }
+    if (c) { if (rcLast.get(i) !== c) { map.setFeatureState({ source: 'routes', id: i }, { c }); rcLast.set(i, c); } rcSet.add(i); }
+    else if (rcSet.has(i)) { map.setFeatureState({ source: 'routes', id: i }, { c: null }); rcSet.delete(i); rcLast.delete(i); }
   });
 }
 function setRunCol(v, quiet = false) {
@@ -2525,9 +2684,18 @@ function dayConfidence(iso, lat, lon, zmid) {
 const fmtIn = (v) => (v == null ? '–' : v < 0.5 ? '0″' : v < 10 ? `${Math.round(v * 2) / 2}″` : `${Math.round(v)}″`);
 const confCol = (c) => (c >= 0.7 ? GOOD : c >= 0.45 ? OKC : BAD), confTxt = (c) => (c >= 0.7 ? 'HIGH' : c >= 0.45 ? 'MEDIUM' : 'LOW');
 let CONF = null; // per day, at the shown best run
+// (dayConfidence at a run's middle, per day, kept while the forecast is the same: it reads only the forecast with its
+// meteoblue (GEN, the FORCING object) and the place. Nothing changes the entries, so they're shared.)
+const CONF_C = new Map(); let CONF_G = -1, CONF_F = null;
 function confBars() {
   const s = bestShown?.s, c = map.getCenter();
-  CONF = DAYS.map((iso) => (s ? dayConfidence(iso, s.lat, s.lon, s.zmid) : dayConfidence(iso, c.lat, c.lng, 1500)));
+  if (CONF_G !== GEN || CONF_F !== FORCING) { CONF_C.clear(); CONF_G = GEN; CONF_F = FORCING; }
+  CONF = DAYS.map((iso) => {
+    if (!s) return dayConfidence(iso, c.lat, c.lng, 1500);
+    const k = `${iso}|${s.lat}|${s.lon}|${s.zmid}`; let v = CONF_C.get(k);
+    if (v === undefined) CONF_C.set(k, (v = dayConfidence(iso, s.lat, s.lon, s.zmid)));
+    return v;
+  });
   CONF.where = bestShown?.r.name;
   btns.forEach((b, i) => { const k = CONF[i], el = b.querySelector('.cf'); if (!el) return; el.style.width = k ? `${Math.round(k.c * 100)}%` : '0'; el.style.color = k ? confCol(k.c) : ''; });
 }
@@ -2688,6 +2856,75 @@ let tour = null;
 let runAnim = null, flyD = null; // flyD: how far along the run the fly-by is (m); the dot and streak follow it
 const stopTour = () => { tour = null; flyD = null; };
 for (const ev of ['mousedown', 'wheel', 'touchstart']) document.getElementById('map').addEventListener(ev, stopTour, { passive: true });
+// The run skied (the dot and its fading streak), drawn on a canvas over the map as the wind streaks are. Moving it
+// changes nothing in MapLibre: a GeoJSON setData re-tiles the source and, with 3D terrain, re-drapes every terrain tile
+// on screen, which it did ~33 times a second for as long as a run was selected. The look is the old layers': a 6 px
+// line with a 1 px blur and the cream-to-white gradient, on the ground (narrower with distance and tilt), and the
+// dot with its halo, sized by distance from the camera. It now sits above the labels and station arrows.
+const selCv = document.createElement('canvas'); selCv.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;';
+map.getCanvasContainer().append(selCv); // (before the wind's canvas, so the wind streaks stay on top as before)
+// Redrawn when the dot steps, and from MapLibre's own render event when the map redraws (the same frame as the terrain
+// and the white line, so during a flyTo, inertia or zoom easing it doesn't trail the camera by a frame).
+let selN = 0, selDirty = true, selCur = null; map.on('render', () => { selDirty = true; if (selCur) drawSel(selCur); });
+// The old line-gradient as MapLibre blends it (premultiplied): to 0.75 cream fading in to 0.65, then on to white. [r, g, b, a]
+function streakCol(t) {
+  if (t <= 0.75) return [255, 240, 200, 0.65 * t / 0.75];
+  const u = (t - 0.75) / 0.25, a = 0.65 + 0.35 * u, m = (c) => Math.round((c * 0.65 * (1 - u) + 255 * u) / a);
+  return [m(255), m(240), m(200), a];
+}
+function drawSel(cur) { // cur: { seg: [lng, lat] from the tail to the head, segD: their distances along the run (m) }, or null
+  selDirty = false;
+  const cv = map.getCanvas(), w = cv.clientWidth, h = cv.clientHeight, dpr = devicePixelRatio || 1, W = Math.round(w * dpr), H = Math.round(h * dpr);
+  if (selCv.width !== W || selCv.height !== H) { selCv.width = W; selCv.height = H; selCv.style.width = `${w}px`; selCv.style.height = `${h}px`; }
+  const g = selCv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  if (!cur) return;
+  // The terrain's depth image, for hiding it behind ridges (the wind streaks keep it fresh when they are on). A camera
+  // moved by jumpTo (the fly-by, a peak's orbit, the keys' flight) isn't map.isMoving(): hence tour and camBusy.
+  const mm = map.isMoving(), moving = mm || tour != null || performance.now() - camBusy < 150;
+  if ((!windOn || (moving && !mm)) && (selN++ % (moving ? 3 : 12) === 0 || TDEPTH.fence)) depthRead();
+  const exg = map.getTerrain()?.exaggeration || 1, dep = TDEPTH.ok && map.terrain;
+  const proj = (q) => { // a point on the ground to screen px; null behind a ridge (the depth image, as for the wind streaks)
+    const e = groundAt(q[0], q[1]); if (e == null) return null;
+    const s = screenAt(q[0], q[1], e * exg); if (!s) return null;
+    const td = dep ? terrainDist(s[0], s[1], w, h) : null;
+    return td != null && s[2] > td * 1.01 + 10 ? null : s;
+  };
+  const { seg, segD } = cur, n = seg.length, S = seg.map(proj), L = Math.max(1e-6, segD[n - 1] - segD[0]);
+  // The streak in its gradient's 16 steps (points come at each step's ends). 6 px wide on the ground at the view's zoom,
+  // as the draped line was; its 1 px blur is two strokes: the full width at half the colour's alpha, then the middle
+  // two thirds topped up to the full alpha.
+  const lat = seg[n - 1][1], kx = 111320 * Math.cos(lat * D2R), hw = 3 * WORLD * Math.cos(lat * D2R) / (512 * 2 ** map.getZoom()); // half width (m)
+  const bins = [];
+  for (let i = 0; i < n - 1; i++) {
+    const a = S[i], b = S[i + 1]; if (!a || !b || segD[i + 1] - segD[i] < 1e-3) continue;
+    const k = Math.min(15, Math.floor(((segD[i] + segD[i + 1]) / 2 - segD[0]) / L * 16));
+    let B = bins[k];
+    if (!B) { // (its width on screen: 6 px of ground across the run, here)
+      const dx = (seg[i + 1][0] - seg[i][0]) * kx, dy = (seg[i + 1][1] - seg[i][1]) * 110540, l = Math.hypot(dx, dy) || 1;
+      const ox = -dy / l * hw / kx, oy = dx / l * hw / 110540, e = (groundAt(seg[i][0], seg[i][1]) ?? 0) * exg;
+      const p1 = screenAt(seg[i][0] + ox, seg[i][1] + oy, e), p2 = screenAt(seg[i][0] - ox, seg[i][1] - oy, e);
+      B = bins[k] = { p: new Path2D(), w: p1 && p2 ? clamp(Math.hypot(p1[0] - p2[0], p1[1] - p2[1]), 0.5, 14) : 6, end: -1 };
+    }
+    if (B.end !== i) B.p.moveTo(a[0], a[1]);
+    B.p.lineTo(b[0], b[1]); B.end = i + 1;
+  }
+  g.lineJoin = 'round';
+  bins.forEach((B, k) => {
+    const [r, gg, bb, al] = streakCol((k + 0.5) / 16), ao = al / 2;
+    g.lineCap = k === 15 ? 'round' : 'butt'; // (the head rounded as before; butt between the steps, so they don't overlap)
+    g.lineWidth = B.w; g.strokeStyle = `rgba(${r},${gg},${bb},${ao.toFixed(3)})`; g.stroke(B.p);
+    g.lineWidth = B.w * 2 / 3; g.strokeStyle = `rgba(${r},${gg},${bb},${(ao / (1 - ao)).toFixed(3)})`; g.stroke(B.p);
+  });
+  // The dot and its halo, scaled by distance as the circle layers were (circle-pitch-scale 'map'); the halo's blur 0.8
+  // is MapLibre's smoothstep, full to a fifth of its radius and nothing at the edge. Hidden behind a ridge.
+  const s = S[n - 1]; if (!s) return;
+  const kk = map.transform.cameraToCenterDistance / s[2], R = 16 * kk, gr = g.createRadialGradient(s[0], s[1], 0, s[0], s[1], R);
+  gr.addColorStop(0, 'rgba(255,244,220,0.22)');
+  for (let j = 2; j <= 10; j++) { const u = (10 - j) / 8; gr.addColorStop(j / 10, `rgba(255,244,220,${(0.22 * u * u * (3 - 2 * u)).toFixed(4)})`); }
+  g.fillStyle = gr; g.beginPath(); g.arc(s[0], s[1], R, 0, 2 * Math.PI); g.fill();
+  g.beginPath(); g.arc(s[0], s[1], 7.25 * kk, 0, 2 * Math.PI); g.lineWidth = 2.5 * kk; g.strokeStyle = '#f1dfb8'; g.stroke();
+  g.beginPath(); g.arc(s[0], s[1], 6 * kk, 0, 2 * Math.PI); g.fillStyle = '#ffffff'; g.fill();
+}
 // A peak's name clicked: the camera flies over to it, tilts all the way (70°) and circles it once (~40 s), the
 // summit held in the middle. Any drag, scroll or click stops it (as the run fly-by).
 function orbitPeak(lon, lat) {
@@ -2719,22 +2956,29 @@ function selectRun(r) {
   const smooth = (d) => { let x = 0, y = 0; for (let k = -4; k <= 4; k++) { const q = at(d + k * total * 0.025); x += q[0]; y += q[1]; } return [x / 9, y / 9]; };
   // The run skied: a dot (where you are) with a bright, fading streak behind it. During the fly-by it moves with the
   // camera; after it, it runs top to bottom over and over while the run is selected.
-  const atok = runAnim = {}, AT = clamp(total / 80, 6, 20) * 1000, tail = Math.min(total * 0.2, 1500); let a0 = performance.now(), last = 0, wasFly = false;
+  const atok = runAnim = {}, AT = clamp(total / 80, 6, 20) * 1000, tail = Math.min(total * 0.2, 1500); let a0 = performance.now(), last = 0, wasFly = false, cur = null, shown;
   const astep = (now) => {
-    if (runAnim !== atok) { setData('selAnim', EMPTY); setData('selDot', EMPTY); return; }
+    if (runAnim !== atok) { if (!runAnim) { selCur = null; drawSel(null); } return; } // (another run selected: its own loop draws over it)
     if (now - last > 30) {
       last = now;
       if (flyD == null && wasFly) a0 = now; // the loop starts afresh after the fly-by
       wasFly = flyD != null;
       const ph = flyD != null ? flyD / total : ((now - a0) % (AT + 700)) / AT;
-      if (ph > 1) { setData('selAnim', EMPTY); setData('selDot', EMPTY); }
+      if (ph > 1) cur = null;
       else {
-        const d = ph * total, d0 = Math.max(0, d - tail), seg = [at(d0)], head = at(d);
-        for (let i = 1; i < P.length - 1; i++) if (Ls[i] > d0 && Ls[i] < d) seg.push(P[i]);
-        seg.push(head); setData('selAnim', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: seg } }] });
-        setData('selDot', { type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: head } }] });
+        // The streak's points: the run's own between its tail and head, plus one at each end of the gradient's 16 steps
+        // and at least every 50 m (so it lies on the ground, not in chords through it, as the draped line did).
+        const d = ph * total, d0 = Math.max(0, d - tail), N = 16 * Math.max(1, Math.ceil((d - d0) / 800)), seg = [], segD = [];
+        let i = 1; while (i < Ls.length - 1 && Ls[i] < d0) i++;
+        for (let j = 0; j <= N; j++) {
+          const dj = d0 + (d - d0) * j / N;
+          while (i < Ls.length - 1 && Ls[i] < dj) { seg.push(P[i]); segD.push(Ls[i]); i++; }
+          const u = (dj - Ls[i - 1]) / Math.max(1e-6, Ls[i] - Ls[i - 1]); seg.push([P[i - 1][0] + (P[i][0] - P[i - 1][0]) * u, P[i - 1][1] + (P[i][1] - P[i - 1][1]) * u]); segD.push(dj);
+        }
+        cur = { seg, segD };
       }
     }
+    selCur = cur; if (cur !== shown) { shown = cur; drawSel(cur); } // (the dot stepped; map redraws are drawn from the render event)
     requestAnimationFrame(astep);
   };
   requestAnimationFrame(astep);
@@ -2787,7 +3031,7 @@ function selectRun(r) {
 }
 function clearRun() {
   if (!SEL) return;
-  stopTour(); SEL = null; runAnim = null; setLine('sel', null); setData('selDot', EMPTY);
+  stopTour(); SEL = null; runAnim = null; setLine('sel', null); selCur = null; drawSel(null);
   if (map.getTerrain()) map.setTerrain(terrainNow());
   showCard(); saveCam();
 }
@@ -2808,12 +3052,35 @@ function screenAt(lng, lat, elev) { // a place at a given height (m, as drawn) t
   const X = m[0] * x + m[4] * y + m[8] * elev + m[12], Y = m[1] * x + m[5] * y + m[9] * elev + m[13], W = m[3] * x + m[7] * y + m[11] * elev + m[15];
   return W > 1e-6 ? [X / W, Y / W, W] : null; // (W: the distance from the camera, in the matrix's units)
 }
+// Streak trail points: [lng, lat, el, mercX, mercY, screenX, screenY, W (0: behind the camera), camGen]. The ground
+// doesn't move, so a point's Mercator position is worked out once, when it's laid down; its screen position is kept
+// until the camera (the matrix, world size, the centre's ground height or the exaggeration) changes - with the view
+// still, only each streak's new head is projected, not its whole trail every frame.
+const WCAM = new Float64Array(19).fill(NaN); let camGen = 0;
+function windCamCheck(exg) {
+  const t = map.transform, m = t.pixelMatrix; let ch = false;
+  for (let i = 0; i < 16; i++) if (WCAM[i] !== m[i]) { WCAM[i] = m[i]; ch = true; }
+  const ws = t.worldSize, el = t.elevation || 0;
+  if (WCAM[16] !== ws) { WCAM[16] = ws; ch = true; }
+  if (WCAM[17] !== el) { WCAM[17] = el; ch = true; }
+  if (WCAM[18] !== exg) { WCAM[18] = exg; ch = true; }
+  if (ch) camGen++;
+}
+const windTP = (lng, lat, el) => { const c = maplibregl.MercatorCoordinate.fromLngLat([lng, lat]); return [lng, lat, el, c.x, c.y, 0, 0, 0, -1]; };
 // ---------- Terrain depth for hiding streaks behind ridges: MapLibre renders the terrain's depth to a screen-sized
 // image (packed in RGBA; what map.unproject reads, a pixel at a time, ~2 ms each with the GPU stall). Here the whole
 // image is copied every few frames without waiting (WebGL2: into a pixel buffer, fenced, read when the GPU is done).
 // Unpacked it sits exactly 1/255 below the depth of the camera matrix; turned into distance it's compared with each
 // streak's: further than the terrain at its pixel = behind it.
-const TDEPTH = { buf: null, w: 0, h: 0, pbo: null, fence: null, pw: 0, ph: 0, ok: false };
+// rt, mx: when MapLibre drew the depth image last copied, and with what camera matrix (its terrainFacilitator: it
+// redraws the image only when the camera moved, the terrain changed or new terrain tiles came in, and stamps the time).
+const TDEPTH = { buf: null, w: 0, h: 0, pbo: null, fence: null, pw: 0, ph: 0, ok: false, rt: undefined, mx: null };
+const depthStale = () => { // has MapLibre redrawn the depth image since the last copy? (yes when it can't be told)
+  const tf = map.painter?.terrainFacilitator, m = tf?.matrix, M = TDEPTH.mx;
+  if (tf?.renderTime == null || tf.renderTime !== TDEPTH.rt || !m || !M) return true;
+  for (let i = 0; i < 16; i++) if (m[i] !== M[i]) return true;
+  return false;
+};
 function depthRead() {
   const T = map.terrain, ctx = map.painter?.context, gl = ctx?.gl;
   if (!T || !gl || typeof WebGL2RenderingContext === 'undefined' || !(gl instanceof WebGL2RenderingContext)) return;
@@ -2829,12 +3096,14 @@ function depthRead() {
   if (!TDEPTH.pbo) TDEPTH.pbo = gl.createBuffer();
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, TDEPTH.pbo);
   if (TDEPTH.pw !== w || TDEPTH.ph !== h) { gl.bufferData(gl.PIXEL_PACK_BUFFER, w * h * 4, gl.STREAM_READ); TDEPTH.pw = w; TDEPTH.ph = h; }
+  // (the image about to be copied: GL runs in order, so this is the one the stamp and matrix describe)
+  const tf = map.painter?.terrainFacilitator; TDEPTH.rt = tf?.renderTime; if (tf?.matrix) (TDEPTH.mx ||= new Float64Array(16)).set(tf.matrix); else TDEPTH.mx = null;
   ctx.bindFramebuffer.set(fb.framebuffer); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0); ctx.bindFramebuffer.set(null);
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
   TDEPTH.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
 }
-function terrainDist(x, y) { // the terrain's distance from the camera at a screen point (CSS px), or null
-  if (!TDEPTH.ok) return null; const sx = Math.round(x * TDEPTH.w / windField.w), sy = TDEPTH.h - 1 - Math.round(y * TDEPTH.h / windField.h);
+function terrainDist(x, y, w = windField?.w, h = windField?.h) { // the terrain's distance from the camera at a screen point (CSS px on a w x h canvas: the wind's unless given), or null
+  if (!TDEPTH.ok || !w || !h) return null; const sx = Math.round(x * TDEPTH.w / w), sy = TDEPTH.h - 1 - Math.round(y * TDEPTH.h / h);
   if (sx < 0 || sy < 0 || sx >= TDEPTH.w || sy >= TDEPTH.h) return null;
   const o = (sy * TDEPTH.w + sx) * 4, b = TDEPTH.buf, d = (b[o] / 16777216 + b[o + 1] / 65536 + b[o + 2] / 256 + b[o + 3]) / 256 + 1 / 255;
   if (d >= 1) return null; // (nothing there: sky)
@@ -2872,30 +3141,63 @@ function windAtCell(lat, lon, m) { // [free u, v at height m; surface u, v (or n
   }
   return [u, v, sw > 0.5 ? surfMix(su / sw, sv / sw, u, v) : null];
 }
+// Solved fields are kept (the last 16) by the day state they were solved from, the view and the WindNinja grids in, so
+// clicking back to a day with the view unchanged (a run selected) shows its wind at once instead of solving it again.
+// And the view's ground and forecast weights are kept for the last view: a new day there only re-sums the wind.
+const WSOL_CACHE = new Map(); let WVIEW = null;
+// The shown day's state key, but only while the page's globals really are that state's (they can lag behind it: a
+// meteoblue capture expiring inside dayState for another day starts a new generation before useDay runs), else null.
+const dsKey = () => { const S = DS.get(day); return S && DS_F === FORCING && S.WINDU === WINDU && S.WINDV === WINDV && S.SURF === SURF && S.SURFU === SURFU && S.SURFV === SURFV && S.HAS === HAS ? S.key : null; };
+// The day's WindNinja grids loaded (-1: one still loading). Loaded grids are only ever added, so a count is a set.
+const ninjaIn = () => { let k = 0; for (const [key, g] of WN.grids) { if (!key.startsWith(day)) continue; if (g?.then) return -1; if (g) k++; } return k; };
 async function solveWind() {
   const seq = ++wsolSeq, zoom = map.getZoom();
-  loadNinja().then(() => { windFieldDirty = true; }); // (WindNinja's grids for the view, when it's run)
+  loadNinja().then(() => { windFieldDirty = true; }); // (WindNinja's grids for the view, when it's run) (before ninjaIn: it marks the ones it starts)
   if (!WINDU || zoom < 9 || zoom > 15.5) { WSOL = null; return; } // (close in its 128² grid is ~25–70 m: peak-scale)
   const c = map.getCenter(), kx = Math.cos(c.lat * D2R), mpp = WORLD * kx / (512 * 2 ** zoom); // ground m per screen px at the centre
   const half = mpp * Math.max(map.getCanvas().clientWidth, map.getCanvas().clientHeight) * 0.9; // m from the centre
+  const lab = window.WIND_LAB, vk = `${c.lat}|${c.lng}|${zoom}|${half}`, dk = lab ? null : dsKey(), nIn0 = ninjaIn();
+  const hk = dk && nIn0 >= 0 ? `${dk}|${vk}|${nIn0}` : null, hit = hk ? WSOL_CACHE.get(hk) : null;
+  if (hit) { WSOL_CACHE.delete(hk); WSOL_CACHE.set(hk, hit); WSOL = hit; windFieldDirty = true; return; } // (and to the back of the queue)
   const n = 128, lat0 = c.lat - half / 110540, lat1 = c.lat + half / 110540, lon0 = c.lng - half / (111320 * kx), lon1 = c.lng + half / (111320 * kx);
   const dx = (lon1 - lon0) / n * 111320 * kx, dy = (lat1 - lat0) / n * 110540;
   // Ground heights from the terrain tiles, at about the grid's spacing.
   const tz = clamp(Math.round(Math.log2(WORLD * kx / (256 * dx))), 7, 14), N2 = 2 ** tz;
   const mx = (lon) => (lon + 180) / 360 * N2, my = (lat) => { const s = Math.sin(lat * D2R); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * N2; };
-  const tiles = new Map(), need = [];
+  const need = [];
   for (let tx = Math.floor(mx(lon0)); tx <= Math.floor(mx(lon1)); tx++) for (let ty = Math.floor(my(lat1)); ty <= Math.floor(my(lat0)); ty++) need.push([tx, ty]);
   if (need.length > 64) { WSOL = null; return; }
-  await Promise.all(need.map(([tx, ty]) => terrarium(tz, tx, ty).then((E) => tiles.set(`${tx},${ty}`, E), () => {})));
-  if (seq !== wsolSeq) return; // the view moved on
-  const Z = new Float32Array(n * n), U = new Float32Array(n * n), V = new Float32Array(n * n);
-  const lab = window.WIND_LAB, lto = lab ? (lab.from + 180) * D2R : 0; // (a forced wind for checking: windLab.set(from°, km/h))
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const lat = lat0 + (j + 0.5) / n * (lat1 - lat0), lon = lon0 + (i + 0.5) / n * (lon1 - lon0), fx = mx(lon), fy = my(lat);
-    const E = tiles.get(`${Math.floor(fx)},${Math.floor(fy)}`), e = E ? Math.max(0, E[Math.floor((fy % 1) * 256) * 256 + Math.floor((fx % 1) * 256)]) : 0, o = j * n + i;
-    Z[o] = e;
+  // The view's part: each cell's ground, its level (windAtCell's, from the same height) and its forecast points with
+  // their weights (gridW: the same pairs in the same order) - kept for the view while HAS is the same array.
+  let VW = WVIEW && WVIEW.vk === vk && WVIEW.has === HAS ? WVIEW : null;
+  if (!VW) {
+    const tiles = new Map();
+    await Promise.all(need.map(([tx, ty]) => terrarium(tz, tx, ty).then((E) => tiles.set(`${tx},${ty}`, E), () => {})));
+    if (seq !== wsolSeq) return; // the view moved on
+    const Z = new Float32Array(n * n), LV = new Int32Array(n * n), WL = new Float64Array(n * n), OFF = new Int32Array(n * n + 1), P = [], W = [];
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const lat = lat0 + (j + 0.5) / n * (lat1 - lat0), lon = lon0 + (i + 0.5) / n * (lon1 - lon0), fx = mx(lon), fy = my(lat);
+      const E = tiles.get(`${Math.floor(fx)},${Math.floor(fy)}`), e = E ? Math.max(0, E[Math.floor((fy % 1) * 256) * 256 + Math.floor((fx % 1) * 256)]) : 0, o = j * n + i;
+      Z[o] = e;
+      const fl = clamp((e / FT - L0) / LD, 0, NL - 1.001), lv = Math.floor(fl); LV[o] = lv; WL[o] = fl - lv;
+      for (const [p, wt] of gridW(lat, lon)) { P.push(p); W.push(wt); }
+      OFF[o + 1] = P.length;
+    }
+    VW = { vk, has: HAS, Z, LV, WL, OFF, P: Int32Array.from(P), W: Float64Array.from(W), full: tiles.size === need.length };
+    if (VW.full) WVIEW = VW; // (not with a terrain tile missing: its cells sit at 0 m)
+  }
+  const dkU = lab ? null : dsKey(); // (the state the sums below are made from)
+  const Z = VW.Z, U = new Float32Array(n * n), V = new Float32Array(n * n);
+  const lto = lab ? (lab.from + 180) * D2R : 0; // (a forced wind for checking: windLab.set(from°, km/h))
+  for (let o = 0; o < n * n; o++) { // (windAtCell, with the view's weights: the same sums in the same order)
     if (lab) { U[o] = Math.sin(lto) * lab.kmh; V[o] = Math.cos(lto) * lab.kmh; continue; }
-    const [u, v, s] = windAtCell(lat, lon, e); U[o] = s ? s[0] : u * WP.noSurf; V[o] = s ? s[1] : v * WP.noSurf;
+    const lv = VW.LV[o], wl = VW.WL[o]; let u = 0, v = 0, su = 0, sv = 0, sw = 0;
+    for (let k = VW.OFF[o]; k < VW.OFF[o + 1]; k++) {
+      const p = VW.P[k], wt = VW.W[k], q = p * NL + lv;
+      u += wt * (WINDU[q] * (1 - wl) + WINDU[q + 1] * wl); v += wt * (WINDV[q] * (1 - wl) + WINDV[q + 1] * wl);
+      if (SURF?.[p]) { su += wt * SURFU[p]; sv += wt * SURFV[p]; sw += wt; }
+    }
+    if (sw > 0.5) { const s = surfMix(su / sw, sv / sw, u, v); U[o] = s[0]; V[o] = s[1]; } else { U[o] = u * WP.noSurf; V[o] = v * WP.noSurf; }
   }
   // The air's stability from the forecast (850 → 700 hPa, the ski day): stable air (a cold pool east of the crest,
   // an inversion) makes a shallow layer that funnels through passes and goes round peaks; a well-mixed day, a deep one.
@@ -2903,6 +3205,7 @@ async function solveWind() {
   const L = await WindPhys.solve({ Z, n, dx, dy, U0: U, V0: V, p: { ...WP.phys, N: stab }, pause: async () => { await new Promise((r) => setTimeout(r, 0)); return seq === wsolSeq; } });
   if (!L || seq !== wsolSeq) return;
   // Where WindNinja has run (~100 m, the real terrain), its wind under the lee step instead of the layer's.
+  const nIn = ninjaIn(); // (the grids the overlay below uses)
   if (!lab) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const w = ninjaAt(lat0 + (j + 0.5) / n * (lat1 - lat0), lon0 + (i + 0.5) / n * (lon1 - lon0)); if (w) { L.U[j * n + i] = w[0]; L.V[j * n + i] = w[1]; }
   }
@@ -2914,6 +3217,8 @@ async function solveWind() {
   for (let o = 0; o < n * n; o++) { const s = Math.hypot(Le.U[o], Le.V[o]) || 1; ux[o] = Le.U[o] / s; uy[o] = Le.V[o] / s; }
   for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) { const o = j * n + i; C[o] = sstep(0.25, 0.9, -((ux[o + 1] - ux[o - 1]) / 2 + (uy[o + n] - uy[o - n]) / 2)); }
   WSOL = { lat0, lat1, lon0, lon1, n, U: Le.U, V: Le.V, T: Le.T, C, N: stab, lid: L.lid };
+  // (kept only with all its ground, no grid still loading, and the page's state the same as when the sums were made)
+  if (dkU && VW.full && nIn >= 0 && dsKey() === dkU) { WSOL_CACHE.set(`${dkU}|${vk}|${nIn}`, WSOL); if (WSOL_CACHE.size > 16) WSOL_CACHE.delete(WSOL_CACHE.keys().next().value); }
   windFieldDirty = true;
 }
 function stabilityAt(lat, lon) { // N (1/s) from the forecast's 850 and 700 hPa temperatures, 9 am–3 pm, at a place
@@ -3002,10 +3307,13 @@ function planeUnder(X, Y, z) {
   const x = (c1 * b2 - c2 * b1) / det, y = (a1 * c2 - a2 * c1) / det;
   const ll = new maplibregl.MercatorCoordinate(x / t.worldSize, y / t.worldSize).toLngLat(); return Number.isFinite(ll.lat) ? ll : null;
 }
+// (GU_Z0: the height, as drawn, under the view's centre - the same for the whole frame, so windFrame works it out once
+// before any seeding; only good inside windFrame: a caller elsewhere must set it first.)
+let GU_Z0 = 0;
 function groundUnder(X, Y) { // ... and on the terrain: start at the height under the view's centre, then the ground's
-  const exg = map.getTerrain()?.exaggeration || 1, c = map.getCenter(); let z = (groundAt(c.lng, c.lat) ?? 0) * exg, ll = null;
-  for (let k = 0; k < 3; k++) { ll = planeUnder(X, Y, z); if (!ll) return null; const e = groundAt(ll.lng, ll.lat); if (e == null) return null; z = e * exg; }
-  return ll;
+  const exg = map.getTerrain()?.exaggeration || 1; let z = GU_Z0, ll = null, e = null;
+  for (let k = 0; k < 3; k++) { ll = planeUnder(X, Y, z); if (!ll) return null; e = groundAt(ll.lng, ll.lat); if (e == null) return null; z = e * exg; }
+  ll.el = e; return ll; // (the ground there, true scale: seedPart needn't look it up again)
 }
 const snowMovedAt = (lng, lat, el) => { // the snow the day's wind moves here (in)
   if (!MOV) return 0; const fl = clamp((el / FT - L0) / LD, 0, NL - 1.001), lv = Math.floor(fl), wl = fl - lv; let tr = 0;
@@ -3024,10 +3332,10 @@ function seedPart(p, w, h, first = false) {
     // kilometres. Then checked to land on screen at its real ground height.)
     const x = Math.random() * w, y = Math.random() * h, ll = groundUnder(x, y); if (!ll) continue;
     if (gridFade(ll.lat, ll.lng) <= 0.05) continue;
-    const el = groundAt(ll.lng, ll.lat); if (el == null) continue;
+    const el = ll.el; if (el == null) continue;
     const s = screenAt(ll.lng, ll.lat, el * (map.getTerrain()?.exaggeration || 1)); if (!s || s[0] < 0 || s[1] < 0 || s[0] > w || s[1] > h) continue;
     const f = windWorld(ll.lng, ll.lat, el); if (!f || Math.hypot(f.u, f.v) < 1 || f.show <= 0) continue;
-    Object.assign(p, { lng: ll.lng, lat: ll.lat, el, tr: [[ll.lng, ll.lat, el]], ok: true });
+    Object.assign(p, { lng: ll.lng, lat: ll.lat, el, tr: [windTP(ll.lng, ll.lat, el)], ok: true });
     p.life = 90 + Math.random() * 120; p.age = first ? Math.random() * p.life : 0;
     p.snow = Math.random() < 0.8 * sstep(0.2, 2.5, snowMovedAt(ll.lng, ll.lat, el));
     p.dep = false; p.zmax = el; p.sp0 = Math.hypot(f.u, f.v); p.ph = Math.random() * 6.3; p.drop = 15 + Math.random() * 30; p.sw = 0; p.swT = 0; p.n = 0; p.hx = null; p.hy = null; p.sep = false; p.ptb = null; p.lastSp = null; p.eddy = false; p.key = Math.floor(Math.random() * 4); p.hid = false;
@@ -3041,33 +3349,51 @@ function windFrame() {
   if (!windField || windFieldDirty) buildWindField();
   const { w, h } = windField, g = windCv.getContext('2d'), dpr = devicePixelRatio || 1;
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h); g.lineCap = 'round';
+  const c = map.getCenter(), exg = map.getTerrain()?.exaggeration || 1;
+  GU_Z0 = (groundAt(c.lng, c.lat) ?? 0) * exg; // (groundUnder's first height: once a frame, not on every seeding try)
+  windCamCheck(exg); // (before any trail point is projected: a moved camera re-projects them all)
   const want = Math.round(w * h / 1600 * (SK.streakDensity ?? 1)); while (windParts.length < want) windParts.push(seedPart({}, w, h, true)); if (windParts.length > want) windParts.length = want;
   // Ground metres per screen pixel at the centre: streaks move a steady few pixels a frame at any zoom (world-anchored,
   // so distant ground, in perspective, moves less on screen - as it should).
-  const c = map.getCenter(), mpp = WORLD * Math.cos(c.lat * D2R) / (512 * 2 ** map.getZoom());
-  const exg = map.getTerrain()?.exaggeration || 1, proj = (q) => screenAt(q[0], q[1], q[2] * exg + 10), paths = new Map(); // (10 m above the ground: the wind at 10 m)
-  // A streak's trail into the shared paths (tail half faint, head half bright): a few dozen strokes a frame.
-  const addTrail = (p, sp, a) => {
-    const pts = []; for (const q of p.tr) { const s = proj(q); if (s) pts.push(s); }
-    if (pts.length < 2) return;
-    const mid = pts.length >> 1, col = p.snow ? 'snow' : windCol(sp * 0.621);
-    for (const [lo, hi, k] of [[0, mid, 0.35], [mid, pts.length - 1, 1]]) {
-      if (hi <= lo) continue;
-      const al = Math.round(Math.min(1, a * k * (p.snow ? 1.3 : 1)) * 10) / 10; if (al <= 0) continue;
-      const key = `${col}|${al}|${p.snow ? 1 : 0}`; let P = paths.get(key); if (!P) { P = new Path2D(); paths.set(key, P); }
-      P.moveTo(pts[lo][0], pts[lo][1]); for (let q = lo + 1; q <= hi; q++) P.lineTo(pts[q][0], pts[q][1]);
+  const mpp = WORLD * Math.cos(c.lat * D2R) / (512 * 2 ** map.getZoom()), paths = new Map();
+  // A trail point on screen, 10 m above the ground (the wind at 10 m): screenAt's maths, in place (the point itself back,
+  // its screen x, y at [5], [6] and distance at [7]), or null behind the camera. Worked out again only after the camera moved.
+  const PM = map.transform.pixelMatrix, WS = map.transform.worldSize, E0 = map.transform.elevation || 0;
+  const proj = (q) => {
+    if (q[8] !== camGen) {
+      const x = q[3] * WS, y = q[4] * WS, e = q[2] * exg + 10 - E0, m = PM, W = m[3] * x + m[7] * y + m[11] * e + m[15];
+      if (W > 1e-6) { q[5] = (m[0] * x + m[4] * y + m[8] * e + m[12]) / W; q[6] = (m[1] * x + m[5] * y + m[9] * e + m[13]) / W; q[7] = W; } else q[7] = 0;
+      q[8] = camGen;
     }
+    return q[7] > 0 ? q : null;
+  };
+  // A streak's trail into the shared paths (tail half faint, head half bright): a few dozen strokes a frame. Paths are
+  // keyed by colour and alpha as one number (WSTROKE's index; 55 and up: drifting snow), the points go through WPTS.
+  const seg = (ci, lo, hi, ai) => {
+    if (hi <= lo || ai <= 0) return;
+    const key = ci * 11 + ai; let P = paths.get(key); if (!P) { P = new Path2D(); paths.set(key, P); }
+    P.moveTo(WPTS[2 * lo], WPTS[2 * lo + 1]); for (let q = lo + 1; q <= hi; q++) P.lineTo(WPTS[2 * q], WPTS[2 * q + 1]);
+  };
+  const addTrail = (p, sp, a) => {
+    const tr = p.tr; if (WPTS.length < 2 * tr.length) WPTS = new Float64Array(4 * tr.length);
+    let n = 0; for (let i = 0; i < tr.length; i++) { const s = proj(tr[i]); if (s) { WPTS[2 * n] = s[5]; WPTS[2 * n + 1] = s[6]; n++; } }
+    if (n < 2) return;
+    const mid = n >> 1, ci = p.snow ? 5 : windColIdx(sp * 0.621), boost = p.snow ? 1.3 : 1;
+    seg(ci, 0, mid, Math.round(Math.min(1, a * 0.35 * boost) * 10));
+    seg(ci, mid, n - 1, Math.round(Math.min(1, a * 1 * boost) * 10));
   };
   const now = performance.now();
   // Hidden behind terrain? The line from the camera to the streak, sampled 10 times: if the ground rises above it
   // anywhere, a ridge is in the way (the streaks are drawn on a flat canvas over the map: no depth test of their own).
   // Each streak re-checks every 4th frame (staggered), ~1 µs a sample.
   const cam = map.terrain && map.transform.getCameraPosition ? map.transform.getCameraPosition() : null;
-  if (windFrame.n % (map.isMoving() ? 3 : 12) === 0 || TDEPTH.fence) depthRead(); // (the terrain's depth image: every 3 frames while the view moves, 12 when still)
-  const hiddenAt = (lng, lat, z) => {
+  // (the terrain's depth image: every 3 frames while the view moves, 12 when still - and only if MapLibre has redrawn it
+  // since the last copy, else it's the same image again)
+  if (TDEPTH.fence || (windFrame.n % (map.isMoving() ? 3 : 12) === 0 && depthStale())) depthRead();
+  // (hd: the streak's head, already on screen - proj of the same place and height)
+  const hiddenAt = (lng, lat, z, hd) => {
     if (TDEPTH.ok) { // the depth image: the streak further than the terrain at its pixel (1% + 10 m slack)
-      const s = screenAt(lng, lat, z * exg + 10); if (!s) return true;
-      const td = terrainDist(s[0], s[1]); if (td != null) return s[2] > td * 1.01 + 10;
+      const td = terrainDist(hd[5], hd[6]); if (td != null) return hd[7] > td * 1.01 + 10;
     }
     if (!cam) return false;
     // (16 samples, bunched toward the streak - the ridges that hide it are mostly near it; tested against MapLibre's
@@ -3098,7 +3424,7 @@ function windFrame() {
         const p = windParts[(q * 37 + Math.floor(now)) % windParts.length]; if (p.snow || p.sep) continue;
         const ang = Math.random() * 6.3, r = e.R * (0.4 + 0.7 * Math.random()), kx = 111320 * Math.cos(lat * D2R);
         const pl = lng + Math.cos(ang) * r / kx, pa = lat + Math.sin(ang) * r / 110540, pe = groundAt(pl, pa); if (pe == null) continue;
-        Object.assign(p, { lng: pl, lat: pa, el: pe, tr: [[pl, pa, pe]], ok: true, age: 0, life: 150 + Math.random() * 90, hx: null, hy: null, ptb: 1, sep: false, eddy: true }); done++;
+        Object.assign(p, { lng: pl, lat: pa, el: pe, tr: [windTP(pl, pa, pe)], ok: true, age: 0, life: 150 + Math.random() * 90, hx: null, hy: null, ptb: 1, sep: false, eddy: true }); done++;
       }
       break;
     }
@@ -3112,7 +3438,7 @@ function windFrame() {
       const lat = S.lat0 + (j + 0.5) / S.n * (S.lat1 - S.lat0), lng = S.lon0 + (i + 0.5) / S.n * (S.lon1 - S.lon0), el = groundAt(lng, lat); if (el == null) continue;
       const s = screenAt(lng, lat, el * exg + 10); if (!s || s[0] < 0 || s[1] < 0 || s[0] > w || s[1] > h) continue;
       const p = windParts[Math.floor(Math.random() * windParts.length)]; if (!p || p.snow || p.sep || p.eddy) continue;
-      Object.assign(p, { lng, lat, el, tr: [[lng, lat, el]], ok: true, age: 0, life: 200 + Math.random() * 100, hx: null, hy: null, ptb: 1, sep: false }); break;
+      Object.assign(p, { lng, lat, el, tr: [windTP(lng, lat, el)], ok: true, age: 0, life: 200 + Math.random() * 100, hx: null, hy: null, ptb: 1, sep: false }); break;
     }
   }
   for (let k = EDDIES.length - 1; k >= 0; k--) { const e = EDDIES[k]; if (now - e.born > e.life) { EDDIES.splice(k, 1); continue; } const kx = 111320 * Math.cos(e.lat * D2R), m = e.ds * 1.4 * STREAK_SPEED * mpp; e.lng += e.du * m / kx; e.lat += e.dv * m / 110540; }
@@ -3156,9 +3482,9 @@ function windFrame() {
       if (done) { p.sep = false; p.el = ge; p.ptb = p.mode === 'loop' ? 1 : 0; continue; }
       if (ge > p.z + 5) { seedPart(p, w, h); continue; } // (rising ground met it)
       p.lng += p.hx * m / kx; p.lat += p.hy * m / 110540;
-      p.tr.push([p.lng, p.lat, p.z]); if (p.tr.length > TRAIL) p.tr.shift();
-      const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
-      if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.z); if (p.hid) continue; // (behind terrain)
+      p.tr.push(windTP(p.lng, p.lat, p.z)); if (p.tr.length > TRAIL) p.tr.shift();
+      const head = proj(p.tr[p.tr.length - 1]); if (!head || head[5] < -40 || head[6] < -40 || head[5] > w + 40 || head[6] > h + 40) { seedPart(p, w, h); continue; }
+      if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.z, head); if (p.hid) continue; // (behind terrain)
       addTrail(p, p.sepSp * (p.mode === 'loop' ? 0.5 : 1), (0.42 + 0.45 * sstep(5, 60, p.sepSp)) * (1 - sstep(2800, 3500, tS)));
       continue;
     }
@@ -3208,29 +3534,31 @@ function windFrame() {
     p.lng += ((dx * m - dy * wob) * (1 - 0.8 * ew) + ex) / kx; p.lat += ((dy * m + dx * wob) * (1 - 0.8 * ew) + ey) / 110540;
     if (ew > 0.2) p.eddy = true;
     p.n++; const ge = groundAt(p.lng, p.lat); if (ge != null) p.el = ge; // (on the ground every step; kept where the terrain isn't loaded)
-    p.tr.push([p.lng, p.lat, p.el]); if (p.tr.length > (p.snow && p.dep ? 2 : p.eddy ? TRAIL * 3 : TRAIL)) p.tr.shift(); // (in an eddy, a longer trail: its spiral shows)
+    p.tr.push(windTP(p.lng, p.lat, p.el)); if (p.tr.length > (p.snow && p.dep ? 2 : p.eddy ? TRAIL * 3 : TRAIL)) p.tr.shift(); // (in an eddy, a longer trail: its spiral shows)
     // Draw: the trail, brightest at the head; off screen or behind the camera, it starts again elsewhere.
     const a = (0.42 + 0.45 * sstep(5, 60, sp)) * Math.sin(Math.PI * clamp(p.age / p.life, 0, 1)) * f.show * sstep(0, 1, gridFade(p.lat, p.lng));
-    const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
+    const head = proj(p.tr[p.tr.length - 1]); if (!head || head[5] < -40 || head[6] < -40 || head[5] > w + 40 || head[6] > h + 40) { seedPart(p, w, h); continue; }
     if (a <= 0.03) continue;
-    if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.el); if (p.hid) continue; // (behind terrain)
+    if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.el, head); if (p.hid) continue; // (behind terrain)
     if (p.snow && p.dep) { // settled snow: a lilac ball with a soft glow (the slab building)
       // (Sized and thinned with the zoom: all of them, full size, close in; a third, smaller, zoomed out - else they
       // swamped the wide views.)
       if (SK.snowDots === false) continue; // (settings: hidden)
       const zk = sstep(9.5, 14, map.getZoom()); if (p.ph / 6.3 > 0.33 + 0.67 * zk) continue;
       const al = Math.min(1, a * 1.7), r = 1.3 + 1.3 * zk;
-      g.fillStyle = `rgba(206,150,255,${(al * 0.28).toFixed(3)})`; g.beginPath(); g.arc(head[0], head[1], r * 1.9, 0, 2 * Math.PI); g.fill();
-      g.fillStyle = `rgba(225,175,255,${al.toFixed(3)})`; g.beginPath(); g.arc(head[0], head[1], r, 0, 2 * Math.PI); g.fill(); continue;
+      g.fillStyle = `rgba(206,150,255,${(al * 0.28).toFixed(3)})`; g.beginPath(); g.arc(head[5], head[6], r * 1.9, 0, 2 * Math.PI); g.fill();
+      g.fillStyle = `rgba(225,175,255,${al.toFixed(3)})`; g.beginPath(); g.arc(head[5], head[6], r, 0, 2 * Math.PI); g.fill(); continue;
     }
     addTrail(p, sp, a);
   }
-  for (const [key, P] of paths) {
-    const [col, al, snow] = key.split('|');
-    g.lineWidth = snow === '1' ? 2.1 : 1.3; g.strokeStyle = col === 'snow' ? `rgba(255,255,255,${al})` : windRGBAHex(col, +al); g.stroke(P);
-  }
+  for (const [key, P] of paths) { g.lineWidth = key >= 55 ? 2.1 : 1.3; g.strokeStyle = WSTROKE[key]; g.stroke(P); }
 }
 const windRGBAHex = (h, a) => { const c = [1, 3, 5].map((i) => Math.round(parseInt(h.slice(i, i + 2), 16) * 0.75 + 255 * 0.25)); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; }; // (as windRGBA, from windCol's colour)
+// The streaks' stroke styles, made once: [colour * 11 + alpha in tenths], colours 0-4 windCol's bands (windColIdx: the
+// same edges), 5 drifting snow. WPTS: a trail's screen points (x, y), reused frame to frame.
+const windColIdx = (mph) => (mph < 10 ? 0 : mph < 20 ? 1 : mph < 30 ? 2 : mph < 45 ? 3 : 4), WCOLS = [0, 10, 20, 30, 45].map(windCol);
+const WSTROKE = []; for (let ci = 0; ci <= 5; ci++) for (let ai = 0; ai <= 10; ai++) WSTROKE[ci * 11 + ai] = ci === 5 ? `rgba(255,255,255,${ai / 10})` : windRGBAHex(WCOLS[ci], ai / 10);
+let WPTS = new Float64Array(256);
 function setWindAnim(v) {
   windOn = v; cancelAnimationFrame(windRaf);
   windCv.getContext('2d').clearRect(0, 0, windCv.width, windCv.height);
@@ -3248,7 +3576,7 @@ const LAYERS = [ // key, label, on, set
   ['snow', 'SKIABLE SNOW TODAY (≥20″)', true, (v) => { SHOW_SNOW = v; refreshTiles(); }],
   ['cloud', 'LOW CLOUD & FLAT LIGHT', false, (v) => { SHOW_CLOUD = v; visible(['cloud'], v); refreshTiles(); }],
   ['avy', 'AVALANCHE FORECAST (NWAC)', false, (v) => { SHOW_AVY = v; visible(['avy-fill', 'avy-line', 'avy-terrain'], v); }],
-  ['sample', `SAMPLE AVALANCHE FORECAST (${sampleDate})`, false, (v) => { AVY_SAMPLE = v; if (v && !AVY.geo) status('NWAC ZONES NOT LOADED (OFFLINE?)'); avyRefresh(); bestRun(); popup.remove(); }],
+  ['sample', `SAMPLE AVALANCHE FORECAST (${sampleDate})`, false, (v) => { AVY_SAMPLE = v; SC_VER++; if (v && !AVY.geo) status('NWAC ZONES NOT LOADED (OFFLINE?)'); avyRefresh(); bestRun(); popup.remove(); }],
   ['slope', 'SLOPE ANGLE', false, (v) => { visible(['slope'], v); document.getElementById('slopeleg').style.display = v ? '' : 'none'; }],
   ['windload', 'WIND LOADING', false, (v) => { visible(['wind-load'], v); document.getElementById('loadleg').style.display = v ? '' : 'none'; }],
   ['wind', 'WIND (ANIMATED)', false, (v) => setWindAnim(v)],

@@ -16,9 +16,15 @@
 
   // Temperature (°C) at height z (m) from the 850/700/500 hPa levels (their real heights when the model gives them);
   // below 850 hPa, 6.5 °C/km warmer going down.
+  // (levels' result is one scratch array, refilled on every call: it's called ~1.5M times per gradesFor and five new
+  // arrays each time was most of the garbage. Read it before the next levels() call and never keep it - ageSnow,
+  // scoreDay, snowWalk, the meteogram and the snow fan in map.html all use it within the one hour.)
+  const LV = [[0, 0], [0, 0], [0, 0]];
   function levels(F, i) {
-    const t = [F.t850[i], F.t700[i], F.t500[i]]; if (t[0] == null) return null;
-    return [[F.z850[i] ?? 1450, t[0]], [F.z700[i] ?? 3000, t[1] ?? t[0] - 10], [F.z500[i] ?? 5600, t[2] ?? t[0] - 28]];
+    const t0 = F.t850[i]; if (t0 == null) return null;
+    const t1 = F.t700[i], t2 = F.t500[i];
+    LV[0][0] = F.z850[i] ?? 1450; LV[0][1] = t0; LV[1][0] = F.z700[i] ?? 3000; LV[1][1] = t1 ?? t0 - 10; LV[2][0] = F.z500[i] ?? 5600; LV[2][1] = t2 ?? t0 - 28;
+    return LV;
   }
   function tempAt(L, z) {
     if (z <= L[0][0]) return L[0][1] + 0.0065 * (L[0][0] - z);
@@ -74,6 +80,10 @@
     const az = Math.atan2(Math.sin(H), Math.cos(H) * Math.sin(ph) - Math.tan(dec) * Math.cos(ph)) / D2R + 180;
     return { alt: alt / D2R, az };
   }
+  // lightHour's sun is always over the region's middle (47.5, -121.5), so it depends only on the hour: worked out once
+  // per time string, not on each of gradesFor's ~100k lightHour calls. (Shared objects: lightHour only reads them.)
+  const SUN_FIX = new Map(), SUN_NONE = { alt: 30, az: 180 };
+  const sunFixed = (t) => { let s = SUN_FIX.get(t); if (!s) { s = sunPos(t, 47.5, -121.5); if (SUN_FIX.size > 5000) SUN_FIX.clear(); SUN_FIX.set(t, s); } return s; };
   // Wind: the snow it moves each hour grows with the cube of how far it blows past the speed that lifts the surface
   // snow (~25 km/h for fresh snow, more as it settles: ~50 km/h at 200 kg/m³), as much as there is loose snow to take.
   // Where it lands depends on the terrain (opt.ridgeDrop: metres below the nearest crest within ~500 m; below
@@ -272,10 +282,12 @@
   // Six levels (925/900/850/800/700/600 hPa) when the forecast has them, else four.
   const RH_Z = [760, 1450, 3000, 4200], RH_Z6 = [760, 990, 1450, 1950, 3000, 4200];
   const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  const R6 = [0, 0, 0, 0, 0, 0], R4 = [0, 0, 0, 0]; // (rhAt's levels: scratch, refilled each call - it runs on every cloudAt)
   function rhAt(F, i, z) {
-    const six = F.rh900?.[i] != null && F.rh800?.[i] != null, Z = six ? RH_Z6 : RH_Z;
-    const R = six ? [F.rh925?.[i], F.rh900[i], F.rh850?.[i], F.rh800[i], F.rh700?.[i], F.rh600?.[i]] : [F.rh925?.[i], F.rh850?.[i], F.rh700?.[i], F.rh600?.[i]];
-    if (R.some((v) => v == null)) return null;
+    const six = F.rh900?.[i] != null && F.rh800?.[i] != null, Z = six ? RH_Z6 : RH_Z, R = six ? R6 : R4;
+    if (six) { R[0] = F.rh925?.[i]; R[1] = F.rh900[i]; R[2] = F.rh850?.[i]; R[3] = F.rh800[i]; R[4] = F.rh700?.[i]; R[5] = F.rh600?.[i]; }
+    else { R[0] = F.rh925?.[i]; R[1] = F.rh850?.[i]; R[2] = F.rh700?.[i]; R[3] = F.rh600?.[i]; }
+    for (let k = 0; k < R.length; k++) if (R[k] == null) return null;
     if (z <= Z[0]) return R[0];
     for (let k = 1; k < Z.length; k++) if (z <= Z[k]) return R[k - 1] + (R[k] - R[k - 1]) * (z - Z[k - 1]) / (Z[k] - Z[k - 1]);
     return R[R.length - 1] - (z - Z[Z.length - 1]) * 0.01; // drying above 600 hPa
@@ -297,14 +309,27 @@
   }
   // A meteogram capture: { t0: 'YYYY-MM-DDTHH:MM' (local), km: [level heights, bottom up], rows: [one letter per hour,
   // 'a' + cover / 5 %] }. Cover (0–1) at height z (m) at local time t, or null outside its hours.
+  // The capture's hour for time t, worked out once per (capture, time) rather than a Date.parse on every cloudAt: kept
+  // in a WeakMap, not on the capture, since captures are JSON-saved to localStorage and captures.json (a Map would come
+  // back as {}), and dropped with the capture. cloudAt asks for the same (capture, time) 15-50 times in a row (lightHour's
+  // levels above, lightDay's deck scan), so the last answer is kept in front of it. (A capture's t0 never changes.)
+  const MB_H = new WeakMap(); let MB_LC = null, MB_LT = null, MB_LH = 0;
+  const mbRow = (c, r, h) => (c.rows[r].charCodeAt(h) - 97) * 0.05;
   function mbCover(c, t, z) {
     if (!c || !t) return null;
     c.ms ??= Date.parse(c.t0 + ':00Z');
-    const h = Math.round((Date.parse(t + ':00Z') - c.ms) / 3600e3); if (!(h >= 0 && h < c.rows[0].length)) return null;
-    const K = c.km, n = K.length, km = z / 1000, v = (r) => (c.rows[r].charCodeAt(h) - 97) * 0.05;
-    if (km <= K[0]) return v(0); if (km >= K[n - 1]) return v(n - 1);
+    let h;
+    if (c === MB_LC && t === MB_LT) h = MB_LH;
+    else {
+      let H = MB_H.get(c); if (!H) MB_H.set(c, (H = new Map()));
+      h = H.get(t); if (h === undefined) { h = Math.round((Date.parse(t + ':00Z') - c.ms) / 3600e3); H.set(t, h); }
+      MB_LC = c; MB_LT = t; MB_LH = h;
+    }
+    if (!(h >= 0 && h < c.rows[0].length)) return null;
+    const K = c.km, n = K.length, km = z / 1000;
+    if (km <= K[0]) return mbRow(c, 0, h); if (km >= K[n - 1]) return mbRow(c, n - 1, h);
     let r = 0; while (r < n - 2 && km > K[r + 1]) r++;
-    const f = (km - K[r]) / (K[r + 1] - K[r]); return (1 - f) * v(r) + f * v(r + 1);
+    const f = (km - K[r]) / (K[r + 1] - K[r]); return (1 - f) * mbRow(c, r, h) + f * mbRow(c, r + 1, h);
   }
   // One hour at height z: inCloud (0–1), shadow (0–1: direct sun reaches you), visKm (how far you can see).
   // o (optional): the slope, { az: the way it faces, slope: degrees }. Aspect then counts three ways (weighted by
@@ -327,7 +352,7 @@
     // The model's low cloud over you dims the sun along its slanted path: the lower the sun (winter), the longer the
     // way through the layer (1 / sin of its height). Tested on 284 webcam noons (Aug–Nov 2026, sun 22–54° up): sun vs
     // flat light right 82% -> 85%, holding up as the sun got lower. (Mid / high cloud the same way made it worse.)
-    const spos = F.time?.[i] ? sunPos(F.time[i], 47.5, -121.5) : { alt: 30, az: 180 }, sa = spos.alt, path = Math.min(4, 1 / Math.sin(Math.max(sa, 5) * D2R));
+    const spos = F.time?.[i] ? sunFixed(F.time[i]) : SUN_NONE, sa = spos.alt, path = Math.min(4, 1 / Math.sin(Math.max(sa, 5) * D2R));
     const lowDim = (F.cl?.[i] ?? 0) / 100 * (1 - inC) * (1 - Math.exp(-0.2 * path));
     let onSlope = 1; // the sun on this face: none when it faces away from a low sun
     if (o?.az != null && o.slope != null) { const sl = o.slope * D2R, ca = Math.cos(sa * D2R); const cosI = Math.sin(sl) * Math.sin(o.az * D2R) * ca * Math.sin(spos.az * D2R) + Math.sin(sl) * Math.cos(o.az * D2R) * ca * Math.cos(spos.az * D2R) + Math.cos(sl) * Math.sin(sa * D2R); onSlope = sstep(0.02, 0.15, cosI); }
@@ -344,11 +369,14 @@
     return { inCloud: inC, shadow, visKm: vis };
   }
   // The ski day (9 am–3 pm) at height z: means of the hours, the deck's base and top, and a plain verdict.
+  // o.noDeck: only the means are wanted (runScore), so the deck scan - up to 48 cloudAt calls an hour, most of the cost -
+  // is skipped. Such a result has base/top null, below false and a label that may be wrong: never show or keep it.
   function lightDay(F, i0, z, o = null) {
     let n = 0, inC = 0, sh = 0, lv = 0; const bases = [], tops = [];
     for (let i = i0 + 9; i <= i0 + 15; i++) {
       const L = lightHour(F, i, z, 1, o); if (!L) continue;
       n++; inC += L.inCloud; sh += L.shadow; lv += Math.log(L.visKm);
+      if (o?.noDeck) continue;
       let base = null, top = null; for (let h = 300; h <= 5000; h += 100) { const c = cloudAt(F, i, h) ?? 0; if (c > 0.4) { base ??= h; top = h; } else if (base != null) break; }
       if (base != null) { bases.push(base); tops.push(top); }
     }
@@ -361,5 +389,6 @@
     r.q = r.visKm < 0.3 ? 0 : r.visKm < 1.5 ? 1 : r.shadow >= 0.55 ? 3 : r.shadow >= 0.25 ? 2 : 1.5; // 0 worst … 3 best
     return r;
   }
+  // (levels returns a shared scratch array: read it before the next levels() call, never keep it.)
   globalThis.SkiModel = { CLOUD, mbCover, slrAt, snowFrac, D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor, cloudAt, lightHour, lightDay, ageSnow, sunPos, windAt, exposureOf };
 })();
