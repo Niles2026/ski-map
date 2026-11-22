@@ -37,7 +37,7 @@
     ['confSecs', 9, 'Forecast confidence panel stays for', 'num', [3, 30, 1, 's'], 'Map'],
 
     ['streakDensity', 1, 'Wind streaks', 'sel', [[0.4, 'Few'], [0.7, 'Fewer'], [1, 'Normal'], [1.5, 'More'], [2.2, 'Many']], 'Wind streaks'],
-    ['streakSpeed', 0.5, 'Streak speed', 'num', [0.2, 1.5, 0.1, '×'], 'Wind streaks'],
+    ['streakSpeed', 0.3, 'Streak speed', 'num', [0.1, 1.5, 0.1, '×'], 'Wind streaks'],
     ['trail', 18, 'Trail length', 'num', [6, 40, 2, 'points'], 'Wind streaks'],
     ['snowDots', true, 'Show settling snow (lilac dots)', 'on', null, 'Wind streaks'],
 

@@ -226,8 +226,8 @@
   <div data-k="windload" id="loadleg"><i style="background:#9646ff"></i>LOADED <i style="background:#d228ff"></i>SLAB <i style="background:#96e1ff"></i>SCOURED</div>
   <div data-k="wind" id="windleg"></div>
   <div data-k="stations" id="stleg"></div>
-  <div data-k="routes"><i style="background:#c9a2ff;height:3px;width:14px"></i>RUN <i style="background:#c9a2ff;height:1px;width:14px"></i>TRAVERSE <i style="background:#7fe0d8;height:2px;width:14px"></i>CLIMB <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="#f1dfb8" stroke-width="1.8" style="margin:0 3px -1px 0"><path d="M12 4L2.5 20h19z"/><path d="M12 4v16M9 20l3-6 3 6"/></svg>OVERNIGHT</div>
-  <div data-k="roads"><i style="background:#f1dfb8;height:3px;width:14px"></i>ROAD <i style="background:#ff6b5a;height:3px;width:14px"></i>CLOSED<span id="passmode"></span></div>
+  <!-- (No row for runs, and only CLOSED for roads: they read for themselves. Its switch to live WSDOT status stays.) -->
+  <div data-k="roads"><i style="background:#ff6b5a;height:3px;width:14px"></i>CLOSED ROAD<span id="passmode"></span></div>
 </div>
 <script>
 // Ski map: Washington, any of the next 12 days, graded by the wallpaper's model (model.js) on NBM + HRRR/GFS forcing
@@ -1784,9 +1784,12 @@ function updateKey(changed = []) {
   const leg = document.getElementById('legend'); if (!leg) return;
   const avy = document.getElementById('avyleg');
   if (avy && !avy.childNodes.length) avy.innerHTML = 'AVY ' + DANGER.slice(1).map((d, i) => `<i style="background:${DANGER_COL[i + 1]};${i === 4 ? 'outline:1px solid #666;' : ''}"></i>${i + 1}`).join(' ');
-  const wl = document.getElementById('windleg'); if (wl && !wl.childNodes.length) wl.innerHTML = '<i style="background:linear-gradient(90deg,#ffffff22,#fff);height:2px;width:16px"></i>WIND <i style="background:#fff;height:3px;width:12px"></i>DRIFTING SNOW <i style="background:#ce96ff;width:6px;height:6px;border-radius:50%"></i>SETTLING';
-  const sl = document.getElementById('stleg'); if (sl && !sl.childNodes.length) sl.innerHTML = 'STATIONS ' + [[5, '<10'], [15, '10'], [25, '20'], [35, '30'], [50, '45+']].map(([m, t]) => `<i style="background:${windCol(m)};border-radius:50%"></i>${t}`).join(' ') + ' MPH';
-  const on = (k) => layerState[k] !== false && (k !== 'avy' || layerState.avy || layerState.sample);
+  // Wind: the streaks take the stations' speed colours, so one scale serves both (the stations' row only shows with the
+  // wind off); white is drifting snow, lilac dots where it settles.
+  const sw = [[5, '<10'], [15, '10'], [25, '20'], [35, '30'], [50, '45+']].map(([m, t]) => `<i style="background:${windCol(m)};border-radius:50%;width:9px;height:9px;margin-right:4px"></i>${t}`).join(' ') + ' MPH';
+  const wl = document.getElementById('windleg'); if (wl && !wl.childNodes.length) wl.innerHTML = `WIND ${sw} <i style="background:#fff;height:3px;width:12px;margin-left:8px"></i>DRIFTING SNOW <i style="background:#ce96ff;width:5px;height:5px;border-radius:50%"></i>SETTLING`;
+  const sl = document.getElementById('stleg'); if (sl && !sl.childNodes.length) sl.innerHTML = `STATIONS ${sw}`;
+  const on = (k) => layerState[k] !== false && (k !== 'avy' || layerState.avy || layerState.sample) && (k !== 'stations' || layerState.wind === false);
   for (const row of leg.querySelectorAll('div[data-k]')) {
     const k = row.dataset.k; row.classList.toggle('off', !on(k));
     if (changed.includes(k) && on(k)) { row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); }
@@ -3297,7 +3300,7 @@ function solvedAt(lat, lon) { // the solved wind (km/h toward east, north) at a 
 // solved field (WindNinja where it has run, else the layer solve; with the lee rotors and tumbling) where it covers,
 // else WindNinja, else the forecast surface wind (~25 km grain: it fades out from zoom 11.5 to 13).
 let TRAIL = SK.trail ?? 18; // points kept behind each streak (more since they slowed: about the same length on screen) (settings)
-let STREAK_SPEED = SK.streakSpeed ?? 0.5; // how fast streaks move on screen (1: the earlier pace; slowed by half, 22 Nov 2026) (settings)
+let STREAK_SPEED = SK.streakSpeed ?? 0.3; // how fast streaks move on screen (1: the first pace; 0.5 from 22 Nov 2026, 0.3 later that day: slower, subtler) (settings)
 const EDDIES = []; let EDDY_SIGN = 1; // eddies shed in the lee pockets (windFrame)
 function buildWindField() { // (now only the canvas size; the field lives on the ground)
   windFieldDirty = false;
@@ -3509,7 +3512,7 @@ function windFrame() {
       p.tr.push(windTP(p.lng, p.lat, p.z)); if (p.tr.length > TRAIL) p.tr.shift();
       const head = proj(p.tr[p.tr.length - 1]); if (!head || head[5] < -40 || head[6] < -40 || head[5] > w + 40 || head[6] > h + 40) { seedPart(p, w, h); continue; }
       if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.z, head); if (p.hid) continue; // (behind terrain)
-      addTrail(p, p.sepSp * (p.mode === 'loop' ? 0.5 : 1), (0.42 + 0.45 * sstep(5, 60, p.sepSp)) * (1 - sstep(2800, 3500, tS)));
+      addTrail(p, p.sepSp * (p.mode === 'loop' ? 0.5 : 1), (0.28 + 0.3 * sstep(5, 60, p.sepSp)) * (1 - sstep(2800, 3500, tS)));
       continue;
     }
     const f = windWorld(p.lng, p.lat, p.el); if (!f) { seedPart(p, w, h); continue; }
@@ -3550,7 +3553,7 @@ function windFrame() {
       // (It settles where the wind lets go of it: into a separated lee pocket straight away, else after a short carry
       // once it has dropped below its highest ground or the wind has slowed.)
       if (!p.dep && (f.tb > 0.1 || (p.age > 8 && (sp < p.sp0 * 0.6 || p.zmax - p.el > p.drop)))) p.dep = true;
-      m *= p.dep ? 0.12 : 0.9; wob = Math.sin(p.age * 0.8 + p.ph) * 0.35 * mpp * 1.4; if (p.dep) p.age += 1;
+      m *= p.dep ? 0.06 : 0.9; wob = Math.sin(p.age * 0.8 + p.ph) * 0.35 * mpp * 1.4; if (p.dep) p.age += 1; // (settled: barely creeping)
     }
     const kx = 111320 * Math.cos(p.lat * D2R);
     // Near an eddy: its swirl added (the streak's own flow giving way to it toward the eddy), so it spirals round.
@@ -3560,7 +3563,8 @@ function windFrame() {
     p.n++; const ge = groundAt(p.lng, p.lat); if (ge != null) p.el = ge; // (on the ground every step; kept where the terrain isn't loaded)
     p.tr.push(windTP(p.lng, p.lat, p.el)); if (p.tr.length > (p.snow && p.dep ? 2 : p.eddy ? TRAIL * 3 : TRAIL)) p.tr.shift(); // (in an eddy, a longer trail: its spiral shows)
     // Draw: the trail, brightest at the head; off screen or behind the camera, it starts again elsewhere.
-    const a = (0.42 + 0.45 * sstep(5, 60, sp)) * Math.sin(Math.PI * clamp(p.age / p.life, 0, 1)) * f.show * sstep(0, 1, gridFade(p.lat, p.lng));
+    // (Subtle: about two thirds of the earlier strength, so the streaks read as air moving over the terrain, not over it.)
+    const a = (0.28 + 0.3 * sstep(5, 60, sp)) * Math.sin(Math.PI * clamp(p.age / p.life, 0, 1)) * f.show * sstep(0, 1, gridFade(p.lat, p.lng));
     const head = proj(p.tr[p.tr.length - 1]); if (!head || head[5] < -40 || head[6] < -40 || head[5] > w + 40 || head[6] > h + 40) { seedPart(p, w, h); continue; }
     if (a <= 0.03) continue;
     if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.el, head); if (p.hid) continue; // (behind terrain)
@@ -3569,13 +3573,13 @@ function windFrame() {
       // swamped the wide views.)
       if (SK.snowDots === false) continue; // (settings: hidden)
       const zk = sstep(9.5, 14, map.getZoom()); if (p.ph / 6.3 > 0.33 + 0.67 * zk) continue;
-      const al = Math.min(1, a * 1.7), r = 1.3 + 1.3 * zk;
+      const al = Math.min(1, a * 1.7), r = 0.8 + 0.8 * zk; // (smaller: they were drawing the eye from the streaks)
       g.fillStyle = `rgba(206,150,255,${(al * 0.28).toFixed(3)})`; g.beginPath(); g.arc(head[5], head[6], r * 1.9, 0, 2 * Math.PI); g.fill();
       g.fillStyle = `rgba(225,175,255,${al.toFixed(3)})`; g.beginPath(); g.arc(head[5], head[6], r, 0, 2 * Math.PI); g.fill(); continue;
     }
     addTrail(p, sp, a);
   }
-  for (const [key, P] of paths) { g.lineWidth = key >= 55 ? 2.1 : 1.3; g.strokeStyle = WSTROKE[key]; g.stroke(P); }
+  for (const [key, P] of paths) { g.lineWidth = key >= 55 ? 1.7 : 1.1; g.strokeStyle = WSTROKE[key]; g.stroke(P); }
 }
 const windRGBAHex = (h, a) => { const c = [1, 3, 5].map((i) => Math.round(parseInt(h.slice(i, i + 2), 16) * 0.75 + 255 * 0.25)); return `rgba(${c[0]},${c[1]},${c[2]},${a})`; }; // (as windRGBA, from windCol's colour)
 // The streaks' stroke styles, made once: [colour * 11 + alpha in tenths], colours 0-4 windCol's bands (windColIdx: the
@@ -3988,6 +3992,22 @@ addEventListener('blur', () => held.clear());
 setDay(day);
 loadForcing((F) => { FORCING_RAW = F; FORCING = adjustForcing(F); SNOW_WALK.clear(); setDay(day); if (H48.size) computeStationK(); }).catch((e) => status(`FORECAST FAILED: ${e.message}`));
 window.skiMap = { map, selectRun, clearRun, ROUTES, AVY };
+// Frame rate, bottom right (F shows or hides it): frames a second over the last half second, and the slowest frame in
+// it - the stutter you'd feel. Grey at 50+, amber 30-49, red under 30.
+{
+  const el = document.createElement('div'); el.id = 'fps'; document.body.append(el);
+  el.style.cssText = 'position:absolute;right:44px;bottom:8px;z-index:6;font:600 10px Inter,sans-serif;letter-spacing:1.5px;color:#8e9db2;background:#0b1018cc;border:1px solid #1c2533;border-radius:5px;padding:3px 7px;pointer-events:none;font-variant-numeric:tabular-nums';
+  let on = true; try { on = localStorage.getItem('ski-map-fps') !== '0'; } catch { /* shown */ }
+  let n = 0, worst = 0, t0 = performance.now(), last = t0;
+  const tick = (t) => {
+    n++; worst = Math.max(worst, t - last); last = t;
+    if (t - t0 >= 500) { const f = Math.round(n * 1000 / (t - t0)); el.textContent = `${f} FPS · ${Math.round(worst)} MS`; el.style.color = f >= 50 ? '#8e9db2' : f >= 30 ? OKC : BAD; n = 0; worst = 0; t0 = t; }
+    requestAnimationFrame(tick);
+  };
+  const show = (v) => { on = v; el.style.display = v ? '' : 'none'; try { localStorage.setItem('ski-map-fps', v ? '1' : '0'); } catch { /* fine */ } };
+  show(on); requestAnimationFrame(tick);
+  addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); show(!on); } });
+}
 // Updates in the background (the app, main.rs DiskAssets): when the map's files are republished (app/publish-web.mjs)
 // their version.txt changes; the map saves where it is and reloads itself (it opens again on the same view, day, run
 // and layers). Checked every 20 s; not during a fly-by or the demo, nor while you're typing.
