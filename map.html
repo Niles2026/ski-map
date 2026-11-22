@@ -82,6 +82,12 @@
   #layers .hd { font-size: 10px; letter-spacing: 1.5px; text-align: center; padding: 2px 0 4px; }
   #layers:not(.open) .hd { font-size: 0; padding: 0 0 3px; } #layers:not(.open) .hd::after { content: '≡'; font-size: 14px; color: #8e9db2; }
   #layers .hd.drag, #best .bh, #legend .kh { cursor: move; }
+  /* Closed, the strip matches the map's own buttons above it (zoom, compass): the same 29 px column, edges and dividers. */
+  #layers:not(.open) { padding: 0; width: 29px; background: #0e141e; border-radius: 4px; overflow: hidden; }
+  #layers:not(.open) .strip { gap: 0; }
+  #layers:not(.open) .strip button { width: 29px; height: 29px; border: 0; border-top: 1px solid #1c2533; border-radius: 0; background: #0e141e; }
+  #layers:not(.open) .strip button.on { background: #c9d6e8; border-top-color: #c9d6e8; }
+  #layers:not(.open) .hd { padding: 3px 0 2px; }
   /* The key: only what's on the map now; what just changed flashes. */
   #legend.open { pointer-events: auto; background: #0e141ee6; border: 1px solid #1c2533; border-radius: 6px; padding: 6px 10px 8px; text-shadow: none; font-size: 10px; letter-spacing: 1.4px; max-width: 520px; }
   #legend .kh { font: 600 10px Inter, sans-serif; letter-spacing: 2px; color: #8e9db2; user-select: none; }
@@ -1183,7 +1189,7 @@ onSettled(() => {
 });
 // MapLibre 4 freezes the ground height under the camera during a flight and can leave it frozen when the flight is
 // cut short (a drag, a scroll): the camera then sits under the mountain. Unfreeze once moving stops.
-map.on('moveend', () => setTimeout(() => { if (map._elevationFreeze && !map.isMoving()) { map._elevationFreeze = false; map.triggerRepaint(); } }, 0));
+map.on('moveend', () => setTimeout(() => { if (map._elevationFreeze && !map.isMoving() && !kbFrozen) { /* (not while the keys fly at a fixed height) */ map._elevationFreeze = false; map.triggerRepaint(); } }, 0));
 let ready = false;
 map.on('load', () => { ready = true; map.setTerrain(terrainNow()); drawContext(); avyRefresh(); drawPeaks(); haze(); });
 // Kept as it settles (not during a fly-by): the view and the selected run, so a reopened map is where it was.
@@ -2401,7 +2407,7 @@ map.addControl({
       const b = document.createElement('button'); b.textContent = tag; b.title = `${L[1]}${key ? ` (${key.toUpperCase()})` : ''}`;
       b.classList.toggle('on', !!layerState[k]); b.onclick = () => setLayer(k, !layerState[k]); stripBtns[k] = b; strip.append(b);
     }
-    requestAnimationFrame(() => draggable(el, '.hd', 'layers'));
+    requestAnimationFrame(() => draggable(el, '.hd', 'layers-r')); // (-r: the old saved spot is forgotten; it starts at the right, under the map's buttons)
     for (const L of LAYERS) {
       if (!L) { el.append(document.createElement('hr')); continue; }
       const [k, label] = L, lab = document.createElement('label'), cb = document.createElement('input');
@@ -2587,20 +2593,39 @@ map.on('click', async (ev) => {
 });
 
 // ---------- Keyboard: smooth, continuous movement. Arrow keys pan (any together: diagonals), easing in and out;
-// with Shift they turn (left/right) and tilt (up/down); + and − zoom. (Alt+digit keys stay the day hotkeys.)
+// with Shift they turn (left/right) and tilt (up/down); Space climbs straight up, Shift+Space comes down; + and −
+// zoom. (Alt+digit keys stay the day hotkeys.)
+// While the keys move it, the camera holds its height above sea level (MapLibre's ground height under the view is
+// frozen): flying over a ridge or a valley no longer lifts and drops it with the ground. When the keys stop, the view
+// is set back on the ground under it with the camera where it is (recalculateZoom).
 map.keyboard.disable();
-const KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']), held = new Set();
-let kbRaf = 0, kbLast = 0, kv = [0, 0], kr = [0, 0];
+const KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ']), held = new Set();
+let kbRaf = 0, kbLast = 0, kv = [0, 0], kr = [0, 0], kz = 0, kbFrozen = false;
+const camHeight = () => { // the camera's height (m) over the ground point it looks at (the frozen one while flying)
+  const tr = map.transform, mpp = WORLD * Math.cos(map.getCenter().lat * D2R) / tr.worldSize;
+  return tr.cameraToCenterDistance * mpp * Math.cos(map.getPitch() * D2R);
+};
 function kbStep(t) {
   const dt = Math.min(0.05, (t - (kbLast || t)) / 1000); kbLast = t;
   const x = (held.has('ArrowRight') ? 1 : 0) - (held.has('ArrowLeft') ? 1 : 0), y = (held.has('ArrowDown') ? 1 : 0) - (held.has('ArrowUp') ? 1 : 0), l = Math.hypot(x, y) || 1;
   const turning = held.shift, ease = Math.min(1, dt * 7);
   const tp = turning ? [0, 0] : [x / l * 850, y / l * 850], tr = turning ? [x * 80, -y * 40] : [0, 0]; // px/s; deg/s of turn and tilt
-  kv = [kv[0] + (tp[0] - kv[0]) * ease, kv[1] + (tp[1] - kv[1]) * ease]; kr = [kr[0] + (tr[0] - kr[0]) * ease, kr[1] + (tr[1] - kr[1]) * ease];
-  if (Math.hypot(...kv) > 0.5 || Math.hypot(...kr) > 0.05) camBusy = performance.now();
+  const h = camHeight(), tz = held.has(' ') ? (held.shift ? -1 : 1) * Math.max(100, h * 0.5) : 0; // m/s up or down, faster the higher (half the height a second)
+  kv = [kv[0] + (tp[0] - kv[0]) * ease, kv[1] + (tp[1] - kv[1]) * ease]; kr = [kr[0] + (tr[0] - kr[0]) * ease, kr[1] + (tr[1] - kr[1]) * ease]; kz += (tz - kz) * ease;
+  const moving = Math.hypot(...kv) > 0.5 || Math.hypot(...kr) > 0.05 || Math.abs(kz) > 1;
+  if (moving) { camBusy = performance.now(); if (!kbFrozen && map.terrain) { map._elevationFreeze = true; kbFrozen = true; } }
   if (Math.hypot(...kv) > 0.5) map.panBy([kv[0] * dt, kv[1] * dt], { duration: 0 });
   if (Math.hypot(...kr) > 0.05) map.jumpTo({ bearing: map.getBearing() + kr[0] * dt, pitch: clamp(map.getPitch() + kr[1] * dt, 0, 70) });
-  if (held.size || Math.hypot(...kv) > 0.5 || Math.hypot(...kr) > 0.05) kbRaf = requestAnimationFrame(kbStep); else { kbRaf = 0; kbLast = 0; map.fire('moveend'); }
+  if (Math.abs(kz) > 1) { // straight up or down: further from the ground point, which moves ahead so the camera stays over the same spot
+    const h2 = Math.max(120, h + kz * dt), c = map.getCenter(), fwd = (h2 - h) * Math.tan(map.getPitch() * D2R), b = map.getBearing() * D2R;
+    map.jumpTo({ zoom: map.getZoom() - Math.log2(h2 / h), center: [c.lng + fwd * Math.sin(b) / (111320 * Math.cos(c.lat * D2R)), c.lat + fwd * Math.cos(b) / 110540] });
+  }
+  if (held.size || moving) kbRaf = requestAnimationFrame(kbStep);
+  else {
+    kbRaf = 0; kbLast = 0;
+    if (kbFrozen) { kbFrozen = false; map._elevationFreeze = false; if (map.terrain) map.transform.recalculateZoom(map.terrain); map.triggerRepaint(); }
+    map.fire('moveend');
+  }
 }
 addEventListener('keydown', (e) => {
   if (e.altKey || e.ctrlKey || e.metaKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? '')) return;
