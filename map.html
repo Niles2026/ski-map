@@ -64,7 +64,9 @@
   #days button .cf { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: currentColor; opacity: 0.85; transition: width .6s ease, color .6s; }
   #conf { position: absolute; left: 28px; z-index: 6; width: 380px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 11px 14px 10px; color: #e8eef8; font-family: Inter, sans-serif; box-shadow: 0 8px 30px #000a; opacity: 0; transform: translateY(-6px); transition: opacity .35s ease, transform .35s ease; pointer-events: none; }
   #conf.on { opacity: 1; transform: none; pointer-events: auto; }
-  #conf .ch { display: flex; justify-content: space-between; align-items: baseline; font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; }
+  #conf .ch { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; }
+  #conf .ch > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #conf .cv { white-space: nowrap; }
   #conf .cv { font: 600 26px Inter, sans-serif; letter-spacing: 1px; }
   #conf .cv small { font: 600 11px Inter, sans-serif; letter-spacing: 2px; margin-left: 6px; }
   #conf .chips { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; font: 500 9.5px Inter, sans-serif; letter-spacing: 1.3px; }
@@ -2008,10 +2010,10 @@ function bestRun() {
   // Best first; within a point (0.01) the shorter day (tour + drive).
   const ease = (x) => x.plan.tour + x.plan.drive / 30;
   all.sort((a, b) => (Math.abs(a.s.q - b.s.q) > 0.01 ? b.s.q - a.s.q : ease(a) - ease(b)));
-  // The 2nd and 3rd choices: other lines (another name, starting 0.5 km or more from the ones above).
+  // The 2nd and 3rd choices: other lines (another name, starting 2 km or more from the ones above, so not a variant).
   const top = [];
   for (const x of all) {
-    if (top.some((t) => t.r.name === x.r.name || kmBetween(t.r.pts[1], t.r.pts[0], x.r.pts[1], x.r.pts[0]) < 0.5)) continue;
+    if (top.some((t) => t.r.name === x.r.name || kmBetween(t.r.pts[1], t.r.pts[0], x.r.pts[1], x.r.pts[0]) < 2)) continue;
     top.push(x); if (top.length === 3) break;
   }
   const best = top[0];
@@ -2019,6 +2021,100 @@ function bestRun() {
   if (bestShown) bestShown.stay = best.s.q < STAY_Q ? stayReasons(day) : null;
   confBars();
   showCard();
+}
+// ---------- Forecast confidence, for a day at a place (the shown best run's middle): how far out it is (skill falls
+// off with lead time), whether the models agree on the day's precipitation (NBM against GFS over the snow window, 2 PM
+// the day before to 2 PM), how sure NBM is that it will precipitate at all, and whether the snow line sits at the run
+// (a few hundred feet decides rain or snow there). With each model's new snow, for the fan.
+function dayConfidence(iso, lat, lon, zmid) {
+  const W = gridW(lat, lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING?.[p];
+  const n = DAYS.indexOf(iso), i0 = F ? F.time.indexOf(`${iso}T00:00`) : -1; if (i0 < 0) return null;
+  const sun = sunOf(iso, lat).s, b = scoreDay(F, i0, zmid, zmid, sun);
+  let nb = 0, gf = 0, both = 0, pw = 0, pn = 0, tot = 0;
+  for (let i = i0 - 10; i < i0 + 14; i++) {
+    const a = F.nP?.[i], g = F.gP?.[i]; tot += F.P[i] ?? 0;
+    if (a != null && g != null) { nb += a; gf += g; both++; }
+    if (F.pop?.[i] != null) { pw += F.pop[i]; pn++; }
+  }
+  const lead = clamp(0.97 - 0.065 * n, 0.3, 0.97);
+  const agree = both >= 12 ? 1 - Math.abs(nb - gf) / (nb + gf + 3) : null; // (3 mm: a dry day and a trace agree)
+  const pop = pn ? pw / pn / 100 : null, sure = pop == null ? 1 : 0.65 + 0.35 * Math.abs(2 * pop - 1);
+  const near = tot > 1 ? Math.exp(-(((b.daySnowLine - zmid) / 400) ** 2)) : 0;
+  const c = lead * (agree == null ? 0.9 : 0.5 + 0.5 * agree) * sure * (1 - 0.35 * near);
+  // GFS's new snow: the day scored again on its precipitation (NBM's where it has none).
+  let gIn = null;
+  if (F.gP && both >= 12) { const P = F.P.map((v, i) => F.gP[i] ?? v); gIn = scoreDay({ ...F, P }, i0, zmid, zmid, sun).depthIn; }
+  return { c, n, agree, pop, near, nIn: b.depthIn, gIn, line: b.daySnowLine, zmid };
+}
+const fmtIn = (v) => (v == null ? '–' : v < 0.5 ? '0″' : v < 10 ? `${Math.round(v * 2) / 2}″` : `${Math.round(v)}″`);
+const confCol = (c) => (c >= 0.7 ? GOOD : c >= 0.45 ? OKC : BAD), confTxt = (c) => (c >= 0.7 ? 'HIGH' : c >= 0.45 ? 'MEDIUM' : 'LOW');
+let CONF = null; // per day, at the shown best run
+function confBars() {
+  const s = bestShown?.s, c = map.getCenter();
+  CONF = DAYS.map((iso) => (s ? dayConfidence(iso, s.lat, s.lon, s.zmid) : dayConfidence(iso, c.lat, c.lng, 1500)));
+  CONF.where = bestShown?.r.name;
+  btns.forEach((b, i) => { const k = CONF[i], el = b.querySelector('.cf'); if (!el) return; el.style.width = k ? `${Math.round(k.c * 100)}%` : '0'; el.style.color = k ? confCol(k.c) : ''; });
+}
+// The panel, for a few seconds after a day is picked (kept while the pointer is on it): the day's confidence, what
+// sets it, and a fan of the days' new snow - NBM's line (the one the map uses), GFS's dashed, and the range they could
+// come in at, widening as confidence falls; the picked day lit.
+const confEl = document.getElementById('conf');
+let confT = 0;
+confEl.addEventListener('mouseenter', () => clearTimeout(confT));
+confEl.addEventListener('mouseleave', () => { confT = setTimeout(() => confEl.classList.remove('on'), 1800); });
+confEl.addEventListener('click', () => confEl.classList.remove('on'));
+function showConfidence() {
+  const k = CONF?.[DAYS.indexOf(day)]; if (!k) return;
+  const W = 352, H = 92, top = 10, bot = 16, N = DAYS.length, X = (i) => 8 + i * (W - 16) / (N - 1);
+  const pts = CONF.map((q, i) => {
+    if (!q) return null;
+    const a = q.nIn, g = q.gIn ?? a, u = 1 - q.c, lo = Math.min(a, g) * (1 - 0.6 * u), hi = Math.max(a, g) * (1 + 1.2 * u) + 2 * u * (q.pop ?? 0.3);
+    return { i, a, g, lo, hi, c: q.c };
+  });
+  const ok = pts.filter(Boolean), max = Math.max(6, ...ok.map((p) => p.hi)), Y = (v) => top + (H - top - bot) * (1 - v / max);
+  // A smooth curve through points (Catmull-Rom as cubic Béziers).
+  const curve = (P, move = true) => P.map((p, j) => {
+    if (!j) return `${move ? 'M' : 'L'}${p[0].toFixed(1)},${p[1].toFixed(1)}`;
+    const p0 = P[j - 2] ?? P[j - 1], p1 = P[j - 1], p3 = P[j + 1] ?? p;
+    return `C${(p1[0] + (p[0] - p0[0]) / 6).toFixed(1)},${(p1[1] + (p[1] - p0[1]) / 6).toFixed(1)} ${(p[0] - (p3[0] - p1[0]) / 6).toFixed(1)},${(p[1] - (p3[1] - p1[1]) / 6).toFixed(1)} ${p[0].toFixed(1)},${p[1].toFixed(1)}`;
+  }).join('');
+  const band = `${curve(ok.map((p) => [X(p.i), Y(p.hi)]))}${curve(ok.slice().reverse().map((p) => [X(p.i), Y(p.lo)]), false)}Z`;
+  const nbm = curve(ok.map((p) => [X(p.i), Y(p.a)])), gfs = ok.some((p) => CONF[p.i].gIn != null) ? curve(ok.map((p) => [X(p.i), Y(p.g)])) : '';
+  const sel = DAYS.indexOf(day), col = confCol(k.c), sx = X(sel), sy = Y(k.nIn);
+  // The band fades from left to right as each day's confidence falls.
+  const stops = ok.map((p) => `<stop offset="${(X(p.i) / W * 100).toFixed(1)}%" stop-color="#7fc8ff" stop-opacity="${(0.1 + 0.45 * p.c).toFixed(2)}"/>`).join('');
+  const lbl = DAYS.map((iso, i) => `<text x="${X(i).toFixed(1)}" y="${H - 3}" text-anchor="middle" fill="${i === sel ? '#fff' : '#6f7d90'}" font-size="8.5" font-weight="600" letter-spacing="1">${new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'narrow', timeZone: 'UTC' })}</text>`).join('');
+  const dots = ok.map((p) => `<circle cx="${X(p.i).toFixed(1)}" cy="${Y(p.a).toFixed(1)}" r="${p.i === sel ? 3.2 : 2}" fill="${p.i === sel ? col : '#fff'}" opacity="${p.i === sel ? 1 : (0.25 + 0.6 * p.c).toFixed(2)}"/>`).join('');
+  const lead = k.n === 0 ? 'TODAY' : k.n === 1 ? 'TOMORROW' : `${k.n} DAYS OUT`;
+  const chips = [[lead, k.n <= 2 ? GOOD : k.n <= 5 ? OKC : BAD]];
+  if (k.agree != null) chips.push([`NBM ${fmtIn(k.nIn)} · GFS ${fmtIn(k.gIn ?? k.nIn)} · ${k.agree >= 0.75 ? 'MODELS AGREE' : k.agree >= 0.5 ? 'MODELS DIFFER' : 'MODELS SPLIT'}`, k.agree >= 0.75 ? GOOD : k.agree >= 0.5 ? OKC : BAD]);
+  if (k.pop != null) chips.push([`PRECIP CHANCE ${Math.round(k.pop * 100)}%`, Math.abs(2 * k.pop - 1) >= 0.6 ? GOOD : OKC]);
+  if (k.near >= 0.4) chips.push([`SNOW LINE ${(Math.round(k.line / FT / 100) * 100).toLocaleString('en-US')} FT: AT THE RUN`, BAD]);
+  confEl.innerHTML = `<div class="ch"><span>FORECAST CONFIDENCE${CONF.where ? ` · ${CONF.where.toUpperCase()}` : ''}</span><span class="cv" style="color:${col}"><b>0</b>%<small>${confTxt(k.c)}</small></span></div>
+    <div class="chips">${chips.map(([t, c]) => `<span style="color:${c}">${t}</span>`).join('')}</div>
+    <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+      <defs><linearGradient id="cfb" x1="0" x2="1" y1="0" y2="0">${stops}</linearGradient>
+        <linearGradient id="cfs" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity="0"/><stop offset="1" stop-color="${col}" stop-opacity="0.35"/></linearGradient></defs>
+      <rect x="${(sx - 11).toFixed(1)}" y="${top - 6}" width="22" height="${H - top - bot + 6}" rx="5" fill="url(#cfs)"/>
+      <line x1="8" x2="${W - 8}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}" stroke="#222d3d"/>
+      <text x="${W - 8}" y="${top - 1}" text-anchor="end" fill="#6f7d90" font-size="8.5" letter-spacing="1">${Math.round(max)}″ NEW</text>
+      <path d="${band}" fill="url(#cfb)" class="cfband"/>
+      ${gfs ? `<path d="${gfs}" fill="none" stroke="#ffb048" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.8"/>` : ''}
+      <path d="${nbm}" fill="none" stroke="#fff" stroke-width="1.7" class="cfline"/>
+      ${dots}
+      <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="4" fill="none" stroke="${col}" stroke-width="1.5"><animate attributeName="r" values="4;13" dur="1.6s" repeatCount="indefinite"/><animate attributeName="opacity" values="0.9;0" dur="1.6s" repeatCount="indefinite"/></circle>
+      ${lbl}
+    </svg>`;
+  confEl.style.top = `${document.getElementById('hud').getBoundingClientRect().bottom + 10}px`;
+  // Drawn in: the line traced left to right, the band faded up, the percentage counted up.
+  const line = confEl.querySelector('.cfline'), len = line.getTotalLength?.() ?? 600;
+  line.style.strokeDasharray = len; line.style.strokeDashoffset = len; line.style.transition = 'stroke-dashoffset 1.1s ease';
+  const bandEl = confEl.querySelector('.cfband'); bandEl.style.opacity = 0; bandEl.style.transition = 'opacity 1.2s ease .2s';
+  requestAnimationFrame(() => requestAnimationFrame(() => { line.style.strokeDashoffset = 0; bandEl.style.opacity = 1; }));
+  const num = confEl.querySelector('.cv b'), target = Math.round(k.c * 100), t0 = performance.now();
+  const count = (now) => { const t = Math.min(1, (now - t0) / 900); num.textContent = Math.round(target * (1 - (1 - t) ** 3)); if (t < 1) requestAnimationFrame(count); };
+  requestAnimationFrame(count);
+  confEl.classList.add('on'); clearTimeout(confT); confT = setTimeout(() => confEl.classList.remove('on'), 9000);
 }
 // Some days the answer is not to go: even the best run scores under 10 (of 100). Why, from the ten best runs: rain on
 // most of them, too little snow on most, whiteout, high avalanche danger - else just poor snow everywhere.
@@ -2081,7 +2177,7 @@ function showCard() {
     panel.innerHTML = card(r, plan, s, bestTitle(), `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)} · ${n} RUNS FIT THE DAY · CLICK TO FLY IT`)
       + (alts?.length ? `<div class="alts">${alts.map((x, i) => {
         const q = x.s.q, c = q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD, t = q >= 0.38 ? 'GOOD' : q >= 0.22 ? 'FAIR' : 'POOR';
-        return `<div class="alt" data-i="${i}"><span>${i ? '3RD' : '2ND'}</span><b>${x.r.name.toUpperCase()}</b><em>${Math.round((x.r.zt - x.r.zb) / FT).toLocaleString('en-US')} FT · ${hm(x.plan.drive)}</em><i style="color:${c}">${t} · ${Math.round(q * 100)}</i></div>`;
+        return `<div class="alt" data-i="${i}"><span>${i ? '3RD' : '2ND'}</span><b>${x.r.name.toUpperCase()}</b><em>${Math.round((x.r.zt - x.r.zb) / FT).toLocaleString('en-US')} FT DOWN · ${hm(x.plan.drive)} DRIVE</em><i style="color:${c}">${t} · ${Math.round(q * 100)}</i></div>`;
       }).join('')}</div>` : '');
   } else if (QDAY) {
     panel.innerHTML = `<div class="bh"><span>${bestTitle()}</span><span class="x" title="Hide">×</span></div><div class="bn" style="font-size:15px">No run fits a 4 AM – 8 PM day this date</div>`;

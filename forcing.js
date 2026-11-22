@@ -34,7 +34,7 @@
       throw new Error(`Open-Meteo ${r.status}: ${(await r.text()).slice(0, 120)}`);
     }
   }
-  // pts: [[lat, lon], ...]. Returns one merged hourly record per point: { time, elevation, P, cloud, pop, fl, t850, t700,
+  // pts: [[lat, lon], ...]. Returns one merged hourly record per point: { time, elevation, P, nP, gP (NBM's, GFS's), cloud, pop, fl, t850, t700,
   // t500, z850, z700, z500, ws850, wd850, ws700, wd700, rh925, rh850, rh700, rh600 (%), cl, cm, ch (low/mid/high cloud
   // %), vis (m), ws10, wd10, wg10 (surface wind 10 m up: HRRR then NBM; direction from; NBM gusts: km/h) } (arrays; null where nothing
   // has data).
@@ -56,6 +56,9 @@
         out[b0 + k] = {
           time: g.time, elevation: gfs[k].elevation,
           P: pick([n, 'precipitation'], [g, 'precipitation']), cloud: pick([n, 'cloud_cover'], [g, 'cloud_cover']), pop: pick([n, 'precipitation_probability']),
+          // Each model's own precipitation too (null where it has none): how far apart they are is the map's model
+          // agreement, part of its forecast confidence.
+          nP: pick([n, 'precipitation']), gP: pick([g, 'precipitation']),
           fl: prof('freezing_level_height'), t850: prof('temperature_850hPa'), t700: prof('temperature_700hPa'), t500: prof('temperature_500hPa'),
           z850: [], z700: [], z500: [],
           ws850: prof('wind_speed_850hPa'), wd850: prof('wind_direction_850hPa'), ws700: prof('wind_speed_700hPa'), wd700: prof('wind_direction_700hPa'),
