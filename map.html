@@ -503,7 +503,7 @@ async function snowDepth(c, n = 256) { // inches, n×n over the tile; null if NO
 const COVER = new Map(); // run -> { cov (share of the length covered), top (covered share from the top down), base (in at the bottom) } | 'pending'
 const SKIABLE_IN = 20;
 function coverOf(r) { // the run's cover now, or null while it loads (asks for it once)
-  const c = COVER.get(r); if (c && c !== 'pending') return c; if (c) return null;
+  const c = COVER.get(r); if (c === 'pending') return null; if (c?.none) { if (Date.now() - c.at < 600e3) return null; } else if (c) return c;
   COVER.set(r, 'pending');
   const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]);
   const L = [0]; for (let i = 1; i < P.length; i++) L.push(L[i - 1] + Math.hypot((P[i][0] - P[i - 1][0]) * 111320 * Math.cos(P[i][1] * D2R), (P[i][1] - P[i - 1][1]) * 110540));
@@ -521,11 +521,11 @@ function coverOf(r) { // the run's cover now, or null while it loads (asks for i
       return Math.max(0, t.fit.A[o] + t.fit.B[o] * s.z);
     });
   })).then((D) => {
-    if (D.some((d) => d == null)) { COVER.delete(r); return; } // NOAA unreachable: no judgment
+    if (D.some((d) => d == null)) { COVER.set(r, { none: true, at: Date.now() }); return; } // no NOAA data there: no judgment (asked again in 10 min, not on every re-pick)
     const cov = D.filter((d) => d >= SKIABLE_IN).length / D.length; let top = 0; while (top < D.length && D[top] >= SKIABLE_IN) top++;
     COVER.set(r, { cov, top: top / D.length, base: D[D.length - 1], D });
     clearTimeout(coverT); coverT = setTimeout(() => { bestRun(); }, 400); // (re-pick once a batch is in)
-  }, () => COVER.delete(r));
+  }, () => COVER.set(r, { none: true, at: Date.now() }));
   return null;
 }
 let coverT = 0;
@@ -2324,7 +2324,8 @@ function setLayer(k, v) {
 const stripBtns = {};
 // The layer strip's buttons (short tags; the name and the shortcut key in the tooltip).
 const STRIP = { grades: ['Q', 'q'], snow: ['SN', 's'], cloud: ['CL', 'c'], avy: ['AV', 'a'], slope: ['∠', 'd'], windload: ['WL', 'l'], wind: ['W', 'w'],
-  routes: ['RT', 'r'], peaks: ['▲', 'p'], stations: ['ST', 't'], roads: ['RD', 'o'], water: ['≈', ''], lidar: ['LI', ''], '3d': ['3D', '3'] };
+  routes: ['RT', 'r'], peaks: ['▲', 'p'], stations: ['ST', 't'], roads: ['RD', 'o'], water: ['≈', 'h'], lidar: ['LI', 'x'], '3d': ['3D', '3'],
+  sample: ['', 'm'], lights: ['', 'i'], borders: ['', 'b'] }; // (no tag: no strip button, but a key; the menu shows every key)
 // Keys for the main layers (single letters; not while typing, nor with Ctrl / Alt / Cmd).
 addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.altKey || e.metaKey || e.repeat || e.target.closest?.('input, textarea, [contenteditable]')) return;
@@ -2354,7 +2355,7 @@ map.addControl({
     try { if (localStorage.getItem('ski-map-layers')) el.classList.add('open'); } catch { /* closed */ }
     const strip = document.createElement('div'); strip.className = 'strip'; el.append(strip);
     for (const [k, [tag, key]] of Object.entries(STRIP)) {
-      const L = LAYERS.find((x) => x && x[0] === k); if (!L) continue;
+      const L = LAYERS.find((x) => x && x[0] === k); if (!L || !tag) continue;
       const b = document.createElement('button'); b.textContent = tag; b.title = `${L[1]}${key ? ` (${key.toUpperCase()})` : ''}`;
       b.classList.toggle('on', !!layerState[k]); b.onclick = () => setLayer(k, !layerState[k]); stripBtns[k] = b; strip.append(b);
     }
@@ -2363,7 +2364,10 @@ map.addControl({
       if (!L) { el.append(document.createElement('hr')); continue; }
       const [k, label] = L, lab = document.createElement('label'), cb = document.createElement('input');
       cb.type = 'checkbox'; cb.checked = layerState[k]; cb.onchange = () => setLayer(k, cb.checked); boxes[k] = cb;
-      lab.append(cb, label); el.append(lab);
+      lab.append(cb, label);
+      const key = STRIP[k]?.[1]; // its keyboard shortcut, at the right of the row
+      if (key) { const kb = document.createElement('span'); kb.textContent = key.toUpperCase(); kb.style.cssText = 'margin-left:auto;padding-left:12px;color:#8e9db2;font-weight:600'; lab.style.display = 'flex'; lab.style.alignItems = 'center'; lab.append(kb); }
+      el.append(lab);
     }
     return el;
   },
