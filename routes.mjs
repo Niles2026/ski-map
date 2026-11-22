@@ -96,15 +96,38 @@ async function profile(l) { // elevations every ~150 m (at most 60), and the lin
     z.push(await elevAt(l[i - 1][0] + (l[i][0] - l[i - 1][0]) * u, l[i - 1][1] + (l[i][1] - l[i - 1][1]) * u));
   }
   let up = 0; for (let s = 1; s < n; s++) up += Math.abs(z[s] - z[s - 1]);
-  return { grade: up / Math.max(1, len * 1000), z0: z[0], z1: z[n - 1] };
+  // Its biggest climb, run downhill (from the higher end): the most it rises above its lowest point so far.
+  const zd = z[0] >= z[n - 1] ? z : [...z].reverse(); let low = zd[0], lowAt = 0, climbBack = 0, cutAt = n - 1;
+  zd.forEach((h, s) => { if (h < low) { low = h; lowAt = s; } if (h - low > climbBack) { climbBack = h - low; cutAt = lowAt; } });
+  // (cutFrac: where, downhill, the biggest climb starts: its low point, as a share of the length)
+  return { grade: up / Math.max(1, len * 1000), z0: z[0], z1: z[n - 1], climbBack, drop: Math.max(...z) - Math.min(...z), cutFrac: cutAt / (n - 1), cutDrop: zd[0] - zd[cutAt] };
 }
 async function classify() {
   const climb = (c) => /climbing/i.test(c.info) || /buttress|chimney|ar[eê]te|\b[nsew]{1,2} ridge\b/i.test(c.name);
   const uphill = (c) => UPHILL.test(c.name) || /uphill|skin ?track|boot ?pack|approach/i.test(c.info);
   for (const c of cands) { try { c.p = await profile(c.l); } catch { c.p = null; } }
   // A circuit (circumnavigation, loop, named traverse): a tour, not a run.
-  const loop = (c) => (lengthKm(c.l) > 2 && km(c.l[0], c.l[c.l.length - 1]) < 0.5) || /circum ?nav|\bloop\b|traverse|haute route/i.test(c.name);
-  for (const c of cands) c.kind = climb(c) ? 'up' : (c.p && c.p.grade < 0.085) || loop(c) ? 'tour' : uphill(c) ? '?' : 'down';
+  const loop = (c) => (lengthKm(c.l) > 2 && km(c.l[0], c.l[c.l.length - 1]) < 0.5) || /circum ?nav|\bloop\b|traverse|haute route|loppet/i.test(c.name);
+  // Down and then back up (climbing ≥ 150 m, ~500 ft, and at least a quarter of its drop, after its low point):
+  // a traverse, not a run.
+  // A named descent (couloir, face, glacier...) drawn with its climb out: cut at its low point, and the descent is
+  // the run (named traverses, tours and "X to Y" trips stay traverses).
+  const downUp = (c) => c.p && c.p.climbBack >= Math.max(150, 0.25 * c.p.drop);
+  const feature = (c) => /couloir|\bface\b|glacier|chute|gully|bowl|finger|headwall|cirque/i.test(c.name) && !/traverse|tour|circum|haute|loppet|\bto\b/i.test(c.name);
+  let trimmed = [];
+  for (const c of cands) {
+    if (!climb(c) && downUp(c) && feature(c) && c.p.cutDrop >= 150 && c.p.cutFrac > 0.15) {
+      if (c.p.z0 < c.p.z1) c.l.reverse(); // downhill first
+      const L = lengthKm(c.l), keep = [c.l[0]]; let d = 0;
+      for (let i = 1; i < c.l.length; i++) { d += km(c.l[i - 1], c.l[i]); keep.push(c.l[i]); if (d >= L * c.p.cutFrac) break; }
+      trimmed.push(`${c.name} (${Math.round(c.p.cutDrop / 0.3048)} ft down; ${Math.round(c.p.climbBack / 0.3048)} ft climb out dropped)`);
+      c.l = keep; c.p = { ...c.p, z0: 1, z1: 0, climbBack: 0, grade: 1 }; // (now a plain descent)
+    }
+  }
+  for (const c of cands) c.kind = climb(c) ? 'up' : (c.p && c.p.grade < 0.085) || loop(c) || downUp(c) ? 'tour' : uphill(c) ? '?' : 'down';
+  const du = cands.filter((c) => downUp(c) && !climb(c));
+  console.log(`trimmed to their descent: ${trimmed.length}\n${trimmed.map((x) => `  ${x}`).join('\n')}`);
+  console.log(`down-then-up -> traverse: ${du.length}\n${du.map((c) => `  ${c.name} (climbs back ${Math.round(c.p.climbBack / 0.3048)} ft of a ${Math.round(c.p.drop / 0.3048)} ft drop)`).join('\n')}`);
   const runs = cands.filter((c) => c.kind === 'down').map((c) => c.l).concat(routes.filter((r) => r.kind === 'down').map((r) => { const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]); return P; }));
   const feeds = (l) => [l[0], l[l.length - 1]].some((e) => runs.some((R) => R !== l && R.some((q) => km(e, q) < 0.3)));
   let n = { down: 0, up: 0, tour: 0, approachesAsRuns: 0 };

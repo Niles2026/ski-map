@@ -21,6 +21,16 @@
   #views button:first-child { border-radius: 6px 0 0 6px; } #views button:last-child { border-radius: 0 6px 6px 0; }
   #views button.on { color: #fff; background: #1a2230; border-color: #8e9db2; }
   #views button:hover { color: #fff; }
+  #find { position: relative; margin-top: 8px; width: 280px; text-shadow: none; }
+  #find input { width: 100%; box-sizing: border-box; font: 600 11px Inter, sans-serif; letter-spacing: 1.8px; color: #eef2f8; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 7px 10px; outline: none; }
+  #find input::placeholder { color: #6f7d90; }
+  #find input:focus { border-color: #8e9db2; background: #0e141e; }
+  #find ul { list-style: none; margin: 4px 0 0; padding: 4px 0; background: #0e141e; border: 1px solid #2a3647; border-radius: 6px; box-shadow: 0 4px 20px #000a; display: none; }
+  #find li { display: flex; justify-content: space-between; gap: 10px; padding: 5px 10px; font: 500 12px Inter, sans-serif; color: #e8eef8; cursor: pointer; }
+  #find li span { font: 600 10px Inter, sans-serif; letter-spacing: 1.2px; color: #8e9db2; white-space: nowrap; }
+  #find li.on, #find li:hover { background: #1a2230; }
+  .find-mark { width: 18px; height: 18px; border: 2px solid #ffd45a; border-radius: 50%; box-shadow: 0 0 12px #ffd45a; animation: findpulse 1.2s ease-out infinite; }
+  @keyframes findpulse { from { transform: scale(0.6); opacity: 1; } to { transform: scale(2.2); opacity: 0; } }
   #status { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 5; font: 500 12px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 14px; display: none; }
   #passmode a { color: #ffb4aa; pointer-events: auto; cursor: pointer; text-decoration: underline; }
   #best { position: absolute; right: 16px; bottom: 34px; z-index: 5; width: 380px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 14px 16px; color: #e8eef8; font-family: Inter, sans-serif; cursor: pointer; display: none; box-shadow: 0 8px 30px #000a; }
@@ -94,7 +104,7 @@
 </head>
 <body>
 <div id="map"></div>
-<div id="hud"><div class="wd" id="wd"></div><div class="md" id="md"></div><div class="sub">WASHINGTON  ·  NBM + HRRR/GFS  ·  KUCHERA SLR</div><div id="days"></div><div id="views"></div></div>
+<div id="hud"><div class="wd" id="wd"></div><div class="md" id="md"></div><div class="sub">WASHINGTON  ·  NBM + HRRR/GFS  ·  KUCHERA SLR</div><div id="days"></div><div id="views"></div><div id="find"><input type="text" placeholder="FIND A PEAK OR RUN" autocomplete="off" spellcheck="false"><ul></ul></div></div>
 <div id="status"></div>
 <div id="keybtn">KEY</div>
 <div id="legend">
@@ -161,6 +171,7 @@ const btns = DAYS.map((iso, i) => {
 // In the desktop app, Alt+day is a system-wide hotkey (for the wallpaper), so it arrives as an event here too.
 window.__TAURI__?.event?.listen('goto-day', (e) => { const n = +e.payload; if (n >= 1 && n <= NDAYS) setDay(DAYS[n - 1], true); });
 addEventListener('keydown', (e) => {
+  if (e.target?.closest?.('#find')) return; // (typing in the search box)
   if (e.key === 'Escape') { clearRun(); return; }
   if (!e.altKey || e.ctrlKey || e.shiftKey) return;
   const n = { Digit0: 10, Minus: 11, Equal: 12 }[e.code] ?? (/^Digit[1-9]$/.test(e.code) ? +e.code.slice(5) : 0);
@@ -1597,6 +1608,15 @@ const GOOD = '#4deb85', OKC = '#ffb048', BAD = '#ff6b5a', DIM = '#8e9db2';
 const TENT = (size = 18, col = 'currentColor') => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="${col}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M12 4L2.5 20h19z"/><path d="M12 4v16M9 20l3-6 3 6"/></svg>`;
 const panel = document.createElement('div'); panel.id = 'best'; document.body.append(panel);
 let bestShown = null, SEL = null;
+// The best-run card's title names the chosen day: TODAY'S, TOMORROW'S, WEDNESDAY'S within the coming week, and
+// WEDNESDAY THE 2ND'S beyond it.
+function bestTitle() {
+  const n = DAYS.indexOf(day), d = new Date(day + 'T12:00:00Z');
+  const wd = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase(), dd = d.getUTCDate();
+  const ord = dd % 100 >= 11 && dd % 100 <= 13 ? 'TH' : ['TH', 'ST', 'ND', 'RD'][dd % 10] ?? 'TH';
+  const who = n === 0 ? 'TODAY' : n === 1 ? 'TOMORROW' : n > 0 && n < 7 ? wd : `${wd} THE ${dd}${ord}`;
+  return `${who}'S BEST RUN`;
+}
 const dayTag = () => `${document.getElementById('wd').textContent.slice(0, 3)} ${document.getElementById('md').textContent}`;
 // The snow's own colour (not the run's overall score, which also counts light, avalanche danger and the trip): fresh
 // powder and corn green; older powder, settled snow, wind-affected or heavy snow amber; crust, rain, slab and firm
@@ -1621,11 +1641,13 @@ function card(r, plan, s, head, foot) {
     const st = b ? SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }) : null; // the surface on this run's aspect, aged
     const ty = b ? snowType(b, s.zmid, st) : { key: 'firm', label: 'UNKNOWN' };
     const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid) : null;
+    const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, qtxt = s.q >= 0.38 ? 'GOOD' : s.q >= 0.22 ? 'FAIR' : 'POOR'; // the run overall: snow, light, avalanche danger
     const mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
     const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
     const avyLbl = `AVALANCHE${AVY_SAMPLE ? ' (SAMPLE)' : ' (NWAC)'}`, dangerTxt = s.danger == null ? 'NO RATING' : DANGER[s.danger], probs = runProblems(r, s);
     h += `<div class="ty" style="color:${snowCol(ty)}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SNOW_ICON[ty.key] ?? SNOW_ICON.firm}</svg><span>${ty.label}</span></div>
     <div class="grid">
+      ${stat('RUN OVERALL', `${qtxt} · ${Math.round(s.q * 100)}`, qcol).replace('class="st"', 'class="st" style="grid-column:1/-1"')}
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
       ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
       ${stat('SLR', b ? `${b.slr}:1` : '–', b ? (b.slr >= 12 ? GOOD : b.slr >= 9 ? OKC : BAD) : DIM)}
@@ -1666,7 +1688,7 @@ function showCard() {
   panel.classList.toggle('tab', !SEL && BEST_HIDDEN);
   if (!SEL && BEST_HIDDEN) {
     if (!QDAY) { panel.style.display = 'none'; return; }
-    panel.innerHTML = `<div class="bh"><span>TODAY'S BEST RUN ▸</span></div>`; panel.style.display = 'block'; return;
+    panel.innerHTML = `<div class="bh"><span>${bestTitle()} ▸</span></div>`; panel.style.display = 'block'; return;
   }
   if (SEL) {
     const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day);
@@ -1674,9 +1696,9 @@ function showCard() {
     panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot);
   } else if (bestShown) {
     const { r, plan, s, n } = bestShown;
-    panel.innerHTML = card(r, plan, s, `TODAY'S BEST RUN · ${dayTag()}`, `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)} · ${n} RUNS FIT THE DAY · CLICK TO FLY IT`);
+    panel.innerHTML = card(r, plan, s, bestTitle(), `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)} · ${n} RUNS FIT THE DAY · CLICK TO FLY IT`);
   } else if (QDAY) {
-    panel.innerHTML = `<div class="bh"><span>TODAY'S BEST RUN</span><span class="x" title="Hide">×</span></div><div class="bn" style="font-size:15px">No run fits a 4 AM – 8 PM day this date</div>`;
+    panel.innerHTML = `<div class="bh"><span>${bestTitle()}</span><span class="x" title="Hide">×</span></div><div class="bn" style="font-size:15px">No run fits a 4 AM – 8 PM day this date</div>`;
   } else { panel.style.display = 'none'; return; }
   panel.style.display = 'block';
   panel.querySelector('.x')?.addEventListener('click', (e) => { e.stopPropagation(); if (SEL) clearRun(); else hideBest(true); });
@@ -1821,7 +1843,7 @@ function windAtCell(lat, lon, m) { // [free u, v at height m; surface u, v (or n
 async function solveWind() {
   const seq = ++wsolSeq, zoom = map.getZoom();
   loadNinja().then(() => { windFieldDirty = true; }); // (WindNinja's grids for the view, when it's run)
-  if (!WINDU || zoom < 9 || zoom > 13.5) { WSOL = null; return; }
+  if (!WINDU || zoom < 9 || zoom > 15.5) { WSOL = null; return; } // (close in its 128² grid is ~25–70 m: peak-scale)
   const c = map.getCenter(), kx = Math.cos(c.lat * D2R), mpp = WORLD * kx / (512 * 2 ** zoom); // ground m per screen px at the centre
   const half = mpp * Math.max(map.getCanvas().clientWidth, map.getCanvas().clientHeight) * 0.9; // m from the centre
   const n = 128, lat0 = c.lat - half / 110540, lat1 = c.lat + half / 110540, lon0 = c.lng - half / (111320 * kx), lon1 = c.lng + half / (111320 * kx);
@@ -1936,20 +1958,23 @@ function buildWindField() {
     if (sw > 0.5) {
       [su, sv] = surfMix(su / sw, sv / sw, u, v); // (as windAtCell)
       let around = 0, na = 0;
-      for (let k = 0; k < 8; k++) { const ang = k * Math.PI / 4, q = { lng: ll.lng + Math.sin(ang) * 0.0036 / kx, lat: ll.lat + Math.cos(ang) * 0.0036 }; const e2 = map.terrain ? map.terrain.getElevationForLngLatZoom(q, map.transform.tileZoom) : null; if (e2 != null) { around += e2; na++; } }
+      for (let k = 0; k < 8; k++) { const ang = k * Math.PI / 4, q = new maplibregl.LngLat(ll.lng + Math.sin(ang) * 0.0036 / kx, ll.lat + Math.cos(ang) * 0.0036); /* (a LngLat: the terrain lookup needs one) */ const e2 = map.terrain ? map.terrain.getElevationForLngLatZoom(q, map.transform.tileZoom) : null; if (e2 != null) { around += e2; na++; } }
       const tpi = na ? (el - around / na) / ex : 0, r = sstep(0, 200, tpi), shelter = 1 - 0.35 * sstep(0, 200, -tpi);
       u = su * shelter * (1 - r) + u * r; v = sv * shelter * (1 - r) + v * r;
     }
-    // Where the terrain solver has run (zoom 9–13), its wind instead.
+    // Where the terrain solver has run (zoom 9–15.5), its wind instead.
     const sol = solvedAt(ll.lat, ll.lng); if (sol) { u = sol[0]; v = sol[1]; }
     const nin = ninjaAt(ll.lat, ll.lng); if (nin) { u = nin[0]; v = nin[1]; } // WindNinja, where it has run
     const sp = Math.hypot(u, v); if (sp < 1) continue;
+    // Close in: terrain wind (WindNinja, the solver) follows the ridges, so it stays at any zoom; the forecast-only
+    // wind (~25 km grain) means nothing at a single slope, so it fades out from zoom 11.5 to 13.
+    const zfade = nin || sol ? 1 : 1 - sstep(11.5, 13, map.getZoom()); if (zfade <= 0) continue;
     // The wind's direction on screen: this point and one ~200 m downwind, both projected at this point's ground height
     // (projecting the downwind point onto its own ground, a ridge or valley there could flip the arrow on a tilted
     // view), skipped if either lands behind the camera.
     const a = screenAt(ll.lng, ll.lat, el), q = screenAt(ll.lng + (u / sp) * d / kx, ll.lat + (v / sp) * d, el); if (!a || !q) continue;
     const dx = q[0] - a[0], dy = q[1] - a[1], dl = Math.hypot(dx, dy), o = j * gx + i; if (dl < 1e-6) continue;
-    FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp; FA[o] = fade; FL[o] = dl; // (dl: screen px per 200 m here: perspective)
+    FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp; FA[o] = fade * zfade; FL[o] = dl; // (dl: screen px per 200 m here: perspective)
   }
   windField = { gx, gy, FX, FY, FS, FA, FL, w, h };
   windParts = Array.from({ length: Math.round(w * h / 2400) }, () => { const life = 70 + Math.random() * 90; return { x: Math.random() * w, y: Math.random() * h, age: Math.random() * life, life }; });
@@ -1962,8 +1987,7 @@ function windFrame() {
   const g = windCv.getContext('2d'), { gx, gy, FX, FY, FS, FA, w, h } = windField, dpr = devicePixelRatio || 1;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.globalCompositeOperation = 'destination-in'; g.fillStyle = 'rgba(0,0,0,0.88)'; g.fillRect(0, 0, w, h); // trails fade (short)
-  // The forecast wind is ~25 km grain: it means nothing at a single slope, so the streaks fade out from zoom 11.5 to 13.
-  const zf = 1 - sstep(11.5, 13, map.getZoom()); if (zf <= 0) return;
+  // (The zoom fade of forecast-only wind is per cell, in FA: buildWindField.)
   g.globalCompositeOperation = 'source-over'; g.lineWidth = 1.2; g.lineCap = 'round';
   for (const p of windParts) {
     const i = Math.floor(p.x / WCELL), j = Math.floor(p.y / WCELL), o = j * gx + i;
@@ -1973,8 +1997,9 @@ function windFrame() {
     // Gentle: ~0.6 px a frame at 40 km/h (each streak fades in and out over its life, and toward the area's edge).
     // Speed in perspective: by how many screen px 200 m of ground takes here (distant ground: slower), softened; ~0.6 px
     // a frame at 40 km/h on flat ground at zoom 10.
-    const step = 0.6 * (sp / 40) * Math.sqrt(Math.max(0.05, windField.FL[o]) / 1.9), nx = p.x + FX[o] * step, ny = p.y + FY[o] * step;
-    const a = (0.1 + 0.35 * sstep(5, 70, sp)) * Math.sin(Math.PI * p.age / p.life) * FA[o] * zf;
+    // (Capped: close in, 200 m of ground spans hundreds to thousands of px and the streaks would shoot off screen.)
+    const step = 0.6 * (sp / 40) * clamp(Math.sqrt(Math.max(0.05, windField.FL[o]) / 1.9), 0.25, 3), nx = p.x + FX[o] * step, ny = p.y + FY[o] * step;
+    const a = (0.1 + 0.35 * sstep(5, 70, sp)) * Math.sin(Math.PI * p.age / p.life) * FA[o];
     if (a < 0.02) { p.x = nx; p.y = ny; continue; }
     g.strokeStyle = `rgba(235,244,255,${a.toFixed(3)})`;
     g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(nx, ny); g.stroke();
@@ -2001,7 +2026,7 @@ const LAYERS = [ // key, label, on, set
   ['avy', 'AVALANCHE FORECAST (NWAC)', false, (v) => { SHOW_AVY = v; visible(['avy-fill', 'avy-line', 'avy-terrain'], v); }],
   ['sample', `SAMPLE AVALANCHE FORECAST (${sampleDate})`, false, (v) => { AVY_SAMPLE = v; if (v && !AVY.geo) status('NWAC ZONES NOT LOADED (OFFLINE?)'); avyRefresh(); bestRun(); popup.remove(); }],
   ['slope', 'SLOPE ANGLE', false, (v) => { visible(['slope'], v); document.getElementById('slopeleg').style.display = v ? '' : 'none'; }],
-  ['windload', 'WIND LOADING (TODAY)', false, (v) => { visible(['wind-load'], v); document.getElementById('loadleg').style.display = v ? '' : 'none'; }],
+  ['windload', 'WIND LOADING', false, (v) => { visible(['wind-load'], v); document.getElementById('loadleg').style.display = v ? '' : 'none'; }],
   ['wind', 'WIND (ANIMATED)', false, (v) => setWindAnim(v)],
   null,
   ['routes', 'SKI ROUTES', true, (v) => { SHOW_ROUTES = v; visible(['r-tour', 'r-up', 'r-down', 'r-hit'], v); drawPeaks(); }],
@@ -2178,6 +2203,63 @@ addEventListener('keydown', (e) => {
 });
 addEventListener('keyup', (e) => { held.delete(e.key); held.shift = e.shiftKey; });
 addEventListener('blur', () => held.clear());
+
+// ---------- Find a peak or run: the peaks, the routes and the route files' named spots. Prefix matches first, then
+// a word inside the name; accents and case ignored. A peak or spot: fly there and mark it; a route: select it.
+(() => {
+  const box = document.querySelector('#find input'), list = document.querySelector('#find ul');
+  const fold = (s) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\bmount\b|\bmt\b\.?/g, 'mt').replace(/\s+/g, ' ');
+  const KIND = { down: 'RUN', tour: 'TOUR', up: 'CLIMB' };
+  const ITEMS = [
+    ...PEAKS.map(([n, lat, lon, ft]) => ({ name: n, tag: ft ? `PEAK · ${Math.round(ft).toLocaleString('en-US')} FT` : 'PEAK', lat, lon, peak: true, ft: ft ?? 0 })),
+    ...ROUTES.filter((r) => r.name && !/^Unnamed/.test(r.name)).map((r) => ({ name: r.name, tag: KIND[r.kind] ?? 'ROUTE', r })),
+    ...(window.ROUTE_LABELS ?? []).map(([n, lat, lon]) => ({ name: n, tag: 'SPOT', lat, lon })),
+  ].map((x) => ({ ...x, f: fold(x.name) }));
+  let hits = [], sel = 0, mark = null;
+  const show = () => {
+    const q = fold(box.value.trim());
+    if (!q) { hits = []; list.style.display = 'none'; return; }
+    const seen = new Set(), pre = [], word = [];
+    for (const x of ITEMS) {
+      const k = `${x.f}|${x.tag}`; if (seen.has(k)) continue;
+      if (x.f.startsWith(q)) { pre.push(x); seen.add(k); } else if (x.f.includes(' ' + q) || x.f.includes('-' + q)) { word.push(x); seen.add(k); }
+    }
+    // Peaks first (highest first), then runs, tours and spots (whole-name prefix before a word inside).
+    const peaks = [...pre, ...word].filter((x) => x.peak).sort((a, b) => b.ft - a.ft);
+    hits = [...peaks.slice(0, 4), ...pre.filter((x) => !x.peak), ...word.filter((x) => !x.peak)];
+    hits = [...hits, ...peaks.slice(4)].slice(0, 8); sel = 0;
+    list.innerHTML = hits.map((x, i) => `<li data-i="${i}" class="${i === sel ? 'on' : ''}">${x.name}<span>${x.tag}</span></li>`).join('');
+    list.style.display = hits.length ? 'block' : 'none';
+  };
+  const pick = (x) => {
+    if (!x) return;
+    box.value = ''; show(); box.blur();
+    if (x.r) { selectRun(x.r); return; }
+    clearRun(); stopTour();
+    map.flyTo({ center: [x.lon, x.lat], zoom: Math.max(13, Math.min(map.getZoom(), 14)), pitch: map.getPitch(), bearing: map.getBearing(), duration: 2200, essential: true });
+    mark?.remove(); const el = document.createElement('div'); el.className = 'find-mark';
+    mark = new maplibregl.Marker({ element: el }).setLngLat([x.lon, x.lat]).addTo(map);
+    const m = mark; setTimeout(() => { if (mark === m) { m.remove(); mark = null; } }, 8000);
+  };
+  box.addEventListener('input', show);
+  box.addEventListener('keydown', (e) => {
+    e.stopPropagation(); // (the map's own keys: panning, days, Esc)
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (!hits.length) return;
+      sel = (sel + (e.key === 'ArrowDown' ? 1 : hits.length - 1)) % hits.length;
+      list.querySelectorAll('li').forEach((li, i) => li.classList.toggle('on', i === sel));
+    } else if (e.key === 'Enter') { e.preventDefault(); pick(hits[sel]); }
+    else if (e.key === 'Escape') { box.value = ''; show(); box.blur(); }
+  });
+  box.addEventListener('keyup', (e) => e.stopPropagation());
+  list.addEventListener('mousedown', (e) => { const li = e.target.closest('li'); if (li) { e.preventDefault(); pick(hits[+li.dataset.i]); } });
+  box.addEventListener('blur', () => setTimeout(() => { list.style.display = 'none'; }, 100));
+  box.addEventListener('focus', () => { if (box.value.trim()) show(); });
+  addEventListener('keydown', (e) => {
+    if (e.key !== '/' || e.altKey || e.ctrlKey || e.metaKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? '')) return;
+    e.preventDefault(); box.focus();
+  });
+})();
 
 // ---------- Go.
 setDay(day);
