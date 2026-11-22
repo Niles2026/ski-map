@@ -21,6 +21,12 @@
   #views button:first-child { border-radius: 6px 0 0 6px; } #views button:last-child { border-radius: 0 6px 6px 0; }
   #views button.on { color: #fff; background: #1a2230; box-shadow: inset 0 0 0 1px #8e9db2; } /* (an inset ring: the shared borders would leave its left edge off) */
   #views button:hover { color: #fff; }
+  /* "No avalanche forecast": slides down from under the Avalanche button when that view has nothing to show. */
+  #views { position: relative; }
+  #avynote { position: absolute; top: calc(100% + 4px); overflow: hidden; pointer-events: none; padding: 0 2px 2px; }
+  #avynote span { display: block; font: 600 9.5px Inter, sans-serif; letter-spacing: 1.6px; color: #ffb048; background: #0e141ee6; border: 1px solid #1c2533; border-radius: 6px; padding: 6px 10px; white-space: nowrap; transform: translateY(-115%); transition: transform .3s ease; }
+  #avynote.on span { transform: none; }
+  @media (prefers-reduced-motion: reduce) { #avynote span { transition: none; } }
   #find { position: fixed; top: 10px; right: 52px; z-index: 6; width: 280px; text-shadow: none; } /* top right, left of the map's button column */
   #find input { width: 100%; box-sizing: border-box; font: 600 11px Inter, sans-serif; letter-spacing: 1.8px; color: #eef2f8; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 7px 10px; outline: none; }
   #find input::placeholder { color: #6f7d90; }
@@ -1141,7 +1147,11 @@ maplibregl.addProtocol('dem', async (p, ac) => {
     try {
       const t = await Promise.race([lidar(c, 256), sleep(12000).then(() => { throw new Error('slow'); })]); gone(ac);
       let gaps = 0; for (let i = 0; i < t.E.length; i += 7) if (!(t.E[i] > -1000)) gaps++;
-      if (gaps < t.E.length / 7 * 0.01) return { data: await terrariumPNG(t.E, 256) };
+      // Kept on disk for next time (the app; marked as fetched while browsing, so it's what gets pared back when the app
+      // goes unused: main.rs prune_pulled). A tile with gaps is marked as having none.
+      const keep = (rel, b) => window.__TAURI__?.core?.invoke('save_data', b, { headers: { 'x-path': rel, 'x-pulled': '1' } }).catch(() => {});
+      if (gaps < t.E.length / 7 * 0.01) { const png = await terrariumPNG(t.E, 256); keep(`lidar/${c.z}/${c.x}/${c.y}.png`, new Uint8Array(png.slice(0))); return { data: png }; }
+      keep(`lidar/${c.z}/${c.x}/${c.y}.none`, new Uint8Array(0));
     } catch (e) { if (e.name === 'AbortError') throw e; }
   }
   if (c.z <= 15) return { data: await (await cachedTile(`${TERRARIUM}/${c.z}/${c.x}/${c.y}.png`)).arrayBuffer() };
@@ -2025,6 +2035,7 @@ function avyRefresh(bump = true) { // bump: the forecast or a setting changed (n
     const z = AVY.byId.get(f.id), d = z && dayDanger(z, DAYS.indexOf(day)), lvl = d ? Math.max(d.lower ?? 0, d.middle ?? 0, d.upper ?? 0) : 0;
     return { ...f, properties: { lvl, col: lvl ? DANGER_COL[lvl] : AVY_SAMPLE ? '#888888' : f.properties.color || '#888888' } };
   }) });
+  avyNote();
 }
 const inRing = (lon, lat, ring) => { let c = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) { const [xi, yi] = ring[i], [xj, yj] = ring[j]; if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) c = !c; } return c; };
 const zoneAt = (lat, lon) => AVY.zones.find((q) => q.rings.some((r) => inRing(lon, lat, r)));
@@ -2053,8 +2064,8 @@ fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC').then((r) =>
       z.problems = (p.forecast_avalanche_problems ?? []).sort((a, b) => a.rank - b.rank).map((q) => ({ name: q.name, loc: q.location, likelihood: q.likelihood, size: q.size?.map(Number) }));
     } catch { /* no forecast */ }
   }));
-  avyRefresh(); bestRun();
-}).catch(() => { /* offline: no overlay */ });
+  AVY.loaded = true; avyRefresh(); bestRun();
+}).catch(() => { AVY.loaded = true; avyNote(); /* offline: no overlay */ });
 // A problem's rose (as NWAC draws it): aspects round the compass, the alpine in the middle, below treeline outside;
 // the forecast's aspects and bands filled, this spot's outlined.
 function rose(q, a, b, size = 58) {
@@ -3281,6 +3292,17 @@ function applyView(v) {
   for (const [k, on] of Object.entries(VIEWS[v].set)) setLayer(k, on);
   if (VIEWS[v].rc && RUN_COL !== VIEWS[v].rc) setRunCol(VIEWS[v].rc, true); // (the runs coloured to match: RS for ski quality, RV for visibility, RA for avalanche)
   document.querySelectorAll('#views button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+  avyNote();
+}
+// Under the Avalanche button, while that view is on: a note when no NWAC rating covers the day (out of season, past
+// tomorrow, or the forecast didn't load). Once the forecasts have been asked for, so it doesn't flash while loading.
+function avyNote() {
+  let v; try { v = view; } catch { return; } // (before the views are set up)
+  const wrap = document.getElementById('views'), btn = wrap?.querySelector('button[data-v="avy"]'); if (!btn) return;
+  let el = document.getElementById('avynote');
+  if (!el) { el = document.createElement('div'); el.id = 'avynote'; el.innerHTML = '<span>NO AVALANCHE FORECAST AVAILABLE</span>'; wrap.append(el); }
+  const off = DAYS.indexOf(day), any = AVY_SAMPLE || AVY.zones.some((z) => { const d = dayDanger(z, off); return d && Math.max(d.lower ?? 0, d.middle ?? 0, d.upper ?? 0) > 0; });
+  el.style.left = `${btn.offsetLeft - 2}px`; el.classList.toggle('on', v === 'avy' && !!AVY.loaded && !any);
 }
 { // the view buttons, under the days
   const el = document.getElementById('views');
