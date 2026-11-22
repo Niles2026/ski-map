@@ -3256,7 +3256,7 @@ const LAYERS = [ // key, label, on, set
 const VIEWS = {
   ski: { label: 'SKI QUALITY', rc: 'snow', set: { grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
   vis: { label: 'VISIBILITY', rc: 'vis', set: { grades: false, snow: true, cloud: true, avy: false, slope: false, windload: false, wind: false } },
-  avy: { label: 'AVALANCHE', set: { grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
+  avy: { label: 'AVALANCHE', rc: 'avy', set: { grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
 };
 const layerState = Object.fromEntries(LAYERS.filter(Boolean).map(([k, , on]) => [k, on])), boxes = {};
 function setLayer(k, v) {
@@ -3279,7 +3279,7 @@ let view = (() => { try { const v = localStorage.getItem('ski-map-view'); return
 function applyView(v) {
   view = v; try { localStorage.setItem('ski-map-view', v); } catch { /* fine */ }
   for (const [k, on] of Object.entries(VIEWS[v].set)) setLayer(k, on);
-  if (VIEWS[v].rc && RUN_COL !== VIEWS[v].rc) setRunCol(VIEWS[v].rc, true); // (the runs coloured to match: RS for ski quality, RV for visibility)
+  if (VIEWS[v].rc && RUN_COL !== VIEWS[v].rc) setRunCol(VIEWS[v].rc, true); // (the runs coloured to match: RS for ski quality, RV for visibility, RA for avalanche)
   document.querySelectorAll('#views button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
 }
 { // the view buttons, under the days
