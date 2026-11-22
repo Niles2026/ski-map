@@ -160,7 +160,13 @@ function dedupe() {
     if ((r.info?.length ?? 0) > (twin.info?.length ?? 0) || (!twin.info && r.pts.length > twin.pts.length)) out[out.indexOf(twin)] = r;
   }
   console.log(`duplicates merged: ${routes.length - out.length}`);
-  routes.length = 0; routes.push(...out);
+  // An unnamed line ("Unnamed line near ...") that mostly follows a named one (80% of it within 200 m): the same line
+  // drawn twice, so it goes. (Named lines side by side stay: neighbouring couloirs can be 150 m apart.)
+  const along = (A, B) => A.filter((p) => { let d = 1e9; for (let i = 1; i < B.length; i++) d = Math.min(d, segDist(p, B[i - 1], B[i])); return d < 0.2; }).length / A.length;
+  const named = out.filter((r) => !/^Unnamed/i.test(r.name));
+  const keep = out.filter((r) => !/^Unnamed/i.test(r.name) || !named.some((o) => o.kind === r.kind && km(mid(o), mid(r)) < 3 && along(pairs(r), pairs(o)) >= 0.8));
+  console.log(`unnamed twins of named lines dropped: ${out.length - keep.length}`);
+  routes.length = 0; routes.push(...keep);
 }
 // Plain text from a CalTopo/GeoJSON description (it may hold <br> and other HTML).
 const plain = (s) => String(s ?? '').replace(/<br\s*\/?>/gi, ' · ').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/(\s*·\s*)+/g, ' · ').replace(/^\s*·\s*|\s*·\s*$/g, '').trim();

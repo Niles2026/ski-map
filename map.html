@@ -459,6 +459,49 @@ async function snowDepth(c, n = 256) { // inches, n×n over the tile; null if NO
     return D;
   } catch { return null; }
 }
+// Snow cover along a run: today's NOHRSC depth (the same terrain-fitted areas the snow layer uses, one request per
+// ~50 km area, shared with the map tiles), sampled every ~200 m down the run at its height there (heights between the
+// run's top and bottom by distance). Covered: ≥ 20″. Kept per run for the session.
+const COVER = new Map(); // run -> { cov (share of the length covered), top (covered share from the top down), base (in at the bottom) } | 'pending'
+const SKIABLE_IN = 20;
+function coverOf(r) { // the run's cover now, or null while it loads (asks for it once)
+  const c = COVER.get(r); if (c && c !== 'pending') return c; if (c) return null;
+  COVER.set(r, 'pending');
+  const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]);
+  const L = [0]; for (let i = 1; i < P.length; i++) L.push(L[i - 1] + Math.hypot((P[i][0] - P[i - 1][0]) * 111320 * Math.cos(P[i][1] * D2R), (P[i][1] - P[i - 1][1]) * 110540));
+  const tot = Math.max(1, L[L.length - 1]), ns = Math.max(3, Math.min(40, Math.round(tot / 200) + 1)), S = [];
+  for (let k = 0; k < ns; k++) {
+    const d = tot * k / (ns - 1); let i = 1; while (i < L.length - 1 && L[i] < d) i++;
+    const u = (d - L[i - 1]) / Math.max(1e-6, L[i] - L[i - 1]), lon = P[i - 1][0] + (P[i][0] - P[i - 1][0]) * u, lat = P[i - 1][1] + (P[i][1] - P[i - 1][1]) * u;
+    S.push({ lon, lat, z: r.zt + (r.zb - r.zt) * (d / tot) });
+  }
+  Promise.all(S.map((s) => {
+    const n = 2 ** 9, fx = (s.lon + 180) / 360 * n, sy = Math.sin(s.lat * D2R), fy = (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n;
+    return snowFor({ x: Math.floor(fx), y: Math.floor(fy), z: 9 }).then((t) => {
+      if (!t) return null;
+      const px = Math.min(255, Math.floor((fx % 1) * 256)), py = Math.min(255, Math.floor((fy % 1) * 256)), o = Math.floor(py / BS) * NB + Math.floor(px / BS);
+      return Math.max(0, t.fit.A[o] + t.fit.B[o] * s.z);
+    });
+  })).then((D) => {
+    if (D.some((d) => d == null)) { COVER.delete(r); return; } // NOAA unreachable: no judgment
+    const cov = D.filter((d) => d >= SKIABLE_IN).length / D.length; let top = 0; while (top < D.length && D[top] >= SKIABLE_IN) top++;
+    COVER.set(r, { cov, top: top / D.length, base: D[D.length - 1], D });
+    clearTimeout(coverT); coverT = setTimeout(() => { bestRun(); }, 400); // (re-pick once a batch is in)
+  }, () => COVER.delete(r));
+  return null;
+}
+let coverT = 0;
+// The cover on a day: today's depth plus the snow forecast by then (the storm total for that day at each sample's
+// height; rain and melt ignored, so later days can only look better).
+function coverOn(r, iso, s) {
+  const c = coverOf(r); if (!c) return null;
+  const off = DAYS.indexOf(iso); if (off <= 0 || !STORM) return c;
+  const W = gridW(s.lat, s.lon), D = c.D.map((d, k) => d + loadAt(W, (r.zt + (r.zb - r.zt) * k / (c.D.length - 1)) / FT)[1]);
+  const cov = D.filter((d) => d >= SKIABLE_IN).length / D.length; let top = 0; while (top < D.length && D[top] >= SKIABLE_IN) top++;
+  return { cov, top: top / D.length, base: D[D.length - 1], D };
+}
+// How much the cover lets you ski it: fully covered 1; under half covered falls fast toward 0.
+const coverFactor = (c) => (!c ? 1 : c.cov >= 0.9 ? 1 : c.cov >= 0.5 ? 0.45 + 0.55 * (c.cov - 0.5) / 0.4 : 0.45 * (c.cov / 0.5) ** 2);
 
 // The per-pixel work (relief, skiable snow, grades, water) as one self-contained function, run in a pool of workers so
 // panning and zooming stay smooth; if workers aren't available it runs here.
@@ -1590,6 +1633,8 @@ function runScore(r, iso) {
   s.q *= (0.8 + 0.2 * Math.min(shd, shT)) * (1 - poor * (0.4 + 0.55 * steep));
   s.visKm = vk;
   if (r.slope > 30 && runProblems(r, s).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
+  // Enough snow to ski it: NOHRSC's depth along the run (plus the snow forecast by then); bare stretches cut the score.
+  s.cover = coverOn(r, iso, s); s.q *= coverFactor(s.cover);
   return s;
 }
 const SNOW_ICON = {
@@ -1648,6 +1693,9 @@ function card(r, plan, s, head, foot) {
     h += `<div class="ty" style="color:${snowCol(ty)}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SNOW_ICON[ty.key] ?? SNOW_ICON.firm}</svg><span>${ty.label}</span></div>
     <div class="grid">
       ${stat('RUN OVERALL', `${qtxt} · ${Math.round(s.q * 100)}`, qcol).replace('class="st"', 'class="st" style="grid-column:1/-1"')}
+      ${(() => { const c = s.cover; if (!c) return stat('SNOW COVER', COVER.get(r) === 'pending' ? 'CHECKING…' : '–', DIM).replace('class="st"', 'class="st" style="grid-column:1/-1"');
+        const base = `${Math.round(c.base)}″ AT THE BOTTOM`, txt = c.cov >= 0.9 ? `FULL · ${base}` : c.cov < 0.1 ? 'BARE' : c.top >= c.cov - 0.05 && c.top >= 0.2 ? `TOP ${Math.round(c.top * 100)}% · ${base}` : c.cov >= 0.5 ? `${Math.round(c.cov * 100)}% · ${base}` : `THIN · ${Math.round(c.cov * 100)}%`;
+        return stat('SNOW COVER (≥20″)', txt, c.cov >= 0.9 ? GOOD : c.cov >= 0.5 ? OKC : BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
       ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
       ${stat('SLR', b ? `${b.slr}:1` : '–', b ? (b.slr >= 12 ? GOOD : b.slr >= 9 ? OKC : BAD) : DIM)}

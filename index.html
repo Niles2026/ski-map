@@ -278,13 +278,38 @@ function ensureDay(d) {
 }
 // Routes in the region, each vertex classed for the day: 1 best skiing (band, aspect, slope), 2 wind-scoured crest,
 // 3 sun-crusted south face, 0 neither, -1 outside the region's terrain. e: elevation (m).
+// Routes drawn as curves, as on the ski map: a centripetal Catmull-Rom spline through every track point (it never
+// cuts a corner off the real line), ~20 m steps; made once per route.
+const SMOOTH = new Map();
+function smoothRoute(r) {
+  let s = SMOOTH.get(r); if (s) return s;
+  const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]);
+  const out = [P[0]];
+  if (P.length >= 3) {
+    const kx = 111320 * Math.cos(P[0][1] * D2R), ky = 110540, d = (a, b) => Math.max(1e-6, Math.sqrt(Math.hypot((b[0] - a[0]) * kx, (b[1] - a[1]) * ky)));
+    for (let i = 0; i < P.length - 1; i++) {
+      const p1 = P[i], p2 = P[i + 1], ref = (a, b) => [2 * a[0] - b[0], 2 * a[1] - b[1]], p0 = i > 0 ? P[i - 1] : ref(p1, p2), p3 = i + 2 < P.length ? P[i + 2] : ref(p2, p1);
+      const n = Math.min(10, Math.ceil(Math.hypot((p2[0] - p1[0]) * kx, (p2[1] - p1[1]) * ky) / 20));
+      if (n > 1) {
+        const t1 = d(p0, p1), t2 = t1 + d(p1, p2), t3 = t2 + d(p2, p3);
+        for (let k = 1; k < n; k++) {
+          const t = t1 + (t2 - t1) * k / n;
+          out.push([0, 1].map((c) => { const A1 = ((t1 - t) * p0[c] + t * p1[c]) / t1, A2 = ((t2 - t) * p1[c] + (t - t1) * p2[c]) / (t2 - t1), A3 = ((t3 - t) * p2[c] + (t - t2) * p3[c]) / (t3 - t2);
+            const B1 = ((t2 - t) * A1 + t * A2) / t2, B2 = ((t3 - t) * A2 + (t - t1) * A3) / (t3 - t1); return ((t2 - t) * B1 + (t - t1) * B2) / (t2 - t1); }));
+        }
+      }
+      out.push(p2);
+    }
+  } else out.push(...P.slice(1));
+  s = { ...r, pts: out.flat() }; SMOOTH.set(r, s); return s;
+}
 function routesFor(F, mid) {
   const { E, W: MW, H: MH } = mid, mc = mid.sx / MW, out = [];
   const lo = F.band.lo * FT, hi = F.band.hi * FT, fe = Math.sin(F.c * D2R), fn = Math.cos(F.c * D2R);
   const ci = F.hw >= 175 ? -2 : Math.cos(F.hw * D2R), co = F.hw >= 175 ? -3 : Math.cos(Math.min(179.9, F.hw + 25) * D2R);
   const at = (x, y) => E[clamp(y, 0, MH - 1) * MW + clamp(x, 0, MW - 1)], R = 19; // ~250 m
-  for (const r of (window.ROUTES ?? []).filter((x) => x.kind !== 'up')) {
-    const n = r.pts.length / 2, cls = new Int8Array(n).fill(-1), el = new Float32Array(n); let any = false;
+  for (const r0 of (window.ROUTES ?? []).filter((x) => x.kind !== 'up')) {
+    const r = smoothRoute(r0), n = r.pts.length / 2, cls = new Int8Array(n).fill(-1), el = new Float32Array(n); let any = false;
     for (let i = 0; i < n; i++) {
       const x = Math.round((mercX(r.pts[2 * i]) * WORLD - mid.ox) / mc), y = Math.round((mercY(r.pts[2 * i + 1]) * WORLD - mid.oy) / mc);
       if (x < 2 || y < 2 || x >= MW - 2 || y >= MH - 2) continue;
