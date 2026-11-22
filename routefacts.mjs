@@ -59,6 +59,50 @@ async function coverAt(lon, lat) {
   const k = Math.floor(py / f.th) * f.across + Math.floor(px / f.tw), t = await tileOf(f, k);
   return t[(py % f.th) * f.tw + (px % f.tw)];
 }
+// OpenStreetMap's glacier outlines (natural=glacier) over Washington, with their names: a glacier crevasses; an outline
+// named a snowfield (Muir Snowfield) doesn't. Fetched once and kept in Ski map data\glaciers.json.
+let GLAC = null;
+async function glaciers() {
+  if (GLAC) return GLAC;
+  const f = join(homedir(), 'Ski map data', 'glaciers.json');
+  let j = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null;
+  if (!j) {
+    const q = '[out:json][timeout:180];(way["natural"="glacier"](45.0,-125.0,49.3,-116.4);relation["natural"="glacier"](45.0,-125.0,49.3,-116.4););out geom;';
+    for (const host of ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter']) {
+      try { const r = await fetch(host, { method: 'POST', body: `data=${encodeURIComponent(q)}`, headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'ski-map-route-bake/1.0 (glacier outlines for ski route planning)' }, signal: AbortSignal.timeout(200000) }); if (r.ok) { j = await r.json(); break; } } catch { /* next */ }
+    }
+    if (!j) throw new Error('Overpass unreachable');
+    writeFileSync(f, JSON.stringify(j));
+  }
+  const out = [];
+  for (const el of j.elements ?? []) {
+    const name = el.tags?.name ?? '', snowfield = /snow ?field/i.test(name) || el.tags?.glacier_type === 'snowfield' || el.tags?.['glacier:type'] === 'snowfield';
+    const rings = el.type === 'way' && el.geometry ? [el.geometry.map((p) => [p.lon, p.lat])] : el.type === 'relation' ? stitch((el.members ?? []).filter((m) => m.role !== 'inner' && m.geometry).map((m) => m.geometry.map((p) => [p.lon, p.lat]))) : [];
+    for (const g of rings) { if (g.length < 4) continue; const xs = g.map((p) => p[0]), ys = g.map((p) => p[1]); out.push({ g, b: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], name, snowfield }); }
+  }
+  return (GLAC = out);
+}
+// A multipolygon's outer ways joined end to end into closed rings (OSM splits big glaciers into several ways).
+function stitch(ways) {
+  const same = (a, b) => Math.abs(a[0] - b[0]) < 1e-7 && Math.abs(a[1] - b[1]) < 1e-7, left = ways.map((w) => w.slice()), out = [];
+  while (left.length) {
+    let ring = left.shift();
+    for (let grew = true; grew && !same(ring[0], ring[ring.length - 1]);) {
+      grew = false;
+      for (let i = 0; i < left.length; i++) {
+        const w = left[i], e = ring[ring.length - 1];
+        if (same(e, w[0])) ring = ring.concat(w.slice(1)); else if (same(e, w[w.length - 1])) ring = ring.concat(w.slice(0, -1).reverse());
+        else if (same(ring[0], w[w.length - 1])) ring = w.slice(0, -1).concat(ring); else if (same(ring[0], w[0])) ring = w.slice(1).reverse().concat(ring);
+        else continue;
+        left.splice(i, 1); grew = true; break;
+      }
+    }
+    out.push(ring);
+  }
+  return out;
+}
+const inRing = ([lon, lat], ring) => { let c = false; for (let i = 0, k = ring.length - 1; i < ring.length; k = i++) { const [xi, yi] = ring[i], [xk, yk] = ring[k]; if ((yi > lat) !== (yk > lat) && lon < (xk - xi) * (lat - yi) / (yk - yi) + xi) c = !c; } return c; };
+const glacierAt = (G, p) => G.find(({ g, b }) => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && inRing(p, g));
 const km = (a, b) => Math.hypot((a[0] - b[0]) * 111.32 * Math.cos(a[1] * Math.PI / 180), (a[1] - b[1]) * 111.32);
 // Points every `step` m along a line ([lon, lat] pairs).
 function along(P, step) {
@@ -80,14 +124,20 @@ export async function routeFacts(routes, log = console.log) {
       // Trees: at each sample, tree cover on the line or ~20 m either side of it (a 3×3 of points 20 m apart).
       const S = along(P, 25), dLat = 20 / 111320, dLon = 20 / (111320 * Math.cos(P[0][1] * Math.PI / 180));
       // gnd: the ground under the snow every 50 m, top to bottom, one letter each (the 3×3's most common class):
-      // T trees, S shrubs/brush, G grass/meadow/moss/wetland, R bare rock/talus, I glacier/permanent snow, B built, W water.
+      // T trees, S shrubs/brush, G grass/meadow/moss/wetland, R bare rock/talus, B built, W water, and for ice:
+      // C a glacier (inside an OpenStreetMap glacier outline, crevassed; rock-covered ice too), N a snowfield (permanent
+      // snow and ice outside the glacier outlines, or in one named a snowfield).
+      const G = await glaciers().catch(() => []);
       let tr = 0, gnd = '';
       const LET = { 10: 'T', 20: 'S', 30: 'G', 40: 'G', 50: 'B', 60: 'R', 70: 'I', 80: 'W', 90: 'G', 95: 'G', 100: 'G' };
       for (let k = 0; k < S.length; k++) {
         const [lon, lat] = S[k]; let c = 0; const n = {};
         for (const a of [-1, 0, 1]) for (const b of [-1, 0, 1]) { const v = await coverAt(lon + a * dLon, lat + b * dLat); if (v === 10) c++; n[v] = (n[v] ?? 0) + 1; }
         tr += c / 9;
-        if (k % 2 === 0) { const top = Object.entries(n).sort((x, y) => y[1] - x[1])[0][0]; gnd += LET[top] ?? 'G'; }
+        if (k % 2 === 0) {
+          const top = Object.entries(n).sort((x, y) => y[1] - x[1])[0][0], gl = glacierAt(G, S[k]);
+          gnd += gl && !gl.snowfield ? 'C' : top === '70' || gl ? 'N' : LET[top] ?? 'G';
+        }
       }
       // Stretches: elevations every 30 m; the gentlest 180 m and steepest 150 m windows (drop over distance).
       const E = along(P, 30), Z = []; for (const [lon, lat] of E) Z.push(await elevAt(lon, lat));
