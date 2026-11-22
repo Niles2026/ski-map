@@ -2483,12 +2483,14 @@ function dayRuns(iso) {
     const plan = dayFits(r, iso); if (!plan) continue;
     n++;
     const s = runScore(r, iso); if (!s) continue; // (a copy: scaled here for the trip)
-    // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it.
-    s.q *= (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - (SK.preferTour ?? 4))) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
+    s.q *= tripFactor(r, plan, s);
     all.push({ r, plan, s });
   }
   return { n, all };
 }
+// A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it. (The run card for a
+// selected run takes the same, so its score is the grid's.)
+const tripFactor = (r, plan, s) => (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - (SK.preferTour ?? 4))) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
 // Another day's state as the page's own while fn runs, then the shown day's put back (scoring only: no worker post).
 function withDay(S, fn) {
   const keep = [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, WINDU, WINDV, SURFU, SURFV, SURF, HAS];
@@ -2880,7 +2882,8 @@ function showCard() {
     panel.innerHTML = `<div class="bh"><span>${bestTitle()} ▸</span></div>`; panel.style.display = 'block'; return;
   }
   if (SEL) {
-    const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day);
+    const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day), fit = r.acc != null && s ? dayFits(r, day) : null;
+    if (fit) s.q *= tripFactor(r, fit, s); // (as the grid and the day's best: a run that fits a day trip)
     const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
     const others = bestShown ? [bestShown, ...(bestShown.alts ?? [])].filter((x) => x.r !== r) : [];
     panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot) + altRows(others, bestShown && bestShown.r !== r ? ["DAY'S BEST", '2ND', '3RD'] : ['2ND', '3RD']);
