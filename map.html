@@ -65,7 +65,12 @@
   #conf { position: absolute; left: 28px; z-index: 6; width: 380px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 11px 14px 10px; color: #e8eef8; font-family: Inter, sans-serif; box-shadow: 0 8px 30px #000a; opacity: 0; transform: translateY(-6px); transition: opacity .35s ease, transform .35s ease; pointer-events: none; }
   #conf.on { opacity: 1; transform: none; pointer-events: auto; }
   #conf .ch { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; }
-  #conf .ch > span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #conf .ch > span:first-child { min-width: 0; }
+  #conf .ch em { display: block; font-style: normal; color: #e8eef8; letter-spacing: 1.5px; margin-top: 2px; }
+  #conf .ck { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; font: 600 8.5px Inter, sans-serif; letter-spacing: 1.2px; color: #6f7d90; }
+  #conf .ck i { display: inline-block; width: 12px; height: 0; vertical-align: middle; margin: 0 4px 0 9px; border-top: 1.7px solid #fff; }
+  #conf .ck i.kg { border-top: 1.2px dashed #ffb048; }
+  #conf .ck i.kb { height: 7px; border: 0; border-radius: 2px; background: #7fc8ff66; }
   #conf .cv { white-space: nowrap; }
   #conf .cv { font: 600 26px Inter, sans-serif; letter-spacing: 1px; }
   #conf .cv small { font: 600 11px Inter, sans-serif; letter-spacing: 2px; margin-left: 6px; }
@@ -2114,14 +2119,15 @@ function showConfidence() {
   if (k.agree != null) chips.push([`NBM ${fmtIn(k.nIn)} · GFS ${fmtIn(k.gIn ?? k.nIn)} · ${k.agree >= 0.75 ? 'MODELS AGREE' : k.agree >= 0.5 ? 'MODELS DIFFER' : 'MODELS SPLIT'}`, k.agree >= 0.75 ? GOOD : k.agree >= 0.5 ? OKC : BAD]);
   if (k.pop != null) chips.push([`PRECIP CHANCE ${Math.round(k.pop * 100)}%`, Math.abs(2 * k.pop - 1) >= 0.6 ? GOOD : OKC]);
   if (k.near >= 0.4) chips.push([`SNOW LINE ${(Math.round(k.line / FT / 100) * 100).toLocaleString('en-US')} FT: AT THE RUN`, BAD]);
-  confEl.innerHTML = `<div class="ch"><span>FORECAST CONFIDENCE${CONF.where ? ` · ${CONF.where.toUpperCase()}` : ''}</span><span class="cv" style="color:${col}"><b>0</b>%<small>${confTxt(k.c)}</small></span></div>
+  confEl.innerHTML = `<div class="ch"><span>FORECAST CONFIDENCE${CONF.where ? `<em>${CONF.where.toUpperCase()}</em>` : ''}</span><span class="cv" style="color:${col}"><b>0</b>%<small>${confTxt(k.c)}</small></span></div>
     <div class="chips">${chips.map(([t, c]) => `<span style="color:${c}">${t}</span>`).join('')}</div>
+    <div class="ck"><span>NEW SNOW PER DAY AT THE RUN</span><span><i class="kn"></i>NBM${gfs ? '<i class="kg"></i>GFS' : ''}<i class="kb"></i>LIKELY RANGE</span></div>
     <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
       <defs><linearGradient id="cfb" x1="0" x2="1" y1="0" y2="0">${stops}</linearGradient>
         <linearGradient id="cfs" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity="0"/><stop offset="1" stop-color="${col}" stop-opacity="0.35"/></linearGradient></defs>
       <rect x="${(sx - 11).toFixed(1)}" y="${top - 6}" width="22" height="${H - top - bot + 6}" rx="5" fill="url(#cfs)"/>
       <line x1="8" x2="${W - 8}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}" stroke="#222d3d"/>
-      <text x="${W - 8}" y="${top - 1}" text-anchor="end" fill="#6f7d90" font-size="8.5" letter-spacing="1">${Math.round(max)}″ NEW</text>
+      <text x="${W - 8}" y="${top - 1}" text-anchor="end" fill="#6f7d90" font-size="8.5" letter-spacing="1">${Math.round(max)}″</text>
       <path d="${band}" fill="url(#cfb)" class="cfband"/>
       ${gfs ? `<path d="${gfs}" fill="none" stroke="#ffb048" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.8"/>` : ''}
       <path d="${nbm}" fill="none" stroke="#fff" stroke-width="1.7" class="cfline"/>
