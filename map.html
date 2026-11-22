@@ -72,6 +72,12 @@
   #rank th[data-s] { cursor: pointer; } #rank th[data-s]:hover { color: #cfd8e6; }
   #rank th.srt { color: #c9a2ff; }
   #rank th.bst { text-align: left; vertical-align: bottom; }
+  #rank .rmode { display: flex; flex-wrap: wrap; gap: 0; margin-top: 8px; }
+  #rank .rmode button { font: 600 9px Inter, sans-serif; letter-spacing: 1.4px; color: #8e9db2; background: #0e141ecc; border: 1px solid #1c2533; padding: 5px 8px; cursor: pointer; }
+  #rank .rmode button + button { border-left: 0; }
+  #rank .rmode button:first-child { border-radius: 5px 0 0 5px; } #rank .rmode button:last-child { border-radius: 0 5px 5px 0; }
+  #rank .rmode button.on { color: #fff; background: #1a2230; box-shadow: inset 0 0 0 1px #8e9db2; }
+  #rank .rmode button:hover { color: #fff; }
   #rank td { padding: 3px 0; text-align: center; color: #3a4658; border-top: 1px solid #141b26; }
   #rank td.n { color: #6f7d90; text-align: right; padding-right: 8px; min-width: 18px; }
   #rank td.nm { text-align: left; color: #e8eef8; max-width: 190px; padding-right: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
@@ -2079,7 +2085,7 @@ function runScore(r, iso) {
   const lat = (r.pts[1] + r.pts[r.pts.length - 1]) / 2, lon = (r.pts[0] + r.pts[r.pts.length - 2]) / 2, W = gridW(lat, lon);
   const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
   const band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, off = DAYS.indexOf(iso), danger = avyDanger(lat, lon, band, off);
-  const s = { q: gradeAt(W, ft, r.aspect), n24, nst, danger, lat, lon, zmid };
+  const s = { q: gradeAt(W, ft, r.aspect), n24, nst, danger, lat, lon, zmid }; s.snow = s.q; // (snow: the snow grade alone)
   // A slope facing into a wind of 20 km/h+ has its snow graded down by 45% (stripped, packed: gradeBand). Among
   // trees the wind near the ground is slowed and the new snow mostly stays: a fully treed run gets most of that back
   // (it loses ~12%), in proportion to its tree cover. (The day's wind at the run's height, WINDU/WINDV, toward.)
@@ -2297,15 +2303,41 @@ function bestRun() {
 const rankEl = document.createElement('div'); rankEl.id = 'rank'; document.body.append(rankEl);
 draggable(rankEl, '.rh', 'rank');
 let RANK = null, rankBusy = false, rankAllRows = false, rankSort = ''; // rankSort: a day to sort by ('' : each run's best day)
-const rankRows = () => { const all = rankSort ? [...RANK.rows].sort((a, b) => (b.q[rankSort] ?? -1) - (a.q[rankSort] ?? -1)) : RANK.rows; return rankAllRows ? all : all.slice(0, 40); };
+// What the grid shows (the buttons over it): the score, or one of the card's conditions. v: a number to sort by (higher
+// first; null: none), t: the cell's text, c: its colour. Snow type and wind come from the day's snow on the run's aspect
+// (as the card), worked out when first shown and kept.
+const TYPE_TAG = { powder: 'PW', medium: 'MD', heavy: 'HV', wind: 'WD', rain: 'RN', crust: 'CR', corn: 'CN', settled: 'ST', firm: 'FM' };
+const COL_RANK = { [GOOD]: 3, [OKC]: 2, [BAD]: 1 };
+function runCond(R, iso) {
+  const k = iso; if (R.cond[k] !== undefined) return R.cond[k];
+  const s = R.s[iso], W = gridW(s.lat, s.lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING?.[p], i0 = F ? F.time.indexOf(`${iso}T00:00`) : -1;
+  if (i0 < 0) return (R.cond[k] = null);
+  const r = R.r, sun = sunOf(iso, s.lat), b = { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s };
+  const st = SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }), ty = snowType(b, s.zmid, st);
+  return (R.cond[k] = { ty, col: snowCol(ty), mph: Math.round(b.windKmh * 0.621) });
+}
+const RANK_M = {
+  score: { label: 'SCORE', f: (s) => ({ v: s.q, t: Math.round(s.q * 100), c: qCol(s.q) }) },
+  snow: { label: 'SNOW', title: 'The snow grade alone (before light, danger, depth and the trip)', f: (s) => ({ v: s.snow, t: Math.round(s.snow * 100), c: qCol(s.snow) }) },
+  type: { label: 'TYPE', title: 'Snow type on its aspect: PW powder, MD medium, HV heavy, WD wind-affected, ST settled, CN corn, CR crust, RN rain, FM firm', f: (s, R, iso) => { const c = runCond(R, iso); return c ? { v: COL_RANK[c.col] + s.q, t: TYPE_TAG[c.ty.key] ?? '?', c: c.col, title: c.ty.label } : null; } },
+  n24: { label: 'NEW', title: 'New snow, 24 hours (in)', f: (s) => ({ v: s.n24, t: Math.round(s.n24), c: s.n24 > 18 ? BAD : s.n24 >= 6 ? GOOD : s.n24 >= 2 ? OKC : DIM }) },
+  nst: { label: 'STORM', title: 'Storm total (in)', f: (s) => ({ v: s.nst, t: Math.round(s.nst), c: s.nst > 30 ? OKC : s.nst >= 6 ? GOOD : DIM }) },
+  wind: { label: 'WIND', title: 'Wind during the snowfall (mph)', f: (s, R, iso) => { const c = runCond(R, iso); return c ? { v: -c.mph, t: c.mph, c: c.mph < 12 ? GOOD : c.mph < 25 ? OKC : BAD } : null; } },
+  vis: { label: 'VIS', title: 'Visibility, the worse of its top and middle (mi)', f: (s) => { const mi = s.visKm / 1.609; return { v: s.visKm, t: mi >= 10 ? '10+' : mi >= 1 ? Math.round(mi) : mi >= 0.25 ? ['¼', '½', '¾'][Math.min(2, Math.round(mi * 4) - 1)] : '<¼', c: s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD }; } },
+  avy: { label: 'AVY', title: 'NWAC danger at its elevation (1 low – 5 extreme)', f: (s) => (s.danger == null ? null : { v: -s.danger, t: s.danger, c: DANGER_COL[s.danger] }) },
+  cover: { label: 'COVER', title: 'Snow cover along the run (%)', f: (s) => (s.cover ? { v: s.cover.cov, t: Math.round(s.cover.cov * 100), c: s.cover.cov >= 0.9 ? GOOD : s.cover.cov >= 0.5 ? OKC : BAD } : null) },
+};
+let rankM = 'score';
+const cellOf = (R, iso) => { const s = R.s[iso]; return s ? RANK_M[rankM].f(s, R, iso) : null; };
+const rankRows = () => { const key = (R) => (rankSort ? cellOf(R, rankSort)?.v ?? -1e9 : R.best); const all = rankSort || rankM === 'score' ? [...RANK.rows].sort((a, b) => key(b) - key(a)) : RANK.rows; return rankAllRows ? all : all.slice(0, 40); };
 async function rankAll() {
   if (!FORCING || rankBusy) return; rankBusy = true;
   const rows = new Map(), g0 = GEN;
   for (const iso of DAYS) {
     useDay(iso);
     for (const x of dayRuns(iso).all) {
-      let R = rows.get(x.r); if (!R) rows.set(x.r, (R = { r: x.r, q: {}, best: -1, bestDay: null }));
-      R.q[iso] = x.s.q; if (x.s.q > R.best) { R.best = x.s.q; R.bestDay = iso; }
+      let R = rows.get(x.r); if (!R) rows.set(x.r, (R = { r: x.r, q: {}, s: {}, cond: {}, best: -1, bestDay: null }));
+      R.q[iso] = x.s.q; R.s[iso] = x.s; if (x.s.q > R.best) { R.best = x.s.q; R.bestDay = iso; }
     }
     useDay(day); await new Promise((res) => setTimeout(res, 0)); // (the shown day back between days)
   }
@@ -2319,9 +2351,10 @@ function drawRank() {
   const list = rankRows();
   const dh = DAYS.map((iso) => { const d = new Date(iso + 'T12:00:00Z'); return `<th class="${iso === day ? 'on' : ''}${iso === rankSort ? ' srt' : ''}" data-s="${iso}" title="Sort by this day">${d.toLocaleDateString('en-US', { weekday: 'narrow', timeZone: 'UTC' })}<br>${d.getUTCDate()}${iso === rankSort ? '<br>▾' : ''}</th>`; }).join('');
   const body = list.map((R, k) => `<tr><td class="n">${k + 1}</td><td class="nm" data-k="${k}" title="${R.r.name} · best ${new Date(R.bestDay + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}">${R.r.name.toUpperCase()}</td>${DAYS.map((iso) => {
-    const q = R.q[iso]; return q == null ? `<td class="${iso === day ? 'on' : ''}">·</td>` : `<td class="c${iso === day ? ' on' : ''}${iso === R.bestDay ? ' b' : ''}" data-k="${k}" data-d="${iso}" style="color:${qCol(q)}">${Math.round(q * 100)}</td>`;
+    const x = cellOf(R, iso); return x == null ? `<td class="${iso === day ? 'on' : ''}">·</td>` : `<td class="c${iso === day ? ' on' : ''}${iso === R.bestDay ? ' b' : ''}" data-k="${k}" data-d="${iso}" style="color:${x.c}"${x.title ? ` title="${x.title}"` : ''}>${x.t}</td>`;
   }).join('')}</tr>`).join('');
-  rankEl.innerHTML = `${head}<div class="rt"><table><thead><tr><th></th><th class="bst${rankSort ? '' : ' srt'}" data-s="" title="Sort by each run's best day">BEST DAY${rankSort ? '' : ' ▾'}</th>${dh}</tr></thead><tbody>${body}</tbody></table></div>
+  const ms = `<div class="rmode">${Object.entries(RANK_M).map(([k, m]) => `<button data-m="${k}" class="${k === rankM ? 'on' : ''}"${m.title ? ` title="${m.title}"` : ''}>${m.label}</button>`).join('')}</div>`;
+  rankEl.innerHTML = `${head}${ms}<div class="rt"><table><thead><tr><th></th><th class="bst${rankSort ? '' : ' srt'}" data-s="" title="Sort by each run's best day">BEST DAY${rankSort ? '' : ' ▾'}</th>${dh}</tr></thead><tbody>${body}</tbody></table></div>
     ${RANK.rows.length > 40 ? `<div class="rm">${rankAllRows ? 'TOP 40' : `ALL ${RANK.rows.length} RUNS`}</div>` : ''}`;
 }
 async function openRank(v = !rankEl.classList.contains('on')) {
@@ -2333,6 +2366,7 @@ rankEl.addEventListener('click', (e) => {
   if (e.target.closest('.x')) { openRank(false); return; }
   if (e.target.closest('.rm')) { rankAllRows = !rankAllRows; drawRank(); return; }
   const th = e.target.closest('th[data-s]'); if (th) { rankSort = th.dataset.s; drawRank(); return; }
+  const mb = e.target.closest('button[data-m]'); if (mb) { rankM = mb.dataset.m; drawRank(); return; }
   const c = e.target.closest('[data-k]'); if (!c || !RANK) return;
   const R = rankRows()[+c.dataset.k]; if (!R) return;
   setDay(c.dataset.d ?? R.bestDay, true); selectRun(R.r); drawRank();
