@@ -351,12 +351,35 @@ function applyMB(FS) {
     if (best) F.mb = { c: best.c, w: 1 - sstep(MB_NEAR, MB_FAR, best.d) }; else delete F.mb;
   });
 }
+// The main ski zones at one go (the MB button, or G): their meteograms opened in turn in the meteogram window, each
+// read as you'd read it, a few seconds apart; zones read within the last 6 hours are skipped.
+const MB_ZONES = [['Mt Baker', 48.857, -121.665, 1300], ['Washington Pass', 48.525, -120.654, 1670], ['Stevens Pass', 47.745, -121.089, 1240],
+  ['Snoqualmie Pass', 47.424, -121.413, 920], ['Crystal', 46.935, -121.475, 2000], ['Paradise', 46.786, -121.735, 1650],
+  ['White Pass', 46.638, -121.391, 1370], ['Mission Ridge', 47.293, -120.399, 1700], ['Hurricane Ridge', 47.970, -123.497, 1600]];
+let mbLoading = false, mbWait = null, mbBtn = null;
+async function loadMbZones() {
+  const inv = window.__TAURI__?.core?.invoke; if (!inv || mbLoading) return;
+  const todo = MB_ZONES.filter(([, la, lo]) => !mbLive().some((c) => kmBetween(c.lat, c.lon, la, lo) < 3 && Date.now() - c.at < 6 * 3600e3));
+  if (!todo.length) { status('METEOBLUE CLOUD ALREADY LOADED FOR THE MAIN ZONES (UNDER 6 HR OLD)'); setTimeout(() => status(''), 5000); return; }
+  mbLoading = true; mbBtn?.classList.add('on'); let ok = 0;
+  for (const [k, [name, la, lo, e]] of todo.entries()) {
+    status(`METEOBLUE ${k + 1} / ${todo.length}: ${name.toUpperCase()}`);
+    const got = new Promise((r) => { mbWait = r; setTimeout(() => r(false), 45000); });
+    await inv('open_meteoblue', { url: `https://www.meteoblue.com/en/weather/forecast/meteogramweb/${la.toFixed(3)}N${lo.toFixed(3)}E${e}` });
+    if (await got) ok++; mbWait = null;
+    if (k < todo.length - 1) await new Promise((r) => setTimeout(r, 3000 + Math.random() * 3000));
+  }
+  mbLoading = false; mbBtn?.classList.remove('on');
+  status(`METEOBLUE CLOUD LOADED FOR ${ok} OF ${todo.length} ZONES${ok < todo.length ? ' (THE REST DIDN\'T LOAD IN TIME)' : ''}`); setTimeout(() => status(''), 8000);
+}
+addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); loadMbZones(); } });
 window.__TAURI__?.event?.listen('mb-cloud', (e) => {
+  mbWait?.(true);
   const c = { ...e.payload, at: Date.now() };
   MBCAP = mbLive().filter((x) => kmBetween(x.lat, x.lon, c.lat, c.lon) > 3); MBCAP.push(c); // (a newer one for the same spot replaces it)
   try { localStorage.setItem(MB_KEY, JSON.stringify(MBCAP)); } catch { /* fine */ }
   MB_GEN++; if (FORCING) setDay(day);
-  status(`METEOBLUE CLOUD IN USE AROUND ${c.lat.toFixed(2)}, ${c.lon.toFixed(2)} FOR ${MB_HOURS} HR`); setTimeout(() => status(''), 6000);
+  if (!mbLoading) { status(`METEOBLUE CLOUD IN USE AROUND ${c.lat.toFixed(2)}, ${c.lon.toFixed(2)} FOR ${MB_HOURS} HR`); setTimeout(() => status(''), 6000); }
 });
 const DS = new Map(); let DS_F = null, DS_MB = -1, GEN = 0, HAS_G = null;
 function dayState(iso) {
@@ -1972,15 +1995,39 @@ function runScore(r, iso) {
   const lat = (r.pts[1] + r.pts[r.pts.length - 1]) / 2, lon = (r.pts[0] + r.pts[r.pts.length - 2]) / 2, W = gridW(lat, lon);
   const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
   const band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, off = DAYS.indexOf(iso), danger = avyDanger(lat, lon, band, off);
-  const s = { q: gradeAt(W, ft, r.aspect) * loadFactor(r.slope, n24, nst, danger ?? 0), n24, nst, danger, lat, lon, zmid };
+  const s = { q: gradeAt(W, ft, r.aspect), n24, nst, danger, lat, lon, zmid };
+  // The day's angle window (runs with their storm facts, routefacts.mjs; else the old single-slope rules):
+  //  - its bottom rises with the new snow you sink into (today's, plus half the older storm snow, which has settled):
+  //    ~20° at 6", 22° at 12", 26° at 24", 30° at 36"+. Stretches gentler than that are where you bog down; the score
+  //    falls with how much of the run they are, and how far under (8° under counts in full).
+  //  - its top falls with the avalanche danger, 2° more on a loading day; the run's steepest ~150 m is what counts.
+  //    Over the top costs more the higher the danger. (Low danger and nothing loading: no top.)
+  //  - when the bottom meets the top (too deep for what's safe), the run loses 40% more.
+  const tr = r.trees ?? 0, depth = n24 + 0.5 * Math.max(0, nst - n24), loading = n24 >= 6 || nst >= 12;
+  if (r.sa) {
+    const lo = Math.min(31, 20 + Math.max(0, depth - 6) / 3), dg = danger ?? 0;
+    const hi = (dg <= 1 && !loading ? 90 : [35, 40, 35, 31, 27, 22][dg]) - (loading ? 2 : 0);
+    const stuck = r.sa.reduce((a, x) => a + clamp((lo - x) / 8, 0, 1), 0) / r.sa.length;
+    s.q *= 1 - sstep(3, 8, depth) * 0.8 * stuck;
+    const mag = Math.min(0.95, [0.3, 0.3, 0.35, 0.75, 0.9, 0.95][dg] + (loading ? 0.15 : 0));
+    s.q *= 1 - mag * clamp((r.steep - hi) / 8, 0, 1);
+    if (r.slope > 33) { const load = Math.max((n24 - 10) / 14, (nst - 24) / 24); if (load > 0) s.q *= 1 - Math.min(0.7, load * 0.7); } // storm slab on steep ground
+    s.win = { lo: Math.round(lo), hi: hi > 60 ? null : Math.round(hi), stuck, shut: depth >= 8 && lo > hi - 1 };
+    if (s.win.shut) s.q *= 0.6;
+  } else s.q *= loadFactor(r.slope, n24, nst, danger ?? 0);
   // Flat light and cloud: less fun, and on steep or glaciated lines dangerous (you can't read the slope, the
   // couloir walls or the crevasses). The worst of the run's top and middle counts: a summit in the cloud spoils it.
+  // Trees are the storm day's contrast: among them you can still read the slope in a whiteout, so a run in the trees
+  // loses up to three quarters less.
   const [inC, shd] = skyAt(W, ft), [inT, shT] = skyAt(W, r.zt / FT);
   const pv = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING[pv], i0 = F ? F.time.indexOf(`${iso}T00:00`) : -1;
   const vk = i0 >= 0 ? Math.min(lightDay(F, i0, zmid)?.visKm ?? 20, lightDay(F, i0, r.zt)?.visKm ?? 20) : 20;
-  const poor = Math.max(inC, inT, clamp((1.5 - vk) / 1.2, 0, 1)), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
-  s.q *= (0.8 + 0.2 * Math.min(shd, shT)) * (1 - poor * (0.4 + 0.55 * steep));
-  s.visKm = vk;
+  const poor = Math.max(inC, inT, clamp((1.5 - vk) / 1.2, 0, 1)) * (1 - 0.75 * tr), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
+  s.q *= (0.8 + 0.2 * Math.max(Math.min(shd, shT), 0.7 * tr)) * (1 - poor * (0.4 + 0.55 * steep));
+  // On a storm day, open alpine ground (out of the trees, from ~5,500 ft; in full by ~8,000) is wind, cloud and
+  // loading at once: up to half off, more the more new snow.
+  if (depth >= 4) s.q *= 1 - 0.5 * sstep(4, 12, depth) * (1 - tr) * sstep(5500, 8000, r.zt / FT);
+  s.visKm = vk; s.trees = r.trees;
   if (r.slope > 30 && runProblems(r, s).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
   // Enough snow to ski it: NOHRSC's depth along the run (plus the snow forecast by then); bare stretches cut the score.
   s.cover = coverOn(r, iso, s); s.q *= coverFactor(s.cover);
@@ -2060,6 +2107,9 @@ function card(r, plan, s, head, foot) {
       ${Lt ? stat('LIGHT', Lt.label.replace('SHADOWS, GOOD DEFINITION', 'GOOD DEFINITION').replace('SOME SUN, SOME FLAT LIGHT', 'PART FLAT'), LIGHT_COL(Lt)) : ''}
       ${Lt ? stat('VISIBILITY', visTxt(Lt.visKm), Lt.visKm >= 5 ? GOOD : Lt.visKm >= 1.5 ? OKC : BAD) : ''}
       ${stat('SLOPE · ASPECT', `${r.slope}° ${comp(r.aspect)}`, r.slope >= 25 && r.slope <= 38 ? GOOD : OKC)}
+      ${s.trees != null ? stat('TREES', `${Math.round(s.trees * 100)}%`, s.trees >= 0.6 ? GOOD : s.trees >= 0.3 ? OKC : DIM) : ''}
+      ${s.win ? stat("DAY'S ANGLES", s.win.shut ? `SHUT · ${s.win.lo}°+ TO MOVE` : `${s.win.lo}–${s.win.hi ?? '45'}° · RUN ${r.flat}–${r.steep}°`,
+        s.win.shut ? BAD : s.win.stuck < 0.1 && (s.win.hi == null || r.steep <= s.win.hi) ? GOOD : s.win.stuck < 0.3 && (s.win.hi == null || r.steep <= s.win.hi + 4) ? OKC : BAD) : ''}
       ${stat('RUN', `${vert.toLocaleString('en-US')} FT DOWN`, GOOD)}
       ${stat('TOUR (MUNTER)', plan ? `${plan.tour.toFixed(1)} HR · ${climb.toLocaleString('en-US')} FT UP` : '–', plan ? (plan.tour < 5 ? GOOD : plan.tour < 8 ? OKC : BAD) : DIM)}
       ${stat('DRIVE EACH WAY', plan ? hm(plan.drive) : '–', plan ? (plan.drive < 120 ? GOOD : plan.drive < 180 ? OKC : BAD) : DIM)}
@@ -2215,7 +2265,7 @@ function stayReasons(iso) {
   }
   top.sort((a, b) => b.s.q - a.s.q); top.length = Math.min(10, top.length);
   if (!top.length) return ['NO RUN FITS THE DAY'];
-  let rain = 0, rainLow = 0, bare = 0, white = 0, poorVis = 0, high = 0, firm = 0, windy = 0; const lines = [];
+  let rain = 0, rainLow = 0, bare = 0, white = 0, poorVis = 0, high = 0, firm = 0, windy = 0, shut = 0; const lines = [];
   for (const { r, s } of top) {
     const W = gridW(s.lat, s.lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING[p], i0 = F ? F.time.indexOf(`${iso}T00:00`) : -1;
     if (i0 >= 0) {
@@ -2228,6 +2278,7 @@ function stayReasons(iso) {
     if (s.cover && s.cover.cov < 0.5) bare++;
     if (s.visKm < 0.4) white++; else if (s.visKm < 1.5) poorVis++;
     if ((s.danger ?? 0) >= 4) high++;
+    if (s.win?.shut) shut++;
   }
   const half = top.length / 2, med = lines.sort((a, b) => a - b)[lines.length >> 1], why = [];
   const line = med ? ` UP TO ~${(Math.round(med / FT / 500) * 500).toLocaleString('en-US')} FT` : '';
@@ -2237,6 +2288,7 @@ function stayReasons(iso) {
   if (white > half) why.push('WHITEOUT'); else if (white + poorVis > half) why.push('POOR VISIBILITY');
   if (windy > half) why.push('STRONG WIND');
   if (high > half) why.push('HIGH AVALANCHE DANGER');
+  if (shut > half) why.push("TOO DEEP FOR WHAT'S SAFE");
   if (!why.length) why.push('POOR SNOW EVERYWHERE');
   return why;
 }
@@ -2907,6 +2959,7 @@ map.addControl({
       const b = document.createElement('button'); b.textContent = tag; b.title = `${L[1]}${key ? ` (${key.toUpperCase()})` : ''}`;
       b.classList.toggle('on', !!layerState[k]); b.onclick = () => setLayer(k, !layerState[k]); stripBtns[k] = b; strip.append(b);
     }
+    { const b = document.createElement('button'); b.textContent = 'MB'; b.title = 'meteoblue cloud for the main ski zones (G): opens their meteograms one by one'; b.onclick = () => loadMbZones(); mbBtn = b; strip.append(b); }
     requestAnimationFrame(() => draggable(el, '.hd', 'layers-r')); // (-r: the old saved spot is forgotten; it starts at the right, under the map's buttons)
     for (const L of LAYERS) {
       if (!L) { el.append(document.createElement('hr')); continue; }

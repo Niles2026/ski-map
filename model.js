@@ -184,7 +184,9 @@
     const q = [];
     for (let s = 0; s < 8; s++) {
       const az = s * 45; let m = 1;
-      if (b.anyWind && b.windKmh >= 20) { const d = angDiff(az, b.windFrom); m *= d < 50 ? 0.55 : d > 120 ? 1.15 : 1; }
+      // (Lee slopes hold the better snow, but on a loading day - new or storm snow being blown in - that snow is the
+      // slab building: no bonus then.)
+      if (b.anyWind && b.windKmh >= 20) { const d = angDiff(az, b.windFrom), loading = (b.depthIn ?? 0) >= 6 || (b.stormIn ?? 0) >= 12; m *= d < 50 ? 0.55 : d > 120 && !loading ? 1.15 : 1; }
       if (b.cloud < 50) { const d = angDiff(az, 180), k = b.sunS ?? 1; m *= d < 60 ? 1 - 0.35 * k : d > 120 ? 1 + 0.1 * k : 1; }
       if (b.rain > 3) m *= 0.5;
       q.push(clamp(b.score * m, 0, 1));
