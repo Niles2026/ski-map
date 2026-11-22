@@ -101,6 +101,7 @@ fn morning_runner(app: tauri::AppHandle) {
             let busy = app.get_webview_window("meteogram").is_some(); // (you have it open: not now)
             if (force || (!done && (330..720).contains(&mins))) && !busy {
                 if let Some(m) = &marker { let _ = std::fs::create_dir_all(m.parent().unwrap()); let _ = std::fs::write(m, &today); }
+                if morning_prep_on(&app) { prep_map(&app); }
                 run_zones(&app);
                 if force { return; }
             }
@@ -172,6 +173,7 @@ async fn open_meteoblue(app: tauri::AppHandle, url: String) {
 /// app) opens it again; closing the map, or Quit, removes the marker.
 fn open_ski_map(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("ski-map") {
+        if MAP_PREPPED.swap(false, Ordering::SeqCst) { let _ = w.set_skip_taskbar(false); let _ = w.center(); } // (the morning's, off screen: brought in)
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
@@ -187,6 +189,26 @@ fn open_ski_map(app: &tauri::AppHandle) {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("map-open"), b"");
     }
+}
+
+/// Morning load and render (the tray's "Morning: load and render", on unless turned off: a "morning-prep" file holding
+/// "0"): with the morning meteoblue run, the map is opened where you can't see it - off screen and out of the taskbar,
+/// not focused - so it loads the day's forecast and draws (the days' grades, tiles for the view you left it at) as if
+/// open; opening it then just brings that window in. (Off screen rather than hidden: a hidden WebView2 stops drawing and
+/// slows its timers.) Not if the map is already open. MAP_PREP_NOW=1 in the environment does it right away (a test).
+static MAP_PREPPED: AtomicBool = AtomicBool::new(false);
+fn prep_file(app: &tauri::AppHandle) -> Option<std::path::PathBuf> { app.path().app_config_dir().ok().map(|d| d.join("morning-prep")) }
+fn morning_prep_on(app: &tauri::AppHandle) -> bool { prep_file(app).and_then(|f| std::fs::read_to_string(f).ok()).map(|s| s.trim() != "0").unwrap_or(true) }
+fn prep_map(app: &tauri::AppHandle) {
+    if app.get_webview_window("ski-map").is_some() { return; }
+    let r = WebviewWindowBuilder::new(app, "ski-map", WebviewUrl::App("map.html".into()))
+        .title("Ski Map").inner_size(1500.0, 950.0).min_inner_size(800.0, 500.0)
+        .visible(false).skip_taskbar(true).focused(false).build();
+    // Moved off screen once made (a position given up front was put back on screen), then shown there. (Not −32000:
+    // Windows keeps that for minimized windows.)
+    if let Ok(w) = &r { let _ = w.set_position(tauri::PhysicalPosition::new(-12000, -12000)); std::thread::sleep(Duration::from_millis(200)); let _ = w.show(); let _ = w.set_position(tauri::PhysicalPosition::new(-12000, -12000)); MAP_PREPPED.store(true, Ordering::SeqCst); }
+    // (a line per morning in the config folder's mb-morning.log)
+    if let Ok(d) = app.path().app_config_dir() { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("mb-morning.log")) { let _ = writeln!(f, "{} ms: map prepared off screen: {}", now_ms(), match &r { Ok(_) => "ok".to_string(), Err(e) => e.to_string() }); } }
 }
 
 /// --demo: the ski map at 1600×900 (for a 16:9 recording), then its 45-second tour (map.html skiDemo; it waits for
@@ -254,6 +276,7 @@ fn main() {
         })
         .setup(|app| {
             morning_runner(app.handle().clone());
+            if std::env::var("MAP_PREP_NOW").is_ok() { let h = app.handle().clone(); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(3)); prep_map(&h); }); }
 
             // The map at start: always, unless started with Windows into the tray (--tray), and then only if it was
             // open when the app last stopped without closing it (an update).
@@ -265,9 +288,10 @@ fn main() {
             let open_item = MenuItem::with_id(app, "open", "Open Ski Map", true, None::<&str>)?;
             let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
             let autostart = CheckMenuItem::with_id(app, "autostart", "Start with Windows", true, app.autolaunch().is_enabled().unwrap_or(false), None::<&str>)?;
+            let prep = CheckMenuItem::with_id(app, "prep", "Morning: load and render the map", true, morning_prep_on(app.handle()), None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &settings_item, &PredefinedMenuItem::separator(app)?, &autostart, &PredefinedMenuItem::separator(app)?, &quit])?;
-            let autostart2 = autostart.clone();
+            let menu = Menu::with_items(app, &[&open_item, &settings_item, &PredefinedMenuItem::separator(app)?, &autostart, &prep, &PredefinedMenuItem::separator(app)?, &quit])?;
+            let autostart2 = autostart.clone(); let prep2 = prep.clone();
             TrayIconBuilder::with_id("tray")
                 .icon(app.default_window_icon().unwrap().clone())
                 .tooltip("Ski Map")
@@ -284,6 +308,11 @@ fn main() {
                         let on = al.is_enabled().unwrap_or(false);
                         let _ = if on { al.disable() } else { al.enable() };
                         let _ = autostart2.set_checked(al.is_enabled().unwrap_or(!on));
+                    }
+                    "prep" => {
+                        let on = !morning_prep_on(app);
+                        if let Some(f) = prep_file(app) { let _ = std::fs::create_dir_all(f.parent().unwrap()); let _ = std::fs::write(f, if on { "1" } else { "0" }); }
+                        let _ = prep2.set_checked(on);
                     }
                     "quit" => {
                         // Quit on purpose: the map doesn't come back on the next start.
