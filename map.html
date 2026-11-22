@@ -1212,10 +1212,10 @@ function refreshTiles(bump = true) {
 // Look-ahead: once the map is idle, the tiles on screen are painted for the day after, the day before and two days
 // on (in that order), as background work the workers take only when nothing on screen is waiting; picking one of
 // those days is then almost instant. Redone after a move; a newer look-ahead stops an older one.
-let pfTok = 0;
-function prefetchSoon() {
-  const tok = ++pfTok;
-  map.once('idle', () => setTimeout(() => { if (tok === pfTok) prefetch(tok); }, 400));
+let pfTok = 0, pfWaiting = false;
+function prefetchSoon() { // (one listener at a time: an orbit or fly-by ends a "move" every frame)
+  ++pfTok; if (pfWaiting) return; pfWaiting = true;
+  map.once('idle', () => { pfWaiting = false; const tok = pfTok; setTimeout(() => { if (tok === pfTok) prefetch(tok); }, 400); });
 }
 async function prefetch(tok) {
   if (!FORCING || !ready) return;
@@ -1987,6 +1987,25 @@ let tour = null;
 let runAnim = null, flyD = null; // flyD: how far along the run the fly-by is (m); the dot and streak follow it
 const stopTour = () => { tour = null; flyD = null; };
 for (const ev of ['mousedown', 'wheel', 'touchstart']) document.getElementById('map').addEventListener(ev, stopTour, { passive: true });
+// A peak's name clicked: the camera flies over to it, tilts all the way (70°) and circles it once (~40 s), the
+// summit held in the middle. Any drag, scroll or click stops it (as the run fly-by).
+function orbitPeak(lon, lat) {
+  stopTour(); popup.remove();
+  const tok = tour = {}, zoom = clamp(Math.max(map.getZoom(), 12.6), 12.6, 14), b0 = map.getBearing();
+  map.flyTo({ center: [lon, lat], zoom, pitch: map.getMaxPitch(), bearing: b0, duration: 2600, essential: true });
+  map.once('moveend', () => {
+    if (tour !== tok) return;
+    const T = 40000, t0 = performance.now();
+    const step = (now) => {
+      if (tour !== tok) return;
+      const t = Math.min(1, (now - t0) / T), e = t < 0.08 ? (t / 0.08) ** 2 * 0.04 : t > 0.92 ? 1 - ((1 - t) / 0.08) ** 2 * 0.04 : 0.04 + (t - 0.08) / 0.84 * 0.92; // eased in and out
+      map._elevationFreeze = false; // (MapLibre 4 can keep the flight's frozen ground height: the view then aims under the mountain)
+      map.jumpTo({ center: [lon, lat], bearing: b0 + 360 * e, pitch: map.getMaxPitch(), zoom });
+      if (t < 1) requestAnimationFrame(step); else tour = null;
+    };
+    requestAnimationFrame(step);
+  });
+}
 function selectRun(r) {
   stopTour(); SEL = r;
   setLine('sel', rco(r));
@@ -2407,7 +2426,10 @@ function drawPeaks() {
     const big = iso >= min * 3, w = (n.length + 10) * (big ? 9 : 7.6), box = [p.x + dx - 6 - PAD, p.y - 12 - PAD, p.x + dx + w + PAD, p.y + 8 + PAD];
     if (!free(box)) continue;
     boxes.push(box);
-    peakMarkers.push(label(lon, lat, `<div class="peak${big ? ' big' : ''}">${near ? '' : '<span class="t"></span>'}${n.toUpperCase()}<span class="e">${ft.toLocaleString('en-US')} FT</span></div>`, [-5 + dx, -8]));
+    const m = label(lon, lat, `<div class="peak${big ? ' big' : ''}">${near ? '' : '<span class="t"></span>'}${n.toUpperCase()}<span class="e">${ft.toLocaleString('en-US')} FT</span></div>`, [-5 + dx, -8]);
+    const pk = m.getElement().firstElementChild; pk.style.pointerEvents = 'auto'; pk.style.cursor = 'pointer'; pk.title = '';
+    pk.addEventListener('click', (e) => { e.stopPropagation(); orbitPeak(lon, lat); });
+    peakMarkers.push(m);
   }
   // Named spots from the route files (couloir tops, bowls, entries), close in.
   if (map.getZoom() >= 11 && SHOW_ROUTES) for (const [n, lat, lon] of window.ROUTE_LABELS ?? []) {
