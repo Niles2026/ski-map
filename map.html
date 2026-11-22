@@ -1699,20 +1699,33 @@ const CLOSURES = CTX.closures ?? [];
 const LIVE = new Map(); // closure id -> { closed, text }
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const mmdd = (s) => `${MONTHS[+s.slice(0, 2) - 1]} ${+s.slice(3)}`;
-function closedNow(c) {
+function closedNow(c, iso = today) { // (on a planned day: the live status if there is one, else the usual season then)
   const live = LIVE.get(c.id); if (live) return live.closed;
-  const md = today.slice(5), [a, b] = c.season;
+  const md = iso.slice(5), [a, b] = c.season;
   return a <= b ? md >= a && md <= b : md >= a || md <= b; // the season wraps the new year
 }
-const closureOf = (name) => CLOSURES.find((c) => closedNow(c) && c.spots.some((s) => s.name === name));
-function reroute(c, name) { // the best gate for this trailhead: drive time plus ~30 min a mile on skis
-  const s = c.spots.find((x) => x.name === name);
-  let best = 0; c.gates.forEach((g, i) => { if (g.min + 30 * s.fromGate[i] < c.gates[best].min + 30 * s.fromGate[best]) best = i; });
-  return { gate: c.gates[best], mi: s.fromGate[best] };
+const closureOf = (name, iso) => CLOSURES.find((c) => closedNow(c, iso) && c.spots.some((s) => s.name === name));
+const closureById = (id) => CLOSURES.find((c) => c.id === id);
+function bestGate(c, fromGate) { // the best gate: drive time plus ~30 min a mile on skis
+  let best = 0; c.gates.forEach((g, i) => { if (g.min + 30 * fromGate[i] < c.gates[best].min + 30 * fromGate[best]) best = i; });
+  return { gate: c.gates[best], mi: fromGate[best] };
+}
+const reroute = (c, name) => bestGate(c, c.spots.find((x) => x.name === name).fromGate); // the best gate for this trailhead
+// A drive whose fastest (summer) route runs over a closed road (closures.mjs: CTX.winter for trailheads, field 7 of
+// ROUTE_ACCESS for parking): while one of those closures is closed, the way round on open roads ({ min, mi, via }), or,
+// for a place only reached through the closure, its gates ({ beyond, fromGate }).
+const shutOn = (id, iso) => { const c = closureById(id); return !!c && closedNow(c, iso); };
+const winterOf = (w, iso) => (w && (w.beyond ? shutOn(w.beyond, iso) : w.c.some((id) => shutOn(id, iso))) ? w : null);
+function passDrive(name, i) { // the drive the map draws to a trailhead today: to its gate, the way round, or OSRM's route
+  const c = closureOf(name);
+  if (c) { const { gate, mi } = reroute(c, name); return { c, gate, mi, pts: gate.pts }; }
+  const w = winterOf(CTX.winter?.[name]);
+  return w ? { w, pts: w.pts } : { pts: CTX.routes?.[i] };
 }
 function drawContext() {
-  // Seattle routes, one per trailhead (same order as the trailheads); a closed one is drawn to its gate instead.
-  const rl = CTX.passes.map(([name], i) => { const c = closureOf(name), pts = c ? reroute(c, name).gate.pts : CTX.routes?.[i]; return pts ? co(pts) : null; }).filter(Boolean);
+  // Seattle routes, one per trailhead (same order as the trailheads); a closed one is drawn to its gate instead, and one
+  // whose route crosses a closed road the way round.
+  const rl = CTX.passes.map(([name], i) => { const pts = passDrive(name, i).pts; return pts ? co(pts) : null; }).filter(Boolean);
   setData('roads', lines(rl));
   const segs = [], gates = [];
   for (const c of CLOSURES) {
@@ -1737,6 +1750,13 @@ map.on('mouseenter', 'spots', async (e) => {
     const how = LIVE.get(c.id) ? 'LIVE (WSDOT)' : `SEASONAL, USUALLY ${mmdd(c.season[0])} – ${mmdd(c.season[1])}`;
     show(`<span style="color:#ff9d90">ROAD CLOSED FOR WINTER · ${how}</span><br>${hm(gate.min)} from ${ORIGIN.name} to ${gate.name}<br>then ${mi} mi of closed road on skis`);
     setLine('drive', co(gate.pts)); setLine('driveClosed', co(seg));
+    return;
+  }
+  const w = passDrive(name, i).w;
+  if (w) { // its usual road is closed: the way round (OSRM doesn't know the closures)
+    const shut = w.c.filter((id) => shutOn(id)).map((id) => closureById(id).name.toUpperCase()).join(', ');
+    show(`${hm(w.min)} from ${ORIGIN.name} · ${Math.round(w.mi)} mi<br><span style="color:#ff9d90">${shut} CLOSED · VIA ${w.via.toUpperCase()}</span>`);
+    setLine('drive', co(w.pts));
     return;
   }
   const cached = driveCache.get(`${lat},${lon}`);
@@ -2235,9 +2255,11 @@ function sunTimes(iso, lat, lon) { // local hours (NOAA's approximation)
 // The plan for one run on a day: null if it doesn't fit.
 function dayPlan(r, iso) {
   const a = ACC[r.acc]; if (!a || a[4] == null) return null;
-  let drive = a[4], extraKm = 0, via = a[0];
-  const c = a[6] === 'trailhead' ? closureOf(a[0]) : null;
-  if (c) { const rr = reroute(c, a[0]); drive = rr.gate.min; extraKm = rr.mi * 1.609; via = rr.gate.name; }
+  let drive = a[4], extraKm = 0, via = a[0], road = null;
+  const c = a[6] === 'trailhead' ? closureOf(a[0], iso) : null, w = c ? null : winterOf(a[7], iso);
+  // Beyond a closure: parked at the best gate, the closed road skinned. Its usual road closed: the way round.
+  const rr = c ? reroute(c, a[0]) : w?.beyond ? bestGate(closureById(w.beyond), w.fromGate) : null;
+  if (rr) { drive = rr.gate.min; extraKm = rr.mi * 1.609; via = rr.gate.name; } else if (w) { drive = w.min; road = w.via; }
   // (Paces, transitions, glacier time, gear and stops, earliest start and latest home: the settings' Trip planning.)
   const upP = SK.upPace ?? 4, dnP = SK.downPace ?? 10;
   const up = (r.app + extraKm + r.gain / 100) / upP, down = (r.len + (r.zt - r.zb) / 100) / dnP, out = (r.exit + extraKm + r.exitGain / 100) / upP;
@@ -2248,7 +2270,7 @@ function dayPlan(r, iso) {
   const GEAR_UP = (SK.gearMin ?? 15) / 60, GEAR_OFF = GEAR_UP, STOPS = (SK.stopsMin ?? 45) / 60;
   const start = Math.max((SK.leaveFrom ?? 4) + dh + GEAR_UP, sun.rise - 0.5), finish = start + tour, home = finish + GEAR_OFF + STOPS + dh;
   const fits = finish <= sun.set + (SK.darkMin ?? 15) / 60 && home <= (SK.homeBy ?? 20);
-  return { depart: start - GEAR_UP - dh, start, finish, home, tour, drive, via, closed: !!c, sun, fits };
+  return { depart: start - GEAR_UP - dh, start, finish, home, tour, drive, via, road, closed: !!rr, sun, fits };
 }
 // Speed: each run scored once per day state, whoever asks (the best-run pick, run colours, stay-home reasons, the card,
 // the rank grid, the idle warm-up). What runScoreRaw reads, and what keeps it:
@@ -2387,7 +2409,7 @@ function snowCol(ty) {
 function card(r, plan, s, head, foot) {
   const stat = (label, value, c) => `<div class="st"><span>${label}</span><b style="color:${c}">${value}</b></div>`;
   let h = `<div class="bh"><span>${head}</span><span class="x" title="${SEL ? 'Close (Esc)' : 'Hide'}">×</span></div>
-    <div class="bn">${plan && !plan.fits ? `${TENT(20, '#f1dfb8')} ` : ''}${r.name.toUpperCase()}</div><div class="bs">${SEL ? `${KIND_LABEL[r.kind] ?? 'ROUTE'} · ` : ''}${r.src}${plan?.closed ? ' · <span style="color:#ff9d90">VIA WINTER GATE</span>' : ''}${r.glacier ? ' · <span style="color:#9fd3ff">GLACIER TRAVEL (+1 HR)</span>' : ''}</div>`;
+    <div class="bn">${plan && !plan.fits ? `${TENT(20, '#f1dfb8')} ` : ''}${r.name.toUpperCase()}</div><div class="bs">${SEL ? `${KIND_LABEL[r.kind] ?? 'ROUTE'} · ` : ''}${r.src}${plan?.closed ? ' · <span style="color:#ff9d90">VIA WINTER GATE</span>' : ''}${plan?.road ? ` · <span style="color:#ff9d90">VIA ${plan.road.toUpperCase()}</span>` : ''}${r.glacier ? ' · <span style="color:#9fd3ff">GLACIER TRAVEL (+1 HR)</span>' : ''}</div>`;
   if (s) {
     const Wr = gridW(s.lat, s.lon), p = Wr.length ? Wr.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : 0; // the point that counts most there
     const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1, sun = sunOf(day, s.lat);

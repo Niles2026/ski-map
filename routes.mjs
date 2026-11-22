@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { fallLine, elevAt } from './dem.mjs';
 import { routeFacts } from './routefacts.mjs';
 import { routeHorizons } from './horizon.mjs';
+import { accessWinter } from './closures.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BOX = { w: -125.0, e: -116.4, s: 45.0, n: 49.3 }; // Washington (and a little around it)
@@ -214,8 +215,10 @@ dedupe();
 const SEATTLE = [-122.3321, 47.6062];
 const ACCESS = [], accessKey = new Map();
 const accessOf = (name, lon, lat, kind) => { const k = `${lon.toFixed(4)},${lat.toFixed(4)}`; if (!accessKey.has(k)) { accessKey.set(k, ACCESS.length); ACCESS.push({ name, lon, lat, kind }); } return accessKey.get(k); };
+let ctxClosures = [];
 try {
   const ctxText = readFileSync(join(here, 'context.js'), 'utf8'), ctx = JSON.parse(ctxText.slice(ctxText.indexOf('window.CONTEXT=') + 15).trim().replace(/;\s*$/, ''));
+  ctxClosures = ctx.closures ?? [];
   for (const [name, lat, lon] of ctx.passes) accessOf(name, lon, lat, 'trailhead');
 } catch (e) { console.log(`(no context.js trailheads: ${e.message})`); }
 for (const [name, lat, lon] of accessPts) accessOf(name, lon, lat, 'parking');
@@ -255,6 +258,9 @@ for (const i of used) {
   a.z = Math.round(a.z ?? 0);
 }
 console.log(`access: ${n} descents with parking, ${used.size} parking places (${[...used].filter((i) => ACCESS[i].kind === 'road').length} nearest-road)`);
+// Winter: a drive whose route runs over a seasonally closed road (context.js closures) gets the open way round, or the
+// gates for a place only reached through the closure (closures.mjs; the map uses it while the road is closed).
+try { await accessWinter(ACCESS, used, ctxClosures, SEATTLE); console.log(`winter drives: ${ACCESS.filter((a) => a.w).map((a) => a.name).join(', ') || 'none'}`); } catch (e) { console.log(`(no winter drives: ${e.message})`); }
 
 // Glacier travel: a descent whose line, or the way up to it (parking → top) or out (bottom → parking), crosses a
 // glacier (OpenStreetMap natural=glacier) is marked; the map adds an hour to its tour (roping up, probing, the slower
@@ -293,7 +299,7 @@ await routeFacts(routes);
 await routeHorizons(routes);
 
 const lbl = [...new Map(labels.map((l) => [l[0].toLowerCase(), l])).values()];
-writeFileSync(join(here, 'routes.js'), `window.ROUTES=${JSON.stringify(routes)};\nwindow.ROUTE_LABELS=${JSON.stringify(lbl)};\nwindow.ROUTE_ACCESS=${JSON.stringify(ACCESS.map((a) => [a.name, +a.lat.toFixed(5), +a.lon.toFixed(5), a.z ?? null, a.min ?? null, a.mi ?? null, a.kind]))};\n`);
+writeFileSync(join(here, 'routes.js'), `window.ROUTES=${JSON.stringify(routes)};\nwindow.ROUTE_LABELS=${JSON.stringify(lbl)};\nwindow.ROUTE_ACCESS=${JSON.stringify(ACCESS.map((a) => [a.name, +a.lat.toFixed(5), +a.lon.toFixed(5), a.z ?? null, a.min ?? null, a.mi ?? null, a.kind, a.w ?? null]))};\n`);
 const kinds = {}; for (const r of routes) kinds[r.kind] = (kinds[r.kind] || 0) + 1;
 console.log(`kinds: ${JSON.stringify(kinds)}, labels: ${lbl.length}`);
 console.log(`routes.js: ${routes.length} routes, ${routes.reduce((s, r) => s + r.pts.length / 2, 0)} points`);

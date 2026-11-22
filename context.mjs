@@ -5,6 +5,7 @@
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CLOSURES, elc, contextWinter } from './closures.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BOX = '45.3,-125.0,49.3,-116.4';
@@ -78,23 +79,10 @@ for (const [name, lat, lon] of passes) {
 }
 console.log(`routes from Seattle: ${routes.length}`);
 
-// Winter closures: the usual seasonal closures (WSDOT; exact dates vary with the snow), their gates from state-route
-// mileposts (WSDOT's linear referencing service), the closed road between the gates, and the drive from Seattle to each
-// gate. The map treats a trailhead beyond a closure as reached at the nearer gate, the rest on skis.
-const CLOSURES = [
-  { id: 'chinook', name: 'SR 410 Chinook Pass & SR 123 Cayuse Pass', season: ['11-25', '05-25'], spots: ['Chinook Pass', 'Cayuse Pass'],
-    gates: [['410', 57, 'SR 410 gate near Crystal Mountain Blvd'], ['410', 88, 'SR 410 gate at Morse Creek'], ['123', 2.5, 'SR 123 gate near Ohanapecosh']],
-    closed: [['410', 57, 88], ['123', 2.5, 16.3]] },
-  { id: 'ncascades', name: 'SR 20 North Cascades Highway', season: ['11-25', '05-01'], spots: ['Rainy Pass', 'Washington Pass'],
-    gates: [['020', 134, 'SR 20 gate near Ross Dam trailhead'], ['020', 171, 'SR 20 gate at Silver Star (Mazama)']], closed: [['020', 134, 171]] },
-  { id: 'artist', name: 'SR 542 to Artist Point', season: ['11-01', '07-15'], spots: ['Artist Point'],
-    gates: [['542', 55, 'SR 542 at Heather Meadows (the road ends here in winter)']], closed: [['542', 55, 57.2]] },
-];
-const elc = async (locs) => {
-  const u = 'https://data.wsdot.wa.gov/arcgis/rest/services/Shared/ElcRestSOE/MapServer/exts/ElcRestSoe/Find%20Route%20Locations?locations='
-    + encodeURIComponent(JSON.stringify(locs.map(([Route, Srmp]) => ({ Route, Srmp })))) + `&referenceDate=${new Date().toLocaleDateString('en-US')}&outSR=4326&f=json`;
-  return (await (await fetch(u)).json()).map((r) => (r.RouteGeometry ? [r5(r.RouteGeometry.x), r5(r.RouteGeometry.y)] : null));
-};
+// Winter closures (closures.mjs: the usual seasonal closures), their gates from state-route mileposts (WSDOT's linear
+// referencing service), the closed road between the gates, and the drive from Seattle to each gate. The map treats a
+// trailhead beyond a closure as reached at the nearer gate, the rest on skis; then the winter drives (contextWinter):
+// a gate's drive, or a trailhead's, that would run over a closed road goes the open way round instead.
 const osrm = async (a, b) => {
   const r = await (await fetch(`https://router.project-osrm.org/route/v1/driving/${a[0]},${a[1]};${b[0]},${b[1]}?overview=full&geometries=geojson`)).json();
   await new Promise((res) => setTimeout(res, 1200));
@@ -121,6 +109,8 @@ for (const c of CLOSURES) {
   } catch (e) { console.log(`closure ${c.name}: ${e.message}`); }
 }
 
+const ctx = { borders, passes, routes, closures };
+try { await contextWinter(ctx, SEATTLE); console.log(`winter drives: ${Object.keys(ctx.winter).join(', ') || 'none'}`); } catch (e) { console.log(`winter drives: ${e.message}`); }
 writeFileSync(join(here, 'context.js'), '// State borders (US Census via us-atlas), major trailheads and passes (© OpenStreetMap contributors, ODbL), drive routes from Seattle (OSRM). Made by context.mjs.\n'
-  + `window.CONTEXT=${JSON.stringify({ borders, passes, routes, closures })};\n`);
+  + `window.CONTEXT=${JSON.stringify(ctx)};\n`);
 console.log('context.js written');
