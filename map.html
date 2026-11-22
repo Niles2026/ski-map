@@ -2389,7 +2389,7 @@ function windFrame() {
   // Ground metres per screen pixel at the centre: streaks move a steady few pixels a frame at any zoom (world-anchored,
   // so distant ground, in perspective, moves less on screen - as it should).
   const c = map.getCenter(), mpp = WORLD * Math.cos(c.lat * D2R) / (512 * 2 ** map.getZoom());
-  const exg = map.getTerrain()?.exaggeration || 1, proj = (q) => screenAt(q[0], q[1], q[2] * exg), paths = new Map();
+  const exg = map.getTerrain()?.exaggeration || 1, proj = (q) => screenAt(q[0], q[1], q[2] * exg + 10), paths = new Map(); // (10 m above the ground: the wind at 10 m)
   for (const p of windParts) {
     if (!p.ok || p.age++ > p.life) { seedPart(p, w, h); continue; }
     const f = windWorld(p.lng, p.lat, p.el); if (!f) { seedPart(p, w, h); continue; }
@@ -2409,9 +2409,10 @@ function windFrame() {
     // short-memory lean - zig-zags mean turbulence - always with some net drift (trapped streaks piled up into bright
     // blobs), and the streak lives shorter there.
     if (tumbling) {
-      p.sw = p.sw * 0.7 + (Math.random() - 0.5) * 1.0;
-      const ang = f.tb * clamp(p.sw + (Math.random() - 0.5) * 1.2, -1.0, 1.0), cs = Math.cos(ang), sn = Math.sin(ang);
-      [dx, dy] = [dx * cs - dy * sn, dx * sn + dy * cs]; sp *= 1 - 0.3 * f.tb; p.age += 1.5 * f.tb;
+      // (Smaller than it was, so the rotor's return flow - back up the lee toward the crest - still reads through it.)
+      p.sw = p.sw * 0.7 + (Math.random() - 0.5) * 0.7;
+      const ang = f.tb * clamp(p.sw + (Math.random() - 0.5) * 0.8, -0.7, 0.7), cs = Math.cos(ang), sn = Math.sin(ang);
+      [dx, dy] = [dx * cs - dy * sn, dx * sn + dy * cs]; sp = Math.max(sp, 8); p.age += 0.4 * f.tb;
     }
     // Speed on screen: light wind still drifts, stronger moves faster (square root, so a gale doesn't streak across).
     let m = (0.45 + 1.1 * Math.sqrt(sp / 40)) * 1.4 * mpp;
@@ -2731,6 +2732,17 @@ const camHeight = () => { // the camera's height (m) over the ground point it lo
   const tr = map.transform, mpp = WORLD * Math.cos(map.getCenter().lat * D2R) / tr.worldSize;
   return tr.cameraToCenterDistance * mpp * Math.cos(map.getPitch() * D2R);
 };
+// Never underground: if the camera comes within ~150 m of the terrain under it, it backs off along its view (zooms out)
+// until it's clear. Checked every step of a keyboard flight, and when any other move ends.
+const CAM_CLEAR = 150;
+function clearGround() {
+  if (!map.terrain || typeof map.transform.getCameraPosition !== 'function') return;
+  const cp = map.transform.getCameraPosition(), g = groundAt(cp.lngLat.lng, cp.lngLat.lat); if (g == null) return;
+  const need = g * (map.getTerrain()?.exaggeration || 1) + CAM_CLEAR - cp.altitude; if (need <= 0) return;
+  const h = camHeight(); if (h <= 0) return;
+  map.jumpTo({ zoom: Math.max(map.getMinZoom(), map.getZoom() - Math.log2((h + need) / h)) });
+}
+map.on('moveend', () => { if (!tour && !kbRaf) setTimeout(clearGround, 0); });
 function kbStep(t) {
   const dt = Math.min(0.05, (t - (kbLast || t)) / 1000); kbLast = t;
   const x = (held.has('ArrowRight') ? 1 : 0) - (held.has('ArrowLeft') ? 1 : 0), y = (held.has('ArrowDown') ? 1 : 0) - (held.has('ArrowUp') ? 1 : 0), l = Math.hypot(x, y) || 1;
@@ -2750,6 +2762,7 @@ function kbStep(t) {
     const h2 = Math.max(120, h + kz * dt), c = map.getCenter(), fwd = (h2 - h) * Math.tan(map.getPitch() * D2R), b = map.getBearing() * D2R;
     map.jumpTo({ zoom: map.getZoom() - Math.log2(h2 / h), center: [c.lng + fwd * Math.sin(b) / (111320 * Math.cos(c.lat * D2R)), c.lat + fwd * Math.cos(b) / 110540] });
   }
+  if (moving) clearGround(); // (flying at a held height, the ground ahead can rise above the camera)
   if (held.size || moving) kbRaf = requestAnimationFrame(kbStep);
   else {
     kbRaf = 0; kbLast = 0; kv = [0, 0]; kr = [0, 0]; kz = 0; // (the glide's last trickle dropped)

@@ -31,8 +31,9 @@
     rotorLen: 5,      // the pocket reaches ~this many times the crest's height (capped below) downwind of it
     hCap: 300,        // m: the height that sets the pocket's length, at most (long slopes don't separate all the way)
     scan: 1500,       // m: how far upwind to look for the crest
-    rev: 0.35,        // reversed near-surface flow as a share of the wind over the crest
-    slack: 0.15,      // what's left of the downwind flow in the pocket (the rest is the reversed rotor)
+    rev: 0.5,         // reversed near-surface flow as a share of the wind over the crest (rotors' return flow is
+                      // typically a third to a half of the flow over the crest)
+    slack: 0.1,       // what's left of the downwind flow in the pocket (the rest is the reversed rotor)
   };
 
   // Mass-conserving layer. Z ground (m), U0/V0 the incoming surface wind (km/h) on an n×n grid of dx×dy m cells.
