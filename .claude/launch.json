@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "ski-map",
+      "runtimeExecutable": "C:\\Users\\jesse\\AppData\\Local\\Programs\\nodejs\\node.exe",
+      "runtimeArgs": ["serve.mjs", "4478"],
+      "port": 4478
+    }
+  ]
+}

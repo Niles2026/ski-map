@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-meteoblue-cloud"
+description = "Enables the meteoblue_cloud command without any pre-configured scope."
+commands.allow = ["meteoblue_cloud"]
+
+[[permission]]
+identifier = "deny-meteoblue-cloud"
+description = "Denies the meteoblue_cloud command without any pre-configured scope."
+commands.deny = ["meteoblue_cloud"]

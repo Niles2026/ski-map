@@ -1,0 +1,7 @@
+{
+  "identifier": "meteogram-capture",
+  "description": "The meteoblue meteogram page (in the app's meteogram window) hands the map its cloud-by-height data; nothing else.",
+  "windows": ["meteogram"],
+  "remote": { "urls": ["https://www.meteoblue.com/*"] },
+  "permissions": ["allow-meteoblue-cloud"]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "ski-map",
+  "private": true,
+  "description": "Washington backcountry ski forecast in a 3D map (Windows app: app/)",
+  "scripts": {
+    "serve": "node serve.mjs 4478",
+    "routes": "node routes.mjs",
+    "build": "cd app && tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.6"
+  }
+}

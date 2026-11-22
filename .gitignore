@@ -1,0 +1,7 @@
+# Runs baked from the CalTopo map and Documents\Ski routes (node routes.mjs): onX-derived, kept local
+routes.js
+# Build output
+node_modules/
+app/dist/
+app/src-tauri/target/
+app/src-tauri/gen/

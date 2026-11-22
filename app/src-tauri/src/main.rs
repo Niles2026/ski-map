@@ -1,0 +1,302 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Ski Map: the Washington backcountry ski forecast in a 3D map (wallpaper/ski/map.html), with a tray icon (Open,
+//! Settings, Start with Windows, Quit), the meteoblue meteogram window, and the local lidar / wind data server.
+//! (Split out of Job Map Wallpaper, 22 Nov 2026: a separate project.)
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+/// In the meteogram window: meteoblue's cookie-consent dialog (Google Funding Choices) and other cover-the-page popups
+/// are hidden, unanswered (so nothing is consented to), and the page stays scrollable. Re-applied as the page changes.
+const HIDE_POPUPS: &str = r#"(() => {
+  const css = '.fc-consent-root,.fc-dialog-overlay,.fc-ab-root,[id^="sp_message_container"],#onetrust-consent-sdk,.qc-cmp2-container,.tp-modal,.tp-backdrop{display:none!important}html,body{overflow:auto!important;position:static!important}';
+  const put = () => { if (!document.getElementById('no-popups')) { const s = document.createElement('style'); s.id = 'no-popups'; s.textContent = css; (document.head || document.documentElement).appendChild(s); } };
+  put(); new MutationObserver(put).observe(document.documentElement, { childList: true, subtree: true });
+})();"#;
+
+/// Also in the meteogram window: once the page's chart is drawn, its cloud cover by height (hourly, 5 days) is read
+/// from the chart and handed to the map (meteoblue_cloud): the one page you opened, nothing fetched besides it.
+const CAPTURE: &str = r#"(() => {
+  if (location.hostname !== 'www.meteoblue.com' || !/meteogramweb\//.test(location.pathname)) return;
+  const m = location.pathname.match(/(-?\d+(?:\.\d+)?)N(-?\d+(?:\.\d+)?)E(-?\d+)/); if (!m) return;
+  const t0 = Date.now();
+  const tick = () => {
+    const el = document.querySelector('[data-highcharts-chart] svg g.highcharts-series-7 rect');
+    const ch = el && el.point && el.point.series && el.point.series.chart;
+    const s = ch && ch.series.find((x) => x.type === 'contour');
+    if (!s) { if (Date.now() - t0 < 60000) setTimeout(tick, 500); return; }
+    const d = s.options.data, xs = [...new Set(d.map((p) => p.x))].sort((a, b) => a - b), ys = [...new Set(d.map((p) => p.y))].sort((a, b) => b - a);
+    const M = ys.map(() => new Array(xs.length).fill('a')), km = ys.map(() => null);
+    d.forEach((p) => { const r = ys.indexOf(p.y); M[r][xs.indexOf(p.x)] = String.fromCharCode(97 + Math.max(0, Math.min(20, Math.round(p.value / 5)))); if (km[r] == null) km[r] = parseFloat(String(p.custom && p.custom.name).split(':')[1]); });
+    const t0s = String(d[0].name || '').replace(' ', 'T');
+    // meteoblue's own update time (local, on the chart: "Last update: YYYY-MM-DD HH:MM"), kept with the capture.
+    const um = (document.querySelector('[data-highcharts-chart] svg') || document.body).textContent.match(/Last update: (\d{4}-\d\d-\d\d \d\d:\d\d)/);
+    // Its precipitation too (rain + showers, mm per hour, same hours), for the map's forecast confidence.
+    const pmm = new Array(xs.length).fill(0);
+    for (const ps of ch.series.filter((x) => /^(Precipitation|Showers)$/.test(x.name))) {
+      const k = /inch/i.test((ps.yAxis && ps.yAxis.options.title && ps.yAxis.options.title.text) || '') ? 25.4 : 1;
+      for (const p of ps.options.data || []) { const i = Math.round((p.x - xs[0]) / 3600e3); if (i >= 0 && i < pmm.length && p.y > 0) pmm[i] += p.y * k; }
+    }
+    window.__TAURI_INTERNALS__.invoke('meteoblue_cloud', { cap: { lat: +m[1], lon: +m[2], elev: +m[3], t0: t0s, km, rows: M.map((r) => r.join('')), pmm: pmm.map((v) => Math.round(v * 100) / 100), upd: um ? um[1] : '' } }).catch(() => {});
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tick); else tick();
+})();"#;
+
+/// The cloud data the meteogram page hands over (CAPTURE): cover by height, rows from the bottom level up, one letter
+/// per hour ('a' + cover / 5 %), from t0 (local time, "YYYY-MM-DDTHH:MM").
+#[derive(serde::Deserialize, serde::Serialize, Clone)]
+struct MbCloud { lat: f64, lon: f64, elev: f64, t0: String, km: Vec<f64>, rows: Vec<String>, #[serde(default)] at: u64, #[serde(default)] pmm: Vec<f64>, #[serde(default)] upd: String }
+
+static CAPTURES: AtomicU64 = AtomicU64::new(0); // (counts captures: the morning run waits on it)
+static MB_AUTO: AtomicBool = AtomicBool::new(false); // the morning run is driving the meteogram window
+static MB_TOUCHED: AtomicBool = AtomicBool::new(false); // and you used the window meanwhile (it got focus)
+fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
+/// Captures are also kept in %USERPROFILE%\Ski map data\meteoblue\captures.json (the last 36 hours, one per spot), so
+/// the map has them even when it wasn't open (it reads them at http://lidar.localhost/meteoblue/captures.json).
+fn captures_file() -> Option<std::path::PathBuf> { std::env::var("USERPROFILE").ok().map(|h| std::path::PathBuf::from(h).join("Ski map data").join("meteoblue").join("captures.json")) }
+fn load_captures() -> Vec<MbCloud> { captures_file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+fn near_km(a: &MbCloud, lat: f64, lon: f64) -> f64 { ((a.lat - lat).powi(2) + ((a.lon - lon) * (lat.to_radians().cos())).powi(2)).sqrt() * 111.2 }
+
+/// Checked (size, letters, a place in range), saved, and passed to the ski map, which uses it for the cloud around there.
+#[tauri::command]
+fn meteoblue_cloud(app: tauri::AppHandle, webview: tauri::Webview, mut cap: MbCloud) {
+    if webview.label() != "meteogram" { return; }
+    let ok = (1..=60).contains(&cap.rows.len()) && cap.km.len() == cap.rows.len()
+        && cap.rows.iter().all(|r| (24..=400).contains(&r.len()) && r.bytes().all(|b| (b'a'..=b'u').contains(&b)))
+        && (-90.0..=90.0).contains(&cap.lat) && (-180.0..=180.0).contains(&cap.lon) && cap.km.iter().all(|k| k.is_finite())
+        && cap.t0.len() == 16 && cap.t0.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'T' || b == b':')
+        && cap.pmm.len() <= 400 && cap.pmm.iter().all(|v| v.is_finite() && (0.0..=200.0).contains(v))
+        && cap.upd.len() <= 16 && cap.upd.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b' ' || b == b':');
+    if !ok { return; }
+    cap.at = now_ms();
+    let mut all: Vec<MbCloud> = load_captures().into_iter().filter(|c| cap.at.saturating_sub(c.at) < 36 * 3600_000 && near_km(c, cap.lat, cap.lon) > 3.0).collect();
+    all.push(cap.clone());
+    if let (Some(f), Ok(s)) = (captures_file(), serde_json::to_vec(&all)) { let _ = std::fs::create_dir_all(f.parent().unwrap()); let _ = std::fs::write(f, s); }
+    CAPTURES.fetch_add(1, Ordering::SeqCst);
+    let _ = app.emit_to("ski-map", "mb-cloud", cap);
+}
+
+/// The main ski zones (as the map's MB button): name, lat, lon, height (m).
+const MB_ZONES: [(&str, f64, f64, i32); 9] = [("Mt Baker", 48.857, -121.665, 1300), ("Washington Pass", 48.525, -120.654, 1670), ("Stevens Pass", 47.745, -121.089, 1240),
+    ("Snoqualmie Pass", 47.424, -121.413, 920), ("Crystal", 46.935, -121.475, 2000), ("Paradise", 46.786, -121.735, 1650),
+    ("White Pass", 46.638, -121.391, 1370), ("Mission Ridge", 47.293, -120.399, 1700), ("Hurricane Ridge", 47.970, -123.497, 1600)];
+
+/// Each morning (the first check from 5:30 am to noon, local time, once a day: a "mb-morning" marker holds the date),
+/// the zones' meteograms are opened in turn in the meteogram window, without taking focus, a few seconds apart; zones
+/// read in the last 6 hours are skipped, and a zone whose page doesn't give its chart within 45 s is passed over (no
+/// retries). Then, if you haven't used the window in the meantime, it closes itself a minute later.
+/// MB_MORNING_NOW=1 in the environment runs it right away (a test).
+fn morning_runner(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let force = std::env::var("MB_MORNING_NOW").is_ok();
+        std::thread::sleep(Duration::from_secs(if force { 10 } else { 90 }));
+        loop {
+            let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+            let today = format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay); let mins = t.wHour as u32 * 60 + t.wMinute as u32;
+            let marker = app.path().app_config_dir().ok().map(|d| d.join("mb-morning"));
+            let done = marker.as_ref().and_then(|m| std::fs::read_to_string(m).ok()).map(|s| s.trim() == today).unwrap_or(false);
+            let busy = app.get_webview_window("meteogram").is_some(); // (you have it open: not now)
+            if (force || (!done && (330..720).contains(&mins))) && !busy {
+                if let Some(m) = &marker { let _ = std::fs::create_dir_all(m.parent().unwrap()); let _ = std::fs::write(m, &today); }
+                run_zones(&app);
+                if force { return; }
+            }
+            std::thread::sleep(Duration::from_secs(600));
+        }
+    });
+}
+fn run_zones(app: &tauri::AppHandle) {
+    let have = load_captures(); let now = now_ms();
+    let todo: Vec<_> = MB_ZONES.iter().filter(|(_, la, lo, _)| !have.iter().any(|c| near_km(c, *la, *lo) < 3.0 && now.saturating_sub(c.at) < 6 * 3600_000)).collect();
+    if todo.is_empty() { return; }
+    MB_TOUCHED.store(false, Ordering::SeqCst); MB_AUTO.store(true, Ordering::SeqCst);
+    let mut got = 0;
+    for (k, (_, la, lo, e)) in todo.iter().enumerate() {
+        if MB_TOUCHED.load(Ordering::SeqCst) { break; } // (you've taken the window over: the run stops)
+        let Ok(url) = format!("https://www.meteoblue.com/en/weather/forecast/meteogramweb/{la:.3}N{lo:.3}E{e}").parse::<tauri::Url>() else { continue };
+        let n0 = CAPTURES.load(Ordering::SeqCst);
+        match app.get_webview_window("meteogram") {
+            Some(w) => { let _ = w.navigate(url); }
+            None if k == 0 => {
+                // (built from this background thread: Tauri hands it to the main thread itself; building it on the
+                // main thread from here can deadlock on Windows)
+                let r = WebviewWindowBuilder::new(app, "meteogram", WebviewUrl::External(url))
+                    .initialization_script(HIDE_POPUPS).initialization_script(CAPTURE)
+                    .title("Meteogram (morning update)").inner_size(1180.0, 900.0).min_inner_size(600.0, 400.0)
+                    .focused(false).build();
+                if r.is_err() { break; }
+            }
+            None => break, // (you closed it: the run stops)
+        }
+        let t0 = std::time::Instant::now();
+        while CAPTURES.load(Ordering::SeqCst) == n0 && t0.elapsed() < Duration::from_secs(45) { std::thread::sleep(Duration::from_millis(500)); }
+        if CAPTURES.load(Ordering::SeqCst) != n0 { got += 1; }
+        std::thread::sleep(Duration::from_millis(3000 + (now_ms() % 3000)));
+    }
+    MB_AUTO.store(false, Ordering::SeqCst);
+    // (a line per run in the config folder's mb-morning.log: when, and how many zones came in)
+    if let Ok(d) = app.path().app_config_dir() { use std::io::Write; if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join("mb-morning.log")) { let _ = writeln!(f, "{} ms: {} of {} zones", now_ms(), got, todo.len()); } }
+    std::thread::sleep(Duration::from_secs(60));
+    if !MB_TOUCHED.load(Ordering::SeqCst) { if let Some(w) = app.get_webview_window("meteogram") { let _ = w.close(); } }
+}
+
+/// The ski map's meteoblue meteogram link: opened in a window of the app (one, reused: a later click shows the new
+/// place in it). meteoblue pages only. (Async: creating a window from a synchronous command can deadlock on Windows.)
+#[tauri::command]
+async fn open_meteoblue(app: tauri::AppHandle, url: String) {
+    let ok = url.starts_with("https://www.meteoblue.com/") && url.chars().all(|c| c.is_ascii_alphanumeric() || "/:.-_".contains(c));
+    let Ok(parsed) = url.parse::<tauri::Url>() else { return };
+    if !ok { return; }
+    if let Some(w) = app.get_webview_window("meteogram") {
+        let _ = w.navigate(parsed);
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    } else {
+        let _ = WebviewWindowBuilder::new(&app, "meteogram", WebviewUrl::External(parsed))
+            .initialization_script(HIDE_POPUPS)
+            .initialization_script(CAPTURE)
+            .title("Meteogram")
+            .inner_size(1180.0, 900.0)
+            .min_inner_size(600.0, 400.0)
+            .center()
+            .build();
+    }
+}
+
+/// The ski map window: a normal window with the zoomable map, brought forward if it's already open. While it's
+/// open, a "map-open" marker sits in the config folder, so a restart that didn't close it first (an update kills the
+/// app) opens it again; closing the map, or Quit, removes the marker.
+fn open_ski_map(app: &tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window("ski-map") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    } else {
+        let _ = WebviewWindowBuilder::new(app, "ski-map", WebviewUrl::App("map.html".into()))
+            .title("Ski Map")
+            .inner_size(1500.0, 950.0)
+            .min_inner_size(800.0, 500.0)
+            .center()
+            .build();
+    }
+    if let Ok(dir) = app.path().app_config_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("map-open"), b"");
+    }
+}
+
+/// --demo: the ski map at 1600×900 (for a 16:9 recording), then its 45-second tour (map.html skiDemo; it waits for
+/// the map to load).
+fn start_demo(app: &tauri::AppHandle) {
+    open_ski_map(app);
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        if let Some(w) = app2.get_webview_window("ski-map") {
+            let _ = w.set_size(tauri::LogicalSize::new(1600.0, 900.0));
+            let _ = w.center();
+            let _ = w.set_always_on_top(true); // (on top while the tour plays: a screen recording sees it whole)
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = w.emit("ski-demo", ());
+            std::thread::sleep(Duration::from_secs(200));
+            let _ = w.set_always_on_top(false);
+        }
+    });
+}
+
+/// The settings panel in the map: the map opened (or brought forward), then told to show it (after a moment, so a map
+/// that's just starting has its listener in place).
+fn open_settings(app: &tauri::AppHandle) {
+    let fresh = app.get_webview_window("ski-map").is_none();
+    open_ski_map(app);
+    let app2 = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(if fresh { 2500 } else { 50 }));
+        let _ = app2.emit_to("ski-map", "open-settings", ());
+    });
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![open_meteoblue, meteoblue_cloud])
+        // A second start (the desktop shortcut while the app runs in the tray): the map opens in this one.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if args.iter().any(|a| a == "--demo") { start_demo(app); } else { open_ski_map(app); }
+        }))
+        .on_window_event(|window, event| {
+            // The meteogram window getting focus during or after a morning run: you're using it (it stays open).
+            if window.label() == "meteogram" && matches!(event, tauri::WindowEvent::Focused(true)) { MB_TOUCHED.store(true, Ordering::SeqCst); }
+            if window.label() == "ski-map" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Ok(dir) = window.app_handle().path().app_config_dir() { let _ = std::fs::remove_file(dir.join("map-open")); }
+            }
+        })
+        // Start with Windows starts it in the tray (--tray): no map until you open it (or it was open at shutdown).
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--tray"])))
+        // The map's preloaded lidar tiles (wallpaper/ski/lidar-preload.mjs), from %USERPROFILE%\Ski map data\lidar,
+        // at http://lidar.localhost/{z}/{x}/{y}.png (404 when a tile isn't there: the map then asks USGS).
+        .register_uri_scheme_protocol("lidar", |_ctx, req| {
+            let path = req.uri().path().trim_start_matches('/').to_string();
+            let safe = !path.is_empty() && !path.contains("..") && path.chars().all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '.' || c == '-' || c == '_');
+            let res = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
+            // wind/… : the WindNinja grids (wallpaper/ski/windninja.mjs); meteoblue/captures.json: the meteogram captures; anything else: lidar tiles.
+            let file = std::env::var("USERPROFILE").ok().filter(|_| safe).map(|h| {
+                let base = std::path::PathBuf::from(h).join("Ski map data");
+                if path.starts_with("wind/") || path == "meteoblue/captures.json" { base.join(&path) } else { base.join("lidar").join(&path) }
+            });
+            match file.and_then(|f| std::fs::read(f).ok()) {
+                Some(bytes) => res.status(200).header("Content-Type", if path.ends_with(".png") { "image/png" } else if path.ends_with(".json") { "application/json" } else { "application/octet-stream" }).body(bytes).unwrap(),
+                None => res.status(404).body(Vec::new()).unwrap(),
+            }
+        })
+        .setup(|app| {
+            morning_runner(app.handle().clone());
+
+            // The map at start: always, unless started with Windows into the tray (--tray), and then only if it was
+            // open when the app last stopped without closing it (an update).
+            let reopen = app.path().app_config_dir()?.join("map-open").exists();
+            let tray_only = std::env::args().any(|a| a == "--tray");
+            if std::env::args().any(|a| a == "--demo") { start_demo(app.handle()); }
+            else if !tray_only || reopen { open_ski_map(app.handle()); }
+
+            let open_item = MenuItem::with_id(app, "open", "Open Ski Map", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+            let autostart = CheckMenuItem::with_id(app, "autostart", "Start with Windows", true, app.autolaunch().is_enabled().unwrap_or(false), None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_item, &settings_item, &PredefinedMenuItem::separator(app)?, &autostart, &PredefinedMenuItem::separator(app)?, &quit])?;
+            let autostart2 = autostart.clone();
+            TrayIconBuilder::with_id("tray")
+                .icon(app.default_window_icon().unwrap().clone())
+                .tooltip("Ski Map")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(|tray, ev| {
+                    if let tauri::tray::TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, button_state: tauri::tray::MouseButtonState::Up, .. } = ev { open_ski_map(tray.app_handle()); }
+                })
+                .on_menu_event(move |app, ev| match ev.id().as_ref() {
+                    "open" => open_ski_map(app),
+                    "settings" => open_settings(app),
+                    "autostart" => {
+                        let al = app.autolaunch();
+                        let on = al.is_enabled().unwrap_or(false);
+                        let _ = if on { al.disable() } else { al.enable() };
+                        let _ = autostart2.set_checked(al.is_enabled().unwrap_or(!on));
+                    }
+                    "quit" => {
+                        // Quit on purpose: the map doesn't come back on the next start.
+                        if let Ok(dir) = app.path().app_config_dir() { let _ = std::fs::remove_file(dir.join("map-open")); }
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .build(app)?;
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while starting Ski Map");
+    // Closing the map leaves the app in the tray (for the morning meteoblue update); Quit ends it.
+    app.run(|_, ev| { if let tauri::RunEvent::ExitRequested { code: None, api, .. } = ev { api.prevent_exit(); } });
+}

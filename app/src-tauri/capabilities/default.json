@@ -1,0 +1,5 @@
+{
+  "identifier": "default",
+  "windows": ["ski-map"],
+  "permissions": ["core:default", "allow-open-meteoblue"]
+}
