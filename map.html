@@ -442,6 +442,24 @@ async function elevation(c) {
   parts.forEach((P, q) => { const ox = (q & 1) * 256, oy = (q >> 1) * 256; for (let r = 0; r < 256; r++) E.set(P.subarray(r * 256, (r + 1) * 256), (oy + r) * N + ox); });
   return { E, N, z: c.z + 1 };
 }
+// The same grid with a margin of P cells from the neighbouring tiles on every side (for work that looks past the
+// tile's edge, so neighbours agree along it). The tile's own data is required; a missing neighbour leaves 0.
+async function elevationPad(c, P) {
+  const deep = c.z < 15, z = deep ? c.z + 1 : c.z, n = deep ? 2 : 1, N = 256 * n, NP = N + 2 * P, E = new Float32Array(NP * NP);
+  const m = Math.ceil(P / 256), lim = 2 ** z, jobs = [];
+  for (let j = -m; j < n + m; j++) for (let i = -m; i < n + m; i++) {
+    const ty = c.y * n + j; if (ty < 0 || ty >= lim) continue;
+    const own = i >= 0 && i < n && j >= 0 && j < n, ox = i * 256 + P, oy = j * 256 + P;
+    const put = (T) => {
+      const a = Math.max(0, -ox), b = Math.min(256, NP - ox); if (b <= a) return;
+      for (let r = 0; r < 256; r++) { const yy = oy + r; if (yy >= 0 && yy < NP) E.set(T.subarray(r * 256 + a, r * 256 + b), yy * NP + ox + a); }
+    };
+    const p = terrarium(z, ((c.x * n + i) % lim + lim) % lim, ty).then(put);
+    jobs.push(own ? p : p.catch(() => {}));
+  }
+  await Promise.all(jobs);
+  return { E, N, P, z };
+}
 const tile2lat = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) / D2R;
 const tile2lon = (x, z) => x / 2 ** z * 360 - 180;
 const merc = (x, y, z) => { const n = 2 ** z, s = WORLD / n; return [x * s - WORLD / 2, WORLD / 2 - (y + 1) * s, (x + 1) * s - WORLD / 2, WORLD / 2 - y * s]; };
@@ -663,9 +681,11 @@ function ringHas(lon, lat, ring) { let c = false; for (let i = 0, j = ring.lengt
 // within ~500 m, a running max over the tile) and above treeline; windward slopes lose it. Purple, deeper the more
 // lands (~0.5″ to 6″+); scoured windward slopes a faint cyan.
 function loadCore(job) {
-  const { c, E, N } = job, px = new Uint8ClampedArray(N * N * 4);
+  // E is padded by P cells on every side (from the neighbouring tiles), so crests and slopes along the edge match theirs.
+  const { c, E: EP, N, P } = job, px = new Uint8ClampedArray(N * N * 4);
   if (!MOV) return px;
-  const lat0 = tile2lat(c.y + 0.5, c.z), cell = WORLD * Math.cos(lat0 * D2R) / (N * 2 ** c.z), R = Math.max(2, Math.round(500 / cell));
+  const lat0 = tile2lat(c.y + 0.5, c.z), cell = WORLD * Math.cos(lat0 * D2R) / (N * 2 ** c.z), R = Math.min(P, Math.max(2, Math.round(500 / cell)));
+  const NP = N + 2 * P;
   // Running max over a (2R+1)² square (van Herk: rows, then columns).
   const runMax = (src, dst, len, stride, count, step) => {
     const g = new Float32Array(len), h = new Float32Array(len), w = 2 * R + 1;
@@ -676,33 +696,43 @@ function loadCore(job) {
       for (let i = 0; i < len; i++) { const a = Math.max(0, i - R), b = Math.min(len - 1, i + R); dst[k * step + i * stride] = Math.max(h[a], g[b]); }
     }
   };
-  const T = new Float32Array(N * N), M = new Float32Array(N * N);
-  runMax(E, T, N, 1, N, N); runMax(T, M, N, N, N, 1);
+  const T = new Float32Array(NP * NP), M = new Float32Array(NP * NP);
+  runMax(EP, T, NP, 1, NP, NP); runMax(T, M, NP, NP, NP, 1);
+  // The moved snow per level (amount, amount × speed, and its direction as a vector) at the corners of a fixed
+  // ~150 m lat/lon lattice, blended bilinearly between them: smooth, and the same lattice in every tile.
+  const DLAT = 0.0015, DLON = 0.002, Wc = new Map();
+  const corner = (jq, iq) => {
+    const key = jq * 1e6 + iq; let A = Wc.get(key); if (A) return A;
+    A = new Float32Array(NL * 4);
+    for (const [p, w] of gridW(jq * DLAT, iq * DLON)) {
+      if (!w) continue;
+      for (let ll = 0; ll < NL; ll++) { const o = p * NL + ll, mv = MOV[o] / 10 * w; if (!mv) continue; const d = WDIR[o] / 255 * 2 * Math.PI; A[ll * 4] += mv; A[ll * 4 + 1] += MSPD[o] * mv; A[ll * 4 + 2] += Math.sin(d) * mv; A[ll * 4 + 3] += Math.cos(d) * mv; }
+    }
+    Wc.set(key, A); return A;
+  };
   for (let r = 0; r < N; r++) {
-    const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cl = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
-    const rm = Math.max(0, r - 1), rp = Math.min(N - 1, r + 1);
-    let W = null, wLon = -999;
+    const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cl = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z), row = (r + P) * NP + P;
+    const fj = lat / DLAT, j0 = Math.floor(fj), v = fj - j0;
     for (let k = 0; k < N; k++) {
-      const km = Math.max(0, k - 1), kp = Math.min(N - 1, k + 1), e = E[r * N + k];
-      const gx = (E[r * N + kp] - E[r * N + km]) / ((kp - km) * cl), gy = (E[rp * N + k] - E[rm * N + k]) / ((rp - rm) * cl);
+      const i0 = row + k, e = EP[i0];
+      const gx = (EP[i0 + 1] - EP[i0 - 1]) / (2 * cl), gy = (EP[i0 + NP] - EP[i0 - NP]) / (2 * cl);
       const sl = Math.atan(Math.hypot(gx, gy)) / D2R; if (sl < 20 || sl > 60) continue;
-      const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
-      if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
+      const fi = tile2lon(c.x + (k + 0.5) / N, c.z) / DLON, q0 = Math.floor(fi), u = fi - q0;
       const ft = e / FT, fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l;
-      let moved = 0, du = 0, dv = 0, us = 0;
-      for (const [p, w] of W) {
-        if (!w) continue;
-        for (const [ll, lw] of [[l, 1 - wl], [l + 1, wl]]) { const o = p * NL + ll, mv = MOV[o] / 10 * w * lw; if (!mv) continue; moved += mv; us += MSPD[o] * mv; const d = WDIR[o] / 255 * 2 * Math.PI; du += Math.sin(d) * mv; dv += Math.cos(d) * mv; }
+      let moved = 0, us = 0, du = 0, dv = 0;
+      for (const [A, w] of [[corner(j0, q0), (1 - u) * (1 - v)], [corner(j0, q0 + 1), u * (1 - v)], [corner(j0 + 1, q0), (1 - u) * v], [corner(j0 + 1, q0 + 1), u * v]]) {
+        const a = l * 4, b = a + 4, w0 = w * (1 - wl), w1 = w * wl;
+        moved += A[a] * w0 + A[b] * w1; us += A[a + 1] * w0 + A[b + 1] * w1; du += A[a + 2] * w0 + A[b + 2] * w1; dv += A[a + 3] * w0 + A[b + 3] * w1;
       }
       if (moved < 0.3) continue;
       const az = (Math.atan2(-gx, gy) / D2R + 360) % 360, from = (Math.atan2(du, dv) / D2R + 360) % 360;
-      const facing = Math.abs((((az - from) % 360) + 540) % 360 - 180), drop = M[r * N + k] - e, U = us / moved;
+      const facing = Math.abs((((az - from) % 360) + 540) % 360 - 180), drop = M[i0] - e, U = us / moved;
       // (as model.js exposureOf: the stronger the wind, the further below the crest it drops the snow, and the less it keeps)
       const trees = ft < 4500 ? 0.35 : ft < 5500 ? 0.35 + 0.65 * (ft - 4500) / 1000 : 1, ex = Math.max(0, U - 30);
       const expo = trees * Math.max(0.1, Math.exp(-(((drop - (30 + 3 * ex)) / (80 + 1.5 * ex)) ** 2))) * clamp(1 - Math.max(0, U - 60) / 80, 0.35, 1);
       const lee = facing > 120 ? 1 : facing > 60 ? (facing - 60) / 60 * 0.6 : 0, load = moved * expo * lee, scour = facing < 60 ? moved * trees * clamp(1 - drop / 400, 0.3, 1) : 0;
       const o = (r * N + k) * 4;
-      if (load >= 0.5) { const a = sstep(0.5, 6, load); px[o] = 150 + 60 * a; px[o + 1] = 70 - 30 * a; px[o + 2] = 255; px[o + 3] = 70 + 170 * a; }
+      if (load >= 0.3) { const a = sstep(0.5, 6, load); px[o] = 150 + 60 * a; px[o + 1] = 70 - 30 * a; px[o + 2] = 255; px[o + 3] = (70 + 170 * a) * sstep(0.3, 0.7, load); } // (faded in at the edge, no hard rim)
       else if (scour >= 1) { px[o] = 150; px[o + 1] = 225; px[o + 2] = 255; px[o + 3] = 40 + 50 * sstep(1, 6, scour); }
     }
   }
@@ -941,8 +971,9 @@ maplibregl.addProtocol('cloud', (p, ac) => cachedData(p.url, () => cloudTile(til
 // load:// wind loading today (see loadCore).
 async function loadTile(c, iso, ac, bg = false) {
   if (!FORCING) return encode(new Uint8ClampedArray(256 * 256 * 4), 256, 'png');
-  const sk = stateFor(iso).key, t = await elevation(c); gone(ac);
-  return runJob({ kind: 'load', sk, c, E: t.E, N: t.N }, null, bg);
+  const N = c.z < 15 ? 512 : 256, cell = WORLD * Math.cos(tile2lat(c.y + 0.5, c.z) * D2R) / (N * 2 ** c.z);
+  const sk = stateFor(iso).key, t = await elevationPad(c, Math.min(256, Math.max(2, Math.round(500 / cell)) + 1)); gone(ac);
+  return runJob({ kind: 'load', sk, c, E: t.E, N: t.N, P: t.P }, null, bg);
 }
 maplibregl.addProtocol('load', (p, ac) => cachedData(p.url, () => loadTile(tileOf(p.url, 'load'), urlDay(p.url), ac)));
 maplibregl.addProtocol('avy', (p, ac) => cachedData(p.url, () => avyTile(tileOf(p.url, 'avy'), urlDay(p.url), ac)));
@@ -2122,7 +2153,7 @@ function selectRun(r) {
     const T = clamp(total / 40, 15, 60) * 1000, t0 = performance.now(); // ~40 m of run a second
     const step = (now) => {
       if (tour !== tok) return;
-      const t = Math.min(1, (now - t0) / T), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+      const t = Math.min(1, (now - t0) / T), a = 0.12, e = t < a ? t * t / (2 * a * (1 - a)) : t > 1 - a ? 1 - (1 - t) ** 2 / (2 * a * (1 - a)) : (t - a / 2) / (1 - a); // a steady pace, eased only at the ends
       map._elevationFreeze = false; // MapLibre 4 can leave the flight's frozen ground height behind: the view then aims under the mountain
       flyD = e * total;
       camBusy = now; map.jumpTo({ center: smooth(e * total), bearing: b0 + 40 * e, pitch: 62, zoom });
@@ -2758,9 +2789,9 @@ setDay(day);
 loadForcing((F) => { FORCING_RAW = F; FORCING = adjustForcing(F); setDay(day); if (H48.size) computeStationK(); }).catch((e) => status(`FORECAST FAILED: ${e.message}`));
 window.skiMap = { map, selectRun, clearRun, ROUTES, AVY };
 // ---------- A 2-minute demo tour, for recording (the app starts it with --demo). One journey round Rainier, done the
-// way you'd use the map: a cursor moves to each thing and clicks it (a ripple shows the click) - the best day, its
-// card (the run flown), the avalanche view with the wind, a peak searched, the light on a cloudy day, a spot's
-// charts - then a long, slow pull back. Camera moves are slow and joined up; every wait has a time limit; a newer
+// way you'd use the map: a cursor moves to each thing and clicks it (a ripple shows the click) - a day, a long run on
+// Rainier (flown), a peak searched, the avalanche view with the wind (the camera still), the light on a cloudy day, a
+// spot's charts - then a long, slow pull back. Camera moves are slow and joined up; every wait has a time limit; a newer
 // tour stops this one.
 let demoTok = null;
 async function skiDemo() {
@@ -2795,10 +2826,15 @@ async function skiDemo() {
   fade.style.transition = 'none'; fade.style.opacity = '1'; cur.style.display = 'none';
   if (!ready) await new Promise((r) => map.once('load', r));
   popup.remove(); clearRun(); document.querySelector('#find input')?.blur();
-  // The days: the best near Rainier (its best run within 40 km), and the cloudiest at Paradise for the light.
-  const scoreOf = (iso) => { const keep = day; setDay(iso); const b = bestShown; setDay(keep); return b ? { iso, q: b.s.q, r: b.r } : null; };
-  const opts = DAYS.map(scoreOf).filter(Boolean);
-  const goodDay = (opts.filter((o) => near(o.r, 40) && !(o.q < STAY_Q)).sort((a, b) => b.q - a.q)[0] ?? opts.sort((a, b) => b.q - a.q)[0])?.iso ?? DAYS[0];
+  // The run and its day: a long line on Rainier (5–10 km and 3,000 ft or more: its fly-by follows it at a steady
+  // pace for ~20 s) on the day it scores best; and the cloudiest other day at Paradise, for the light.
+  const lenKm = (r) => { const P = rco(r); let t = 0; for (let i = 1; i < P.length; i++) t += kmBetween(P[i - 1][1], P[i - 1][0], P[i][1], P[i][0]); return t; };
+  const cands = ROUTES.filter((r) => r.kind === 'down' && near(r, 20) && r.zt - r.zb >= 3000 * FT && !/ridge|cleaver|couloir/i.test(r.name) && lenKm(r) >= 5 && lenKm(r) <= 10);
+  let pickR = null, goodDay = DAYS[0];
+  { const keep = day; let bq = -1;
+    for (const iso of DAYS) { setDay(iso); for (const r of cands) { const q = runScore(r, iso)?.q ?? 0; if (q > bq) { bq = q; pickR = r; goodDay = iso; } } }
+    setDay(keep); }
+  pickR ??= ROUTES.find((r) => /muir snowfield/i.test(r.name));
   const pW = gridW(46.786, -121.735), pP = pW.reduce((a, b) => (b[1] > a[1] ? b : a))[0], PF = FORCING[pP];
   const cloudDay = DAYS.filter((d) => d !== goodDay).map((d) => ({ d, c: lightDay(PF, PF.time.indexOf(`${d}T00:00`), 1650)?.inCloud ?? 0 })).sort((a, b) => b.c - a.c)[0]?.d ?? DAYS[1];
   applyView('ski'); setDay(DAYS[0]);
@@ -2810,33 +2846,32 @@ async function skiDemo() {
   await glide({ center: [-121.3, 47.25], zoom: 7.25, pitch: 48, bearing: 6 }, 8500);
 
   if (!alive()) return; window.__demoStep = 'day';
-  // 10–16 s: the best day picked; the map glides to its best run.
+  // 10–16 s: the day picked; the map glides to the run, seen whole from below.
   await clickEl(dayBtn(goodDay), () => setDay(goodDay));
-  const best = bestShown?.r;
-  if (best) { const P = co(best.pts), m = P[P.length >> 1]; await fly({ center: m, zoom: 11.6, pitch: 58, bearing: 25 }, 5200, 1.3); }
+  const RP = rco(pickR), mid = RP[RP.length >> 1];
+  await fly({ center: mid, zoom: 11.9, pitch: 56, bearing: 20 }, 5200, 1.3);
 
   if (!alive()) return; window.__demoStep = 'run';
-  // 16–34 s: its card clicked: the run flown.
-  await clickEl(panel, () => { if (best) selectRun(best); }, 1000);
-  await move(innerWidth * 0.5, innerHeight * 0.62, 1400);
-  await wait(12500); stopTour();
-
-  if (!alive()) return; window.__demoStep = 'avy';
-  // 34–52 s: the avalanche view, with the wind: a slow turn round Rainier's upper mountain.
-  await clickEl(viewBtn('avy'));
-  clearRun(); await move(innerWidth * 0.48, innerHeight * 0.5, 900);
-  await fly({ center: [-121.74, 46.86], zoom: 12.2, pitch: 62, bearing: 60 }, 4500, 1.2);
-  await glide({ bearing: 150, pitch: 66 }, 9000);
+  // 16–40 s: the run's line clicked: its card, and the run flown top to bottom.
+  { const q = map.project(mid); await move(q.x, q.y, 1100); await wait(160); ripple(); await wait(90); selectRun(pickR); }
+  await move(innerWidth * 0.5, innerHeight * 0.78, 1600);
+  { const t0 = Date.now(); await wait(3000); while (alive() && tour && Date.now() - t0 < 30000) await wait(250); } // (to the end of the fly-by)
+  await wait(1500);
 
   if (!alive()) return; window.__demoStep = 'search';
-  // 52–70 s: a peak searched: Little Tahoma, close in, the wind breaking over it.
+  // 40–50 s: a peak searched: Little Tahoma, close in.
   const box = document.querySelector('#find input');
   await clickEl(box, () => box.focus());
   for (const ch of 'little tahoma') { box.value += ch; box.dispatchEvent(new Event('input', { bubbles: true })); await wait(85 + Math.random() * 70); }
   await wait(500); ripple(); box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); box.blur();
   await move(innerWidth * 0.55, innerHeight * 0.45, 1200);
-  await wait(3200);
-  await glide({ bearing: map.getBearing() + 60, pitch: 68 }, 8500);
+  await wait(3000); await idle(4000);
+
+  if (!alive()) return; window.__demoStep = 'avy';
+  // 50–64 s: the avalanche view, with the wind, the camera held still (the streaks pause while the map moves).
+  await clickEl(viewBtn('avy'));
+  await move(innerWidth * 0.62, innerHeight * 0.4, 1400);
+  await wait(12500);
 
   if (!alive()) return; window.__demoStep = 'light';
   // 70–80 s: the light: a cloudy day, the deck round Paradise.
