@@ -406,6 +406,8 @@ function skyOf(F, i0, band) {
   const deck = L.base != null ? lightDay(F, i0, (L.base + L.top) / 2) : null;
   return { base: L.base ?? 0, top: L.top ?? 0, thick: deck ? clamp(deck.inCloud * 1.3, 0, 1) : 0, flat: clamp(1 - L.shadow, 0, 1), L };
 }
+const STAY_Q = 0.1;
+const rateCol = (r) => (r.rating === 'good' ? GREEN : r.rating === 'stay' ? [1.0, 0.45, 0.38] : AMBER); // (coral: CORAL's colour, defined further down)
 function analyse(fc) {
   const day0 = today();
   if (fc[0].time.indexOf(day0 + 'T00:00') < 10) throw new Error('forecast doesn\'t start before ' + day0);
@@ -426,6 +428,20 @@ function analyse(fc) {
     const ranked = [...per].sort((a, b) => b.score - a.score);
     let feat = ranked[0];
     if (d > 0 && days[d - 1].feat.A === feat.A && ranked[1] && ranked[1].score >= feat.score * 0.85) feat = ranked[1];
+    // Some days the answer is not to go: even the best region scores under 10 (of 100). Why, across the regions'
+    // best bands: rain (in the band, or lower down), no new snow, poor visibility, strong wind.
+    if (ranked[0].score < STAY_Q) {
+      const n = per.length, cnt = (f) => per.filter(f).length > n / 2, why = [];
+      const lines = per.map((p) => p.band.daySnowLine).filter((x) => x > 0).sort((a, b) => a - b), med = lines[lines.length >> 1];
+      const line = med ? ` UP TO ~${(Math.round(med / FT / 500) * 500).toLocaleString('en-US')} FT` : '';
+      if (cnt((p) => p.band.rain > 2)) why.push(`RAIN${line}`); else if (cnt((p) => p.bands.some((b) => b.rain > 2))) why.push(`RAIN ON THE LOWER SLOPES${line}`);
+      if (cnt((p) => p.stormIn < 1 && p.depthIn < 1)) why.push('NO NEW SNOW: FIRM, OLD SNOW');
+      if (cnt((p) => p.sky?.L && p.sky.L.visKm < 2.4)) why.push('POOR VISIBILITY');
+      if (cnt((p) => p.windKmh >= 50)) why.push('STRONG WIND');
+      if (!why.length) why.push('POOR SNOW EVERYWHERE');
+      for (const p of per) if (p.score < STAY_Q) p.rating = 'stay';
+      feat.stay = why;
+    }
     days.push({ date: addDays(day0, d), per, feat });
   }
   return days;
@@ -494,7 +510,7 @@ async function stationAdjust(fc) {
   } catch { return fc; }
 }
 // The saved analysis carries the model's version: a newer model (model.js, forcing.js) means a fresh forecast.
-const MODEL_V = 2; // 2: six humidity levels, low sun dims through low cloud, station-corrected wind (21 Nov 2026)
+const MODEL_V = 3; // 2: six humidity levels, low sun dims through low cloud, station-corrected wind; 3: stay-home days (21 Nov 2026)
 async function refreshForecast() {
   try {
     const fc = await stationAdjust(await fetchForecast());
@@ -625,7 +641,7 @@ function render(cam) {
   // Highlight: which slopes, and the storm front crossing them in the direction the storm moves.
   const cosLat = Math.cos(A.lat * D2R), km = 1000 / cosLat;
   const to = ((r.windFrom ?? 225) + 180) * D2R;
-  gl.uniform3f(U('col'), ...(r.rating === 'good' ? GREEN : AMBER));
+  gl.uniform3f(U('col'), ...(rateCol(r)));
   gl.uniform2f(U('fav'), Math.sin(r.c * D2R), Math.cos(r.c * D2R));
   gl.uniform2f(U('cosw'), r.hw >= 175 ? -2 : Math.cos(r.hw * D2R), r.hw >= 175 ? -3 : Math.cos(Math.min(179.9, r.hw + 25) * D2R));
   gl.uniform2f(U('band'), r.band.lo * FT, r.band.hi * FT); gl.uniform2f(U('slope'), Math.min(r.slope[0], 22), Math.max(r.slope[1], 45));
@@ -680,7 +696,7 @@ function overlay(cam) {
   // Ribbon: one cell per day, coloured by its best region; the current one fills as the day plays.
   const cw = 34 * K, gap = 7 * K, ry = 282 * K, rh = 8 * K;
   DAYS.forEach((d, i) => {
-    const x = x0 + i * (cw + gap), f = d.feat, c = f.rating === 'good' ? GREEN : AMBER, a = f.rating === 'good' ? 0.35 + 0.65 * f.pGood : 0.45;
+    const x = x0 + i * (cw + gap), f = d.feat, c = rateCol(f), a = f.rating === 'good' ? 0.35 + 0.65 * f.pGood : 0.45;
     o2.fillStyle = 'rgba(255,255,255,0.08)'; o2.fillRect(x, ry, cw, rh);
     o2.fillStyle = css(c, a * (i === di ? 1 : 0.7)); o2.fillRect(x, ry, i < di ? cw : i === di ? cw * clamp(tau / DAYLEN, 0, 1) : cw * 0.0, rh);
     if (i > di) { o2.fillStyle = css(c, a * 0.45); o2.fillRect(x, ry, cw, rh); }
@@ -693,13 +709,13 @@ function overlay(cam) {
   const high = clamp((cam.span - 60) / 80, 0, 1);
   if (high > 0) for (const p of D.per) {
     const [x, y] = toScreen(p.A.lat, p.A.lon, cam); if (x < -50 || x > W + 50 || y < -50 || y > H + 50) continue;
-    const isF = p.A === cam.A, c = p.rating === 'good' ? GREEN : AMBER;
+    const isF = p.A === cam.A, c = rateCol(p);
     o2.globalAlpha = high * (isF ? 1 : 0.8);
     o2.fillStyle = css(c, p.rating === 'good' ? 0.5 + 0.5 * p.pGood : 0.55); o2.beginPath(); o2.arc(x, y, (isF ? 6 : 4.5) * K, 0, 7); o2.fill();
     if (isF) { const ph = (tau % 2.4) / 2.4; o2.strokeStyle = css(c, 0.6 * (1 - ph)); o2.lineWidth = 1.5 * K; o2.beginPath(); o2.arc(x, y, (8 + 26 * ph) * K, 0, 7); o2.stroke(); }
     font(600, isF ? 17 : 14, 3); o2.fillStyle = isF ? 'rgba(245,248,252,0.95)' : 'rgba(205,215,230,0.8)'; o2.fillText(p.A.name.toUpperCase(), x + 14 * K, y + 5 * K);
     font(500, 12, 2); o2.fillStyle = css(c, 0.9);
-    o2.fillText(p.rating === 'good' ? `+${fmtIn(p.depthIn)} · ${fmtIn(p.stormIn ?? p.depthIn)} TOTAL · ${p.slr ?? '-'}:1 · ${Math.round(p.pGood * 100)}%` : 'LEAST BAD', x + 14 * K, y + 24 * K);
+    o2.fillText(p.rating === 'good' ? `+${fmtIn(p.depthIn)} · ${fmtIn(p.stormIn ?? p.depthIn)} TOTAL · ${p.slr ?? '-'}:1 · ${Math.round(p.pGood * 100)}%` : p.rating === 'stay' ? 'STAY HOME' : 'LEAST BAD', x + 14 * K, y + 24 * K);
   }
   o2.globalAlpha = 1;
 
@@ -716,7 +732,7 @@ function overlay(cam) {
 const fmtIn = (i) => (i < 1 ? 'TRACE' : `${Math.round(i)}"`);
 function aspectLabel(c, hw) { if (hw >= 100) return 'MOST ASPECTS'; return `${comp(c - hw + 22)}–${comp(c + hw - 22)} ASPECTS`; }
 function callout(cam, al) {
-  const r = cam.F, A = cam.A, c = r.rating === 'good' ? GREEN : AMBER, tau = cam.tau;
+  const r = cam.F, A = cam.A, c = rateCol(r), tau = cam.tau;
   const mark = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS)?.frame?.mark ?? [A.lat, A.lon];
   let [ax, ay] = toScreen(...mark, cam);
   { const sd = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS), z = sd?.frame?.markZ; if (z != null && sd.view) { const [dx, dy] = shiftPx(z, sd.view.href); ax += dx / cam.mpp; ay += dy / cam.mpp; } }
@@ -747,6 +763,7 @@ function callout(cam, al) {
   const snow = [`+${fmtIn(r.depthIn)} IN 24 HR`, r.stormIn >= 1 ? `${fmtIn(r.stormIn)} STORM TOTAL` : '', r.depthIn >= 1 || r.stormIn >= 1 ? `SLR ${r.slr}:1 (${r.dens}%)` : ''];
   const line3 = r.rating === 'good'
     ? [...snow, rsu, r.pGood > 0 ? `${Math.round(r.pGood * 100)}% CHANCE` : ''].filter(Boolean).join('  ·  ')
+    : r.stay ? ['STAY HOME', ...r.stay].join('  ·  ')
     : ['LEAST BAD', ...(r.depthIn >= 1 || r.stormIn >= 1 ? snow : [])].filter(Boolean).join('  ·  ');
   o2.fillText(line3, tx, ty + 102 * K);
   font(400, 16, 2); o2.fillStyle = 'rgba(190,202,218,0.85)';
@@ -766,7 +783,7 @@ function callout(cam, al) {
 const CORAL = [1.0, 0.45, 0.38];
 function drawRoutes(cam, al) {
   const s = dayLayers.get(((cam.day % NDAYS) + NDAYS) % NDAYS); if (!s?.routes?.length) return;
-  const F = cam.F, good = F.rating === 'good' ? GREEN : AMBER, colOf = [null, good, CORAL, AMBER];
+  const F = cam.F, good = rateCol(F), colOf = [null, good, CORAL, AMBER];
   const onMon = (x) => (cam.side > 0.6 ? x > W / 2 + 40 * K && x < W - 40 * K : cam.side < 0.4 ? x > 40 * K && x < W / 2 - 40 * K : x > 0 && x < W);
   o2.save(); o2.globalAlpha = al; o2.lineCap = 'round'; o2.lineJoin = 'round'; o2.shadowBlur = 0;
   const names = [], highs = [];
