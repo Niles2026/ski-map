@@ -1492,7 +1492,6 @@ function card(r, plan, s, head, foot) {
   const stat = (label, value, c) => `<div class="st"><span>${label}</span><b style="color:${c}">${value}</b></div>`;
   let h = `<div class="bh"><span>${head}</span><span class="x" title="${SEL ? 'Close (Esc)' : 'Hide'}">×</span></div>
     <div class="bn">${plan && !plan.fits ? `${TENT(20, '#f1dfb8')} ` : ''}${r.name.toUpperCase()}</div><div class="bs">${SEL ? `${KIND_LABEL[r.kind] ?? 'ROUTE'} · ` : ''}${r.src}${plan?.closed ? ' · <span style="color:#ff9d90">VIA WINTER GATE</span>' : ''}${r.glacier ? ' · <span style="color:#9fd3ff">GLACIER TRAVEL (+1 HR)</span>' : ''}</div>`;
-  if (SEL && r.info) h += `<div class="bi">${r.info}</div>`;
   if (s) {
     const Wr = gridW(s.lat, s.lon), p = Wr.length ? Wr.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : 0; // the point that counts most there
     const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1, sun = sunOf(day, s.lat);
