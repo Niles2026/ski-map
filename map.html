@@ -689,6 +689,7 @@ async function exposureAt(lat, lon) {
 const SNOW_WALK = new Map(); // `p/z/x` -> { i1, add (in), loss (in) }
 function snowWalk(p, z, x = 0) {
   x = Math.round(x * 2) / 2;
+  if (SNOW_WALK.f !== FORCING) { SNOW_WALK.clear(); SNOW_WALK.f = FORCING; } // (a new forecast, or the stations' correction of it: walked afresh)
   const key = `${p}/${Math.round(z / 50) * 50}/${x}`; let w = SNOW_WALK.get(key); if (w) return w;
   const F = FORCING[p], i1 = F ? F.time.indexOf(`${DAYS[0]}T00:00`) : -1; if (i1 < 0) return null;
   const n = F.time.length - i1, add = new Float32Array(n), loss = new Float32Array(n);
@@ -2065,8 +2066,15 @@ function runScore(r, iso) {
   const poor = Math.max(inC, inT, clamp((1.5 - vk) / 1.2, 0, 1)) * (1 - 0.75 * tr), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
   s.q *= (0.8 + 0.2 * Math.max(Math.min(shd, shT), 0.7 * tr)) * (1 - poor * (0.4 + 0.55 * steep));
   // On a storm day, open alpine ground (out of the trees, from ~5,500 ft; in full by ~8,000) is wind, cloud and
-  // loading at once: up to half off, more the more new snow.
-  if (depth >= 4) s.q *= 1 - 0.5 * sstep(4, 12, depth) * (1 - tr) * sstep(5500, 8000, r.zt / FT);
+  // loading at once: up to half off, more the more new snow. How much of that the day still has goes by its own
+  // weather at the top: cloud or poor visibility, or wind (15 km/h light, 40+ full); the fresh load alone (a calm,
+  // clear day after the storm) keeps 30% of it.
+  if (depth >= 4) {
+    const ftT = r.zt / FT, fl = clamp((ftT - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l; let wu = 0, wv = 0, ww = 0;
+    if (WINDU) for (const [p, w] of W) { if (!w) continue; const o = p * NL + l; wu += w * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); wv += w * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl); ww += w; }
+    const wx = Math.max(inT, inC, clamp((1.5 - vk) / 1.2, 0, 1), ww > 0 ? sstep(15, 40, Math.hypot(wu, wv) / ww) : 1);
+    s.q *= 1 - 0.5 * sstep(4, 12, depth) * (1 - tr) * sstep(5500, 8000, ftT) * (0.3 + 0.7 * wx);
+  }
   s.visKm = vk; s.trees = r.trees;
   if (r.slope > 30 && runProblems(r, s, iso).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
   // Enough snow to ski it: NOHRSC's depth along the run (plus the snow forecast by then); bare stretches cut the score.
