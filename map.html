@@ -88,9 +88,14 @@
   #layers:not(.open) .strip button { width: 29px; height: 29px; border: 0; border-top: 1px solid #1c2533; border-radius: 0; background: #0e141e; }
   #layers:not(.open) .strip button.on { background: #c9d6e8; border-top-color: #c9d6e8; }
   #layers:not(.open) .hd { padding: 3px 0 2px; }
-  /* The key: only what's on the map now; what just changed flashes. */
-  #legend.open { pointer-events: auto; background: #0e141ee6; border: 1px solid #1c2533; border-radius: 6px; padding: 6px 10px 8px; text-shadow: none; font-size: 10px; letter-spacing: 1.4px; max-width: 520px; }
-  #legend .kh { font: 600 10px Inter, sans-serif; letter-spacing: 2px; color: #8e9db2; user-select: none; }
+  /* The key: always there, one row along the bottom, only what's on the map now; what just changed flashes. */
+  #keybtn { display: none !important; }
+  #legend, #legend.open { display: flex; align-items: center; bottom: 14px; left: 28px; max-width: calc(100vw - 460px); overflow: hidden; white-space: nowrap; pointer-events: none;
+    background: #0e141ee6; border: 1px solid #1c2533; border-radius: 6px; padding: 5px 4px; text-shadow: none; font: 600 9.5px Inter, sans-serif; letter-spacing: 1.2px; color: #cfd8e6; }
+  #legend div { margin: 0; padding: 0 9px; display: flex; align-items: center; gap: 4px; border-left: 1px solid #1c2533; flex: none; }
+  #legend div.first { border-left: 0; }
+  #legend i { width: 9px; height: 9px; margin: 0 1px 0 4px; border-radius: 2px; flex: none; }
+  #legend div > i:first-child { margin-left: 0; }
   #legend div.off { display: none; }
   #legend div.flash { animation: keyflash 1.8s ease-out; }
   @keyframes keyflash { 0%, 30% { background: #ffd45a33; box-shadow: 0 0 0 3px #ffd45a33; } 100% { background: transparent; box-shadow: none; } }
@@ -133,17 +138,16 @@
 <div id="status"></div>
 <div id="keybtn">KEY</div>
 <div id="legend">
-  <div class="kh" style="margin-top:0">KEY</div>
-  <div data-k="grades"><i style="background:#4deb85"></i>GOOD <i style="background:#ffb048;margin-left:10px"></i>FAIR · SLOPES 22–45°, BY HEIGHT AND ASPECT</div>
-  <div data-k="snow"><i style="background:#dfe6f2"></i>SKIABLE SNOW (≥20″, NOAA)</div>
-  <div data-k="cloud"><i style="background:#8f99a8"></i>LOW CLOUD (9 AM–3 PM) · FLATTENED RELIEF: FLAT LIGHT</div>
+  <div data-k="grades"><i style="background:#4deb85"></i>GOOD <i style="background:#ffb048"></i>FAIR</div>
+  <div data-k="snow"><i style="background:#dfe6f2"></i>SNOW ≥20″</div>
+  <div data-k="cloud"><i style="background:#8f99a8"></i>LOW CLOUD</div>
   <div data-k="avy" id="avyleg"></div>
-  <div data-k="slope" class="slopes" id="slopeleg" style="display:none"><i style="background:#f5dc28"></i>27–29° <i style="background:#fa8c1e"></i>30–34° <i style="background:#eb322d"></i>35–45° <i style="background:#aa5ae6"></i>45°+ SLOPE</div>
-  <div data-k="windload" class="slopes" id="loadleg" style="display:none"><i style="background:#9646ff"></i>WIND-LOADED <i style="background:#d228ff"></i>SLAB LIKELY <i style="background:#96e1ff"></i>SCOURED</div>
+  <div data-k="slope" id="slopeleg"><i style="background:#f5dc28"></i>27° <i style="background:#fa8c1e"></i>30° <i style="background:#eb322d"></i>35° <i style="background:#aa5ae6"></i>45°+</div>
+  <div data-k="windload" id="loadleg"><i style="background:#9646ff"></i>LOADED <i style="background:#d228ff"></i>SLAB <i style="background:#96e1ff"></i>SCOURED</div>
   <div data-k="wind" id="windleg"></div>
   <div data-k="stations" id="stleg"></div>
-  <div data-k="routes"><i style="background:#c9a2ff;height:3px;margin-bottom:3px"></i>DESCENTS · THIN: TRAVERSES, <span style="color:#7fe0d8">CLIMBS</span> · <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#f1dfb8" stroke-width="1.8" style="margin:0 3px -2px 0"><path d="M12 4L2.5 20h19z"/><path d="M12 4v16M9 20l3-6 3 6"/></svg>OVERNIGHT</div>
-  <div data-k="roads"><i style="background:#f1dfb8;height:3px;margin-bottom:3px"></i>ROADS <i style="background:#ff6b5a;height:3px;margin:0 4px 3px 10px"></i>CLOSED FOR WINTER · <span id="passmode"></span></div>
+  <div data-k="routes"><i style="background:#c9a2ff;height:3px;width:14px"></i>RUN <i style="background:#c9a2ff;height:1px;width:14px"></i>TRAVERSE <i style="background:#7fe0d8;height:2px;width:14px"></i>CLIMB <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="#f1dfb8" stroke-width="1.8" style="margin:0 3px -1px 0"><path d="M12 4L2.5 20h19z"/><path d="M12 4v16M9 20l3-6 3 6"/></svg>OVERNIGHT</div>
+  <div data-k="roads"><i style="background:#f1dfb8;height:3px;width:14px"></i>ROAD <i style="background:#ff6b5a;height:3px;width:14px"></i>CLOSED<span id="passmode"></span></div>
 </div>
 <script>
 // Ski map: Washington, any of the next 12 days, graded by the wallpaper's model (model.js) on NBM + HRRR/GFS forcing
@@ -1355,8 +1359,7 @@ wsdotLive();
   const btn = document.getElementById('keybtn'), leg = document.getElementById('legend');
   const open = (v) => { btn.classList.toggle('open', v); leg.classList.toggle('open', v); try { localStorage.setItem('ski-map-key', v ? '1' : ''); } catch { /* fine */ } if (v) setTimeout(() => updateKey()); }; // (after the page's script has run: the key reads layers defined further down)
   btn.onclick = () => { open(!btn.classList.contains('open')); drawPeaks(); };
-  try { if (localStorage.getItem('ski-map-key')) open(true); } catch { /* closed */ }
-  draggable(leg, '.kh', 'legend');
+  open(true); // (always shown now: one row along the bottom)
 }
 // The key shows only what's on the map now (a row per layer that's on); rows that just changed - a layer turned on,
 // the view or the day changed - flash briefly.
@@ -1364,14 +1367,16 @@ const DAY_LAYERS = ['grades', 'snow', 'cloud', 'avy', 'windload', 'wind', 'stati
 function updateKey(changed = []) {
   const leg = document.getElementById('legend'); if (!leg) return;
   const avy = document.getElementById('avyleg');
-  if (avy && !avy.childNodes.length) avy.innerHTML = DANGER.slice(1).map((d, i) => `<i style="background:${DANGER_COL[i + 1]};${i === 4 ? 'outline:1px solid #666;' : ''}margin-left:${i ? 8 : 0}px"></i>${d}`).join(' ') + ' · AVALANCHE DANGER';
-  const wl = document.getElementById('windleg'); if (wl && !wl.childNodes.length) wl.innerHTML = '<i style="background:linear-gradient(90deg,#ffffff33,#fff);height:3px;width:22px;margin-bottom:3px"></i>WIND · FASTER, BRIGHTER STREAKS: STRONGER';
-  const sl = document.getElementById('stleg'); if (sl && !sl.childNodes.length) sl.innerHTML = [[5, '<10'], [15, '10–20'], [25, '20–30'], [35, '30–45'], [50, '45+']].map(([m, t], i) => `<i style="background:${windCol(m)};border-radius:50%;margin-left:${i ? 6 : 0}px"></i>${t}`).join(' ') + ' MPH · STATIONS, 24 H WIND ROSES';
+  if (avy && !avy.childNodes.length) avy.innerHTML = 'AVY ' + DANGER.slice(1).map((d, i) => `<i style="background:${DANGER_COL[i + 1]};${i === 4 ? 'outline:1px solid #666;' : ''}"></i>${i + 1}`).join(' ');
+  const wl = document.getElementById('windleg'); if (wl && !wl.childNodes.length) wl.innerHTML = '<i style="background:linear-gradient(90deg,#ffffff22,#fff);height:2px;width:16px"></i>WIND';
+  const sl = document.getElementById('stleg'); if (sl && !sl.childNodes.length) sl.innerHTML = 'STATIONS ' + [[5, '<10'], [15, '10'], [25, '20'], [35, '30'], [50, '45+']].map(([m, t]) => `<i style="background:${windCol(m)};border-radius:50%"></i>${t}`).join(' ') + ' MPH';
   const on = (k) => layerState[k] !== false && (k !== 'avy' || layerState.avy || layerState.sample);
   for (const row of leg.querySelectorAll('div[data-k]')) {
     const k = row.dataset.k; row.classList.toggle('off', !on(k));
     if (changed.includes(k) && on(k)) { row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); }
   }
+  let first = true; for (const row of leg.querySelectorAll('div[data-k]')) { row.classList.toggle('first', first && !row.classList.contains('off')); if (!row.classList.contains('off')) first = false; } // (no divider before the first shown)
+  leg.style.display = leg.querySelector('div[data-k]:not(.off)') ? '' : 'none';
 }
 // Floating panels drag by their header; where each was left is remembered, kept on screen as the window resizes;
 // double-click the header to put it back. A drag doesn't count as a click.
@@ -1652,7 +1657,7 @@ async function stationPopup(id) {
 map.on('load', () => { loadStations(); scheduleStations(); });
 { // the legend says where closures come from, and offers to switch to live WSDOT status
   const el = document.getElementById('passmode'); let code = null; try { code = localStorage.getItem('wsdot-code'); } catch { /* none */ }
-  el.innerHTML = code ? 'LIVE FROM WSDOT · <a id="wsdotset">CHANGE CODE</a>' : 'USUAL SEASONAL DATES · <a id="wsdotset">USE LIVE WSDOT STATUS</a>';
+  el.innerHTML = code ? ' · <a id="wsdotset" title="Closures live from WSDOT: click to change the code">LIVE</a>' : ' · <a id="wsdotset" title="Closures on their usual seasonal dates: click to use live WSDOT status">SEASONAL</a>';
   document.getElementById('wsdotset').onclick = () => {
     const v = window.prompt('WSDOT Traveler API access code (free, from wsdot.wa.gov/traffic/api). Leave empty to go back to the usual seasonal dates.', code ?? '');
     if (v === null) return; try { if (v.trim()) localStorage.setItem('wsdot-code', v.trim()); else localStorage.removeItem('wsdot-code'); } catch { /* fine */ }
