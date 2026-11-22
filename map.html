@@ -2313,7 +2313,39 @@ function screenAt(lng, lat, elev) { // a place at a given height (m, as drawn) t
   const t = map.transform, c = maplibregl.MercatorCoordinate.fromLngLat([lng, lat]), m = t.pixelMatrix, x = c.x * t.worldSize, y = c.y * t.worldSize;
   elev -= t.elevation || 0;
   const X = m[0] * x + m[4] * y + m[8] * elev + m[12], Y = m[1] * x + m[5] * y + m[9] * elev + m[13], W = m[3] * x + m[7] * y + m[11] * elev + m[15];
-  return W > 1e-6 ? [X / W, Y / W] : null;
+  return W > 1e-6 ? [X / W, Y / W, W] : null; // (W: the distance from the camera, in the matrix's units)
+}
+// ---------- Terrain depth for hiding streaks behind ridges: MapLibre renders the terrain's depth to a screen-sized
+// image (packed in RGBA; what map.unproject reads, a pixel at a time, ~2 ms each with the GPU stall). Here the whole
+// image is copied every few frames without waiting (WebGL2: into a pixel buffer, fenced, read when the GPU is done).
+// Unpacked it sits exactly 1/255 below the depth of the camera matrix; turned into distance it's compared with each
+// streak's: further than the terrain at its pixel = behind it.
+const TDEPTH = { buf: null, w: 0, h: 0, pbo: null, fence: null, pw: 0, ph: 0, ok: false };
+function depthRead() {
+  const T = map.terrain, ctx = map.painter?.context, gl = ctx?.gl;
+  if (!T || !gl || typeof WebGL2RenderingContext === 'undefined' || !(gl instanceof WebGL2RenderingContext)) return;
+  if (TDEPTH.fence) { // a copy in flight: take it if done
+    const st = gl.clientWaitSync(TDEPTH.fence, 0, 0); if (st === gl.TIMEOUT_EXPIRED) return;
+    gl.deleteSync(TDEPTH.fence); TDEPTH.fence = null;
+    const need = TDEPTH.pw * TDEPTH.ph * 4; if (!TDEPTH.buf || TDEPTH.buf.length !== need) TDEPTH.buf = new Uint8Array(need);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, TDEPTH.pbo); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, TDEPTH.buf); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    TDEPTH.w = TDEPTH.pw; TDEPTH.h = TDEPTH.ph; TDEPTH.ok = true; return;
+  }
+  const fb = T.getFramebuffer('depth'); if (!fb) return;
+  const w = fb.width, h = fb.height; if (!w || !h) return;
+  if (!TDEPTH.pbo) TDEPTH.pbo = gl.createBuffer();
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, TDEPTH.pbo);
+  if (TDEPTH.pw !== w || TDEPTH.ph !== h) { gl.bufferData(gl.PIXEL_PACK_BUFFER, w * h * 4, gl.STREAM_READ); TDEPTH.pw = w; TDEPTH.ph = h; }
+  ctx.bindFramebuffer.set(fb.framebuffer); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0); ctx.bindFramebuffer.set(null);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  TDEPTH.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
+}
+function terrainDist(x, y) { // the terrain's distance from the camera at a screen point (CSS px), or null
+  if (!TDEPTH.ok) return null; const sx = Math.round(x * TDEPTH.w / windField.w), sy = TDEPTH.h - 1 - Math.round(y * TDEPTH.h / windField.h);
+  if (sx < 0 || sy < 0 || sx >= TDEPTH.w || sy >= TDEPTH.h) return null;
+  const o = (sy * TDEPTH.w + sx) * 4, b = TDEPTH.buf, d = (b[o] / 16777216 + b[o + 1] / 65536 + b[o + 2] / 256 + b[o + 3]) / 256 + 1 / 255;
+  if (d >= 1) return null; // (nothing there: sky)
+  const t = map.transform, n = t.nearZ, f = t.farZ; return 2 * f * n / ((f + n) - d * (f - n));
 }
 // ---------- The wind's interaction with the terrain, for the view (zoom 9–13): a mass-conserving layer model. The
 // forecast surface wind (NBM 10 m; else the free wind at each spot's height) flows in a layer whose top sits a few
@@ -2538,7 +2570,12 @@ function windFrame() {
   // anywhere, a ridge is in the way (the streaks are drawn on a flat canvas over the map: no depth test of their own).
   // Each streak re-checks every 4th frame (staggered), ~1 µs a sample.
   const cam = map.terrain && map.transform.getCameraPosition ? map.transform.getCameraPosition() : null;
+  if (windFrame.n % (map.isMoving() ? 3 : 12) === 0 || TDEPTH.fence) depthRead(); // (the terrain's depth image: every 3 frames while the view moves, 12 when still)
   const hiddenAt = (lng, lat, z) => {
+    if (TDEPTH.ok) { // the depth image: the streak further than the terrain at its pixel (1% + 10 m slack)
+      const s = screenAt(lng, lat, z * exg + 10); if (!s) return true;
+      const td = terrainDist(s[0], s[1]); if (td != null) return s[2] > td * 1.01 + 10;
+    }
     if (!cam) return false;
     // (16 samples, bunched toward the streak - the ridges that hide it are mostly near it; tested against MapLibre's
     // exact raycast: 84% right, few wrongly hidden. The rest: terrain drawn at lower detail far off.)
@@ -2628,7 +2665,7 @@ function windFrame() {
       p.lng += p.hx * m / kx; p.lat += p.hy * m / 110540;
       p.tr.push([p.lng, p.lat, p.z]); if (p.tr.length > TRAIL) p.tr.shift();
       const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
-      if ((windFrame.n + (p.key ?? 0)) % 4 === 0) p.hid = hiddenAt(p.lng, p.lat, p.z); if (p.hid) continue; // (behind terrain)
+      if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.z); if (p.hid) continue; // (behind terrain)
       addTrail(p, p.sepSp * (p.mode === 'loop' ? 0.5 : 1), (0.42 + 0.45 * sstep(5, 60, p.sepSp)) * (1 - sstep(2800, 3500, tS)));
       continue;
     }
@@ -2683,7 +2720,7 @@ function windFrame() {
     const a = (0.42 + 0.45 * sstep(5, 60, sp)) * Math.sin(Math.PI * clamp(p.age / p.life, 0, 1)) * f.show * sstep(0, 1, gridFade(p.lat, p.lng));
     const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
     if (a <= 0.03) continue;
-    if ((windFrame.n + (p.key ?? 0)) % 4 === 0) p.hid = hiddenAt(p.lng, p.lat, p.el); if (p.hid) continue; // (behind terrain)
+    if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.el); if (p.hid) continue; // (behind terrain)
     if (p.snow && p.dep) { // settled snow: a lilac ball with a soft glow (the slab building)
       // (Sized and thinned with the zoom: all of them, full size, close in; a third, smaller, zoomed out - else they
       // swamped the wide views.)
