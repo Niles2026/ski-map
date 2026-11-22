@@ -478,6 +478,7 @@ function setDay(iso, go = false) {
   document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
   if (FORCING) { useDay(iso); refreshTiles(false); bestRun(); prefetchSoon(); window.rankRefresh?.(); warmDays(); }
   popup.remove(); avyRefresh(false);
+  try { if (ready && STATIONS.list.length) drawRoses(); } catch { /* (a day set before the map's set up: drawn on load) */ } // (the readings' roses: today and tomorrow only)
   if (go) { updateKey(DAY_LAYERS); showConfidence(); } // (the day's layers changed: flash them in the key)
   const r = go && !SEL && bestShown?.r;
   if (r) {
@@ -2054,13 +2055,15 @@ function roseFeatures() {
   }
   return { petals, hubs, labels };
 }
+// The roses and their temperature / new snow are the last 24 hours' readings: shown for today and tomorrow only.
+function rosesNow() { return layerState.stations !== false && DAYS.indexOf(day) <= 1; }
 function drawRoses() {
   if (!ready) return;
   const { petals, hubs, labels } = roseFeatures();
   setData('rosePetals', { type: 'FeatureCollection', features: petals }); setData('roseHubs', { type: 'FeatureCollection', features: hubs });
   setData('roseLabels', { type: 'FeatureCollection', features: labels });
-  visible(['st-arrow'], layerState.stations !== false && map.getZoom() < ROSE_ZOOM);
-  visible(['rose-bg', 'rose-petal', 'rose-hub', 'rose-text'], layerState.stations !== false);
+  visible(['st-arrow'], rosesNow() && map.getZoom() < ROSE_ZOOM);
+  visible(['rose-bg', 'rose-petal', 'rose-hub', 'rose-text'], rosesNow());
   drawPeaks(); // (peak names make room for the roses)
 }
 setInterval(() => { roseFlip = !roseFlip; if (ready && map.getLayer('rose-text')) map.setLayoutProperty('rose-text', 'text-field', ['get', roseFlip ? 'snow' : 'temp']); }, 3000);
@@ -2069,7 +2072,7 @@ map.on('zoomend', () => { if (STATIONS.list.length) drawRoses(); });
 // they'd grow and shrink with the map until the zoom ends). Labels and peak names wait for the end.
 let roseRaf = 0, roseZ = null;
 map.on('zoom', () => {
-  if (roseRaf || !ready || !STATIONS.list.length || layerState.stations === false) return;
+  if (roseRaf || !ready || !STATIONS.list.length || !rosesNow()) return;
   roseRaf = requestAnimationFrame(() => {
     roseRaf = 0; const z = map.getZoom(); if (roseZ != null && Math.abs(z - roseZ) < 0.02) return; roseZ = z;
     const { petals, hubs } = roseFeatures();
@@ -3764,7 +3767,7 @@ function drawPeaks() {
   const free = (box) => !boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
   // Wind roses take their space first; a peak with a rose on it (a summit station) has its name set just right of
   // the rose (the rose marks the spot).
-  const RP = layerState.stations !== false && map.getZoom() >= ROSE_ZOOM ? STATIONS.list.filter((s) => s.o.wind_speed != null && s.h24).map((s) => onScreen(s.lon, s.lat)).filter(Boolean) : [];
+  const RP = rosesNow() && map.getZoom() >= ROSE_ZOOM ? STATIONS.list.filter((s) => s.o.wind_speed != null && s.h24).map((s) => onScreen(s.lon, s.lat)).filter(Boolean) : [];
   for (const q of RP) boxes.push([q.x - 24, q.y - 24, q.x + 24, q.y + 24]);
   const nFixed = boxes.length;
   for (const [n, lat, lon, ft, iso] of PEAKS) { // already sorted by isolation
