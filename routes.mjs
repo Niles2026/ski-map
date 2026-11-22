@@ -14,6 +14,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { fallLine, elevAt } from './dem.mjs';
 import { routeFacts } from './routefacts.mjs';
+import { routeHorizons } from './horizon.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const BOX = { w: -125.0, e: -116.4, s: 45.0, n: 49.3 }; // Washington (and a little around it)
@@ -288,6 +289,8 @@ try {
 
 // Storm-day facts: tree cover, the flattest and steepest stretches (routefacts.mjs).
 await routeFacts(routes);
+// Horizons: the skyline around each descent, for terrain shading (horizon.mjs).
+await routeHorizons(routes);
 
 const lbl = [...new Map(labels.map((l) => [l[0].toLowerCase(), l])).values()];
 writeFileSync(join(here, 'routes.js'), `window.ROUTES=${JSON.stringify(routes)};\nwindow.ROUTE_LABELS=${JSON.stringify(lbl)};\nwindow.ROUTE_ACCESS=${JSON.stringify(ACCESS.map((a) => [a.name, +a.lat.toFixed(5), +a.lon.toFixed(5), a.z ?? null, a.min ?? null, a.mi ?? null, a.kind]))};\n`);

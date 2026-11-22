@@ -311,7 +311,8 @@
   // judgment, not fitted: the webcams and stations it was tested on don't say which way they face):
   //  - windward faces sit in cloud more (the air lifted up them cools and condenses): the deck there acts ~250 m lower
   //    in a 40 km/h wind, lee faces ~250 m higher (the air sinking off the crest dries out), less in lighter wind;
-  //  - a face the low winter sun doesn't reach (shaded by its own angle) has no shadows: flat light even when clear;
+  //  - a face the low winter sun doesn't reach (shaded by its own angle, or by the skyline: o.hz) has no shadows: flat
+  //    light even when clear;
   //  - in strong wind with new snow (2+ mm water in the last 24 h) blowing snow cuts how far you see on windward faces
   //    (~5 km at 50 km/h, ~1.5 km at 70, ~0.5 km at 80+), less across the wind, not in the lee.
   function lightHour(F, i, z, sunUp = 1, o = null) {
@@ -330,6 +331,9 @@
     const lowDim = (F.cl?.[i] ?? 0) / 100 * (1 - inC) * (1 - Math.exp(-0.2 * path));
     let onSlope = 1; // the sun on this face: none when it faces away from a low sun
     if (o?.az != null && o.slope != null) { const sl = o.slope * D2R, ca = Math.cos(sa * D2R); const cosI = Math.sin(sl) * Math.sin(o.az * D2R) * ca * Math.sin(spos.az * D2R) + Math.sin(sl) * Math.cos(o.az * D2R) * ca * Math.cos(spos.az * D2R) + Math.cos(sl) * Math.sin(sa * D2R); onSlope = sstep(0.02, 0.15, cosI); }
+    // Terrain shading: o.hz, the skyline's height (degrees) in 24 directions from north (horizon.mjs): the sun behind a
+    // ridge leaves the slope in shade.
+    if (o?.hz?.length === 24) { const a = ((spos.az % 360) + 360) % 360 / 15, k0 = Math.floor(a) % 24, fr = a - Math.floor(a), hh = o.hz[k0] * (1 - fr) + o.hz[(k0 + 1) % 24] * fr; onSlope *= sstep(hh - 0.5, hh + 1.5, sa); }
     const shadow = sunUp * onSlope * (1 - inC) * (1 - above) * (1 - lowDim) * (1 - 0.45 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a faint shadow
     // In cloud: ~1 km, more toward its edge (Stampede Pass last winter mostly reported ½–3 mi inside the deck; the
     // whiteouts come from heavy snowfall and the model's own visibility, below).

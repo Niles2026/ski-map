@@ -4,7 +4,7 @@ import { inflateSync } from 'node:zlib';
 
 const cache = new Map();
 // A Terrarium PNG (8-bit RGB or RGBA, not interlaced) → Float32Array of 256×256 elevations (m).
-function decodePng(buf) {
+export function decodePng(buf) {
   let p = 8, w = 0, h = 0, ct = 0; const idat = [];
   while (p < buf.length) {
     const len = buf.readUInt32BE(p), type = buf.toString('ascii', p + 4, p + 8), data = buf.subarray(p + 8, p + 8 + len);

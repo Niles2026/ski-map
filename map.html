@@ -521,6 +521,23 @@ async function cachedTile(url) {
   return res;
 }
 const decoded = new Map(); // a few recent tiles, decoded (neighbouring map tiles share them)
+// The skyline around a spot (degrees, 24 directions from north) out to ~10 km, from zoom-11 terrain (~50 m cells): for
+// the popup's light (terrain shading; the runs have theirs baked, horizon.mjs). null if the tiles don't come.
+async function horizonHere(lng, lat, e0) {
+  try {
+    const z = 11, n = 2 ** z * 256, mx = (lon) => (lon + 180) / 360 * n, my = (la) => { const s = Math.sin(la * D2R); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n; };
+    const kx = 111320 * Math.cos(lat * D2R), out = [], eye = e0 + 2;
+    for (let a = 0; a < 24; a++) {
+      const az = a * 15 * D2R; let best = 0;
+      for (let d = 100; d <= 10000; d += d < 1000 ? 50 : d < 4000 ? 150 : 400) {
+        const X = mx(lng + Math.sin(az) * d / kx), Y = my(lat + Math.cos(az) * d / 111320), E = await terrarium(z, Math.floor(X / 256), Math.floor(Y / 256));
+        const h = E[Math.floor(Y % 256) * 256 + Math.floor(X % 256)], ang = Math.atan2(h - eye - 0.87 * d * d / 12742000, d) / D2R; if (ang > best) best = ang;
+      }
+      out.push(Math.round(Math.min(60, best)));
+    }
+    return out;
+  } catch { return null; }
+}
 async function terrarium(z, x, y) {
   const url = `${TERRARIUM}/${z}/${x}/${y}.png`;
   if (decoded.has(url)) return decoded.get(url);
@@ -2063,7 +2080,7 @@ function runScore(r, iso) {
   // (On the run's own aspect: windward faces in cloud more, shaded faces in flat light, blowing snow; model.js lightHour.)
   let [inC, shd] = skyAt(W, ft), [inT, shT] = skyAt(W, r.zt / FT);
   const pv = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING[pv], i0 = F ? F.time.indexOf(`${iso}T00:00`) : -1;
-  const asp = { az: r.aspect, slope: r.slope }, Lm = i0 >= 0 ? lightDay(F, i0, zmid, asp) : null, Lt = i0 >= 0 ? lightDay(F, i0, r.zt, asp) : null;
+  const asp = { az: r.aspect, slope: r.slope }, Lm = i0 >= 0 ? lightDay(F, i0, zmid, { ...asp, hz: r.hz }) : null, Lt = i0 >= 0 ? lightDay(F, i0, r.zt, asp) : null; // (its skyline, horizon.mjs, at the middle: the top is clear of it)
   if (Lm) { inC = Lm.inCloud; shd = Lm.shadow; } if (Lt) { inT = Lt.inCloud; shT = Lt.shadow; }
   const vk = Math.min(Lm?.visKm ?? 20, Lt?.visKm ?? 20);
   const poor = Math.max(inC, inT, clamp((1.5 - vk) / 1.2, 0, 1)) * (1 - 0.75 * tr), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
@@ -2133,7 +2150,7 @@ function card(r, plan, s, head, foot) {
     const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null;
     const st = b ? SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }) : null; // the surface on this run's aspect, aged
     const ty = b ? snowType(b, s.zmid, st) : { key: 'firm', label: 'UNKNOWN' };
-    const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid, { az: r.aspect, slope: r.slope }) : null;
+    const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid, { az: r.aspect, slope: r.slope, hz: r.hz }) : null;
     const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, qtxt = s.q >= 0.38 ? 'GOOD' : s.q >= 0.22 ? 'FAIR' : 'POOR'; // the run overall: snow, light, avalanche danger
     const mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
     const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
@@ -3260,7 +3277,7 @@ map.on('click', async (ev) => {
     const F = FORCING[p];
     if (!F) body += '<span style="color:#8e9db2">lowland: no forecast fetched here (no terrain above 3,000 ft nearby)</span>';
     else {
-      const i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s }, Lt = lightDay(F, i0, e, sl >= 10 ? { az, slope: sl } : null);
+      const i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s }, hz = await horizonHere(lng, lat, e), Lt = lightDay(F, i0, e, { ...(sl >= 10 ? { az, slope: sl } : {}), hz });
       const q = gradeBand(b)[Math.round(az / 45) % 8];
       const lbl = (q >= 0.38 ? '<span style="color:#4deb85">GOOD</span>' : q >= 0.22 ? '<span style="color:#ffb048">FAIR</span>' : 'POOR')
         + (sl < 22 ? ' <span style="color:#8e9db2">(gentler than 22°: not shaded)</span>' : sl > 45 ? ' <span style="color:#8e9db2">(steeper than 45°: not shaded)</span>' : '');
