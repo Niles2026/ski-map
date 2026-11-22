@@ -2360,7 +2360,15 @@ function buildWindField() {
     for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= gx || jj >= gy) continue; const q = jj * gx + ii, wt = FS[q] * (a || b ? 0.5 : 1); x += FX[q] * wt; y += FY[q] * wt; }
     const l = Math.hypot(x, y); if (l > 1e-6) { SX[o] = x / l; SY[o] = y / l; }
   }
-  windField = { gx, gy, FX: SX, FY: SY, FS, FA, FL, FD, FZ, FT: FTB, w, h };
+  // Where the streaks' directions converge (the downslope wind meeting a rotor's return flow, or two fields meeting),
+  // the air rises off the ground there: FC (0–1) lets streaks fade out instead of piling into one spot.
+  const FC = new Float32Array(gx * gy);
+  for (let j = 1; j < gy - 1; j++) for (let i = 1; i < gx - 1; i++) {
+    const o = j * gx + i; if (FS[o] < 1) continue;
+    const div = (SX[o + 1] - SX[o - 1]) / 2 + (SY[o + gx] - SY[o - gx]) / 2; // per cell, of the unit directions
+    FC[o] = sstep(0.25, 0.9, -div);
+  }
+  windField = { gx, gy, FX: SX, FY: SY, FS, FA, FL, FD, FZ, FT: FTB, FC, w, h };
   windParts = Array.from({ length: Math.round(w * h / 1600) }, () => seedPart({}, w, h, true));
 }
 // A streak starts somewhere there's wind (a few tries), part-way through its life at first so they don't all start together.
@@ -2379,13 +2387,13 @@ function seedPart(p, w, h, first = false) {
 // The field at a screen point, blended from the four cells around it: [dir x, dir y, km/h, fade, px per 200 m, snow moved (in), ground (m)].
 function fieldAt(x, y) {
   const F = windField, fx = x / WCELL - 0.5, fy = y / WCELL - 0.5, i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, b = fy - j0;
-  let dx = 0, dy = 0, s = 0, fa = 0, fl = 0, fd = 0, fz = 0, ft = 0, wt = 0;
+  let dx = 0, dy = 0, s = 0, fa = 0, fl = 0, fd = 0, fz = 0, ft = 0, fc = 0, wt = 0;
   for (const [i, j, w] of [[i0, j0, (1 - a) * (1 - b)], [i0 + 1, j0, a * (1 - b)], [i0, j0 + 1, (1 - a) * b], [i0 + 1, j0 + 1, a * b]]) {
     if (i < 0 || j < 0 || i >= F.gx || j >= F.gy || w <= 0) continue; const o = j * F.gx + i; if (F.FS[o] < 1) continue;
-    dx += F.FX[o] * w; dy += F.FY[o] * w; s += F.FS[o] * w; fa += F.FA[o] * w; fl += F.FL[o] * w; fd += F.FD[o] * w; fz += F.FZ[o] * w; ft += (F.FT?.[o] ?? 0) * w; wt += w;
+    dx += F.FX[o] * w; dy += F.FY[o] * w; s += F.FS[o] * w; fa += F.FA[o] * w; fl += F.FL[o] * w; fd += F.FD[o] * w; fz += F.FZ[o] * w; ft += (F.FT?.[o] ?? 0) * w; fc += (F.FC?.[o] ?? 0) * w; wt += w;
   }
   if (wt < 0.25) return null; const l = Math.hypot(dx, dy) || 1;
-  return [dx / l, dy / l, s / wt, fa / wt, fl / wt, fd / wt, fz / wt, ft / wt];
+  return [dx / l, dy / l, s / wt, fa / wt, fl / wt, fd / wt, fz / wt, ft / wt, fc / wt];
 }
 function windFrame() {
   if (!windOn) return;
@@ -2404,6 +2412,7 @@ function windFrame() {
   for (const p of windParts) {
     const f = p.x >= 0 && p.y >= 0 && p.x < w && p.y < h ? fieldAt(p.x, p.y) : null;
     if (!f || p.age++ > p.life) { seedPart(p, w, h); continue; }
+    if (f[8] > 0.05) p.age += 7 * f[8]; // (converging flow: the air rises there, so the streak fades out soon)
     let [dx, dy, sp, fa, fl, , , tb] = f;
     // In a lee rotor the air tumbles: gusty and chaotic, so the streak's heading jitters a lot frame to frame around
     // a lean that decorrelates within a few frames (a steadily turning heading drew neat circles), and it moves slower.
