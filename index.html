@@ -433,8 +433,19 @@ async function refreshForecast() {
     }
   }
 }
-await refreshForecast();
-setInterval(refreshForecast, 3 * 3600 * 1000);
+// Every 6 hours, and not on every start: a forecast kept from under 6 hours ago (the same day) is used as it is,
+// with the next refresh when it turns 6 hours old (sparing Open-Meteo, whose free tier has a daily allowance).
+const FC_EVERY = 6 * 3600 * 1000;
+let keptAt = 0;
+try {
+  const s = JSON.parse(localStorage.getItem('ski-days'));
+  if (s && Date.now() - s.at < FC_EVERY && s.days?.[0]?.date === today()) {
+    DAYS = s.days.map((d) => ({ ...d, per: d.per.map((p) => ({ ...p, A: AREAS[p.A] })), feat: null })); DAYS.forEach((d, i) => { d.feat = d.per.find((p) => p.ai === s.days[i].feat); });
+    updated = new Date(s.at); keptAt = s.at;
+  }
+} catch { /* none: fetch */ }
+if (!keptAt) await refreshForecast();
+setTimeout(() => { refreshForecast(); setInterval(refreshForecast, FC_EVERY); }, keptAt ? FC_EVERY - (Date.now() - keptAt) : FC_EVERY);
 window.skiStatus = () => ({ updated, error: fcError && String(fcError.stack || fcError) });
 // For checking from the console: every region and band, every day.
 window.skiBands = () => DAYS?.flatMap((d) => d.per.flatMap((p) => p.bands.map((b) => ({ date: d.date, region: p.A.name, band: BANDN[b.bi],

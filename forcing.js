@@ -34,7 +34,7 @@
   }
   // pts: [[lat, lon], ...]. Returns one merged hourly record per point: { time, elevation, P, cloud, pop, fl, t850, t700,
   // t500, z850, z700, z500, ws850, wd850, ws700, wd700, rh925, rh850, rh700, rh600 (%), cl, cm, ch (low/mid/high cloud
-  // %), vis (m), ws10, wd10, wg10 (NBM surface wind 10 m up, direction from, gusts: km/h) } (arrays; null where nothing
+  // %), vis (m), ws10, wd10, wg10 (surface wind 10 m up: HRRR then NBM; direction from; NBM gusts: km/h) } (arrays; null where nothing
   // has data).
   async function fetchForcing(pts, { start, end, tz = 'America/Los_Angeles', batch = 50, onProgress, onWait } = {}) {
     const out = new Array(pts.length);
@@ -44,7 +44,7 @@
       const B = pts.slice(b0, b0 + batch), ll = `latitude=${B.map((p) => p[0])}&longitude=${B.map((p) => p[1])}`;
       const base = `https://api.open-meteo.com/v1/forecast?${ll}${span}`;
       const nbm = await get(`${base}&models=ncep_nbm_conus&hourly=${NBM}`, onWait);
-      const hrrr = await get(`${base}&models=gfs_hrrr&hourly=${PROFILE}`, onWait);
+      const hrrr = await get(`${base}&models=gfs_hrrr&hourly=${PROFILE},wind_speed_10m,wind_direction_10m`, onWait); // (10)
       const gfs = await get(`${base}&models=gfs_seamless&hourly=${GFS}`, onWait);
       const sky = await get(`${base}&models=gfs_seamless&hourly=${SKY}`, onWait).catch(() => null); // optional: the light
       B.forEach((_, k) => {
@@ -57,7 +57,10 @@
           fl: prof('freezing_level_height'), t850: prof('temperature_850hPa'), t700: prof('temperature_700hPa'), t500: prof('temperature_500hPa'),
           z850: [], z700: [], z500: [],
           ws850: prof('wind_speed_850hPa'), wd850: prof('wind_direction_850hPa'), ws700: prof('wind_speed_700hPa'), wd700: prof('wind_direction_700hPa'),
-          ws10: pick([n, 'wind_speed_10m']), wd10: pick([n, 'wind_direction_10m']), wg10: pick([n, 'wind_gusts_10m']),
+          // Surface wind: HRRR's (~48 h), then NBM's. Against NWAC's mountain stations HRRR's 10 m wind is less too-light
+          // in strong wind than NBM's (21 Nov 2026, a week of hours); the map blends it with the free wind at the
+          // ground's height, which is better still on exposed ground.
+          ws10: pick([h, 'wind_speed_10m'], [n, 'wind_speed_10m']), wd10: pick([h, 'wind_direction_10m'], [n, 'wind_direction_10m']), wg10: pick([n, 'wind_gusts_10m']), hrrr10: true,
           rh925: pick([s, 'relative_humidity_925hPa']), rh850: pick([s, 'relative_humidity_850hPa']), rh700: pick([s, 'relative_humidity_700hPa']), rh600: pick([s, 'relative_humidity_600hPa']),
           cl: pick([s, 'cloud_cover_low']), cm: pick([s, 'cloud_cover_mid']), ch: pick([s, 'cloud_cover_high']), vis: pick([s, 'visibility']),
         };

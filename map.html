@@ -218,11 +218,12 @@ async function loadForcing(use) {
     const spotsMissing = !s.F[NG]; s.F.length = PTS.length; // (a forecast saved before the ski spots: grid only, spots filled in by the refresh)
     for (let p = 0; p < PTS.length; p++) s.F[p] ??= null;
     use(s.F);
-    // Stale (over 6 hr), saved before the cloud layers were fetched, or without the ski spots: refresh in the
-    // background, but not again within an hour of the last try (it failed, or the window closed before it finished).
+    // Stale (over 12 hr), saved before the cloud layers were fetched, or without the ski spots: refresh in the
+    // background, but not again within 2 hours of the last try (it failed, or the window closed before it finished).
+    // Sparing on purpose: a refresh is ~500 places × 4 requests, a big share of Open-Meteo's free daily allowance.
     let tried = 0; try { tried = +localStorage.getItem('ski-forcing-tried') || 0; } catch { /* none */ }
-    const want = Date.now() - s.at > 6 * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.ws10 || spotsMissing;
-    const go = want && Date.now() - tried > 3600e3;
+    const want = Date.now() - s.at > 12 * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.hrrr10 || spotsMissing;
+    const go = want && Date.now() - tried > 2 * 3600e3;
     if (go) try { localStorage.setItem('ski-forcing-tried', String(Date.now())); } catch { /* fine */ }
     if (go) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
       // Say so (the saved forecast stays up): e.g. Open-Meteo's free daily limit, which resets at midnight UTC.
@@ -1696,6 +1697,13 @@ let WSOL = null, wsolSeq = 0;
 // Tuned against 17 NWAC stations and WindNinja's grids (21 Nov 2026): a shallower layer helps a little; reaching
 // summits into the free wind made sheltered high points too windy (Hurricane Ridge, White Chuck), so it's off.
 const WP = { lid: 250, ex0: 50, ex1: 300, exMax: 0, sep: 0.65, noSurf: 0.7, ...(window.WIND_PARAMS ?? {}) };
+// The surface wind: the 10 m wind's and the free wind's (at this height) speeds averaged, in the free wind's
+// direction - the best mix against NWAC's stations (model 10 m winds run far too light on exposed mountain ground,
+// and their direction can be turned right against the flow above, so averaging the vectors would cancel them out).
+function surfMix(su, sv, u, v) {
+  const f = Math.hypot(u, v); if (f < 0.1) return [su, sv];
+  const sp = (Math.hypot(su, sv) + f) / 2; return [u / f * sp, v / f * sp];
+}
 function windAtCell(lat, lon, m) { // [free u, v at height m; surface u, v (or null)] from the forecast points (km/h toward)
   const fl = clamp((m / FT - L0) / LD, 0, NL - 1.001), lv = Math.floor(fl), wl = fl - lv;
   let u = 0, v = 0, su = 0, sv = 0, sw = 0;
@@ -1703,7 +1711,7 @@ function windAtCell(lat, lon, m) { // [free u, v at height m; surface u, v (or n
     const o = p * NL + lv; u += wt * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); v += wt * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl);
     if (SURF?.[p]) { su += wt * SURFU[p]; sv += wt * SURFV[p]; sw += wt; }
   }
-  return [u, v, sw > 0.5 ? [su / sw, sv / sw] : null];
+  return [u, v, sw > 0.5 ? surfMix(su / sw, sv / sw, u, v) : null];
 }
 async function solveWind() {
   const seq = ++wsolSeq, zoom = map.getZoom();
@@ -1821,7 +1829,7 @@ function buildWindField() {
     // valley, below its surroundings) keeps the surface wind, slowed a little more the deeper it sits; exposed ground
     // (a crest, standing above them) blends toward the free wind at its height.
     if (sw > 0.5) {
-      su /= sw; sv /= sw;
+      [su, sv] = surfMix(su / sw, sv / sw, u, v); // (as windAtCell)
       let around = 0, na = 0;
       for (let k = 0; k < 8; k++) { const ang = k * Math.PI / 4, q = { lng: ll.lng + Math.sin(ang) * 0.0036 / kx, lat: ll.lat + Math.cos(ang) * 0.0036 }; const e2 = map.terrain ? map.terrain.getElevationForLngLatZoom(q, map.transform.tileZoom) : null; if (e2 != null) { around += e2; na++; } }
       const tpi = na ? (el - around / na) / ex : 0, r = sstep(0, 200, tpi), shelter = 1 - 0.35 * sstep(0, 200, -tpi);
