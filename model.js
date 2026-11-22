@@ -268,7 +268,22 @@
   function cloudAt(F, i, z) { // 0–1: how much you're in cloud at z
     const rh = rhAt(F, i, z); if (rh == null) return null; const q = CLOUD, u = sstep(q.zu, q.zu + 1000, z);
     const amt = Math.max(F.cl?.[i] ?? 0, z > q.zm ? F.cm?.[i] ?? 0 : 0, z > q.zh ? (F.ch?.[i] ?? 0) * q.hw : 0) / 100;
-    return sstep(q.r0 + (q.r0u - q.r0) * u, q.r1 + (q.r1u - q.r1) * u, rh) * clamp(q.a + q.b * amt, 0, 1);
+    const own = sstep(q.r0 + (q.r0u - q.r0) * u, q.r1 + (q.r1u - q.r1) * u, rh) * clamp(q.a + q.b * amt, 0, 1);
+    // meteoblue's cloud cover at this height, where its meteogram was opened nearby (F.mb: { c: the capture, w: its
+    // weight, 1 close by, fading with distance}); ours where it has no hour.
+    const m = F.mb && mbCover(F.mb.c, F.time?.[i], z);
+    return m == null ? own : F.mb.w * m + (1 - F.mb.w) * own;
+  }
+  // A meteogram capture: { t0: 'YYYY-MM-DDTHH:MM' (local), km: [level heights, bottom up], rows: [one letter per hour,
+  // 'a' + cover / 5 %] }. Cover (0–1) at height z (m) at local time t, or null outside its hours.
+  function mbCover(c, t, z) {
+    if (!c || !t) return null;
+    c.ms ??= Date.parse(c.t0 + ':00Z');
+    const h = Math.round((Date.parse(t + ':00Z') - c.ms) / 3600e3); if (!(h >= 0 && h < c.rows[0].length)) return null;
+    const K = c.km, n = K.length, km = z / 1000, v = (r) => (c.rows[r].charCodeAt(h) - 97) * 0.05;
+    if (km <= K[0]) return v(0); if (km >= K[n - 1]) return v(n - 1);
+    let r = 0; while (r < n - 2 && km > K[r + 1]) r++;
+    const f = (km - K[r]) / (K[r + 1] - K[r]); return (1 - f) * v(r) + f * v(r + 1);
   }
   // One hour at height z: inCloud (0–1), shadow (0–1: direct sun reaches you), visKm (how far you can see).
   function lightHour(F, i, z, sunUp = 1) {
@@ -306,5 +321,5 @@
     r.q = r.visKm < 0.3 ? 0 : r.visKm < 1.5 ? 1 : r.shadow >= 0.55 ? 3 : r.shadow >= 0.25 ? 2 : 1.5; // 0 worst … 3 best
     return r;
   }
-  globalThis.SkiModel = { CLOUD, D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor, cloudAt, lightHour, lightDay, ageSnow, sunPos, windAt, exposureOf };
+  globalThis.SkiModel = { CLOUD, mbCover, D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor, cloudAt, lightHour, lightDay, ageSnow, sunPos, windAt, exposureOf };
 })();
