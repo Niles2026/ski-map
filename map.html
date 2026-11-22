@@ -2191,7 +2191,7 @@ function avyDanger(lat, lon, band, dayOffset) {
   const d = dayDanger(z, dayOffset); if (!d) return null;
   return d[BANDS[band]] ?? null;
 }
-(REPLAY ? Promise.reject(new Error('replay: no past ratings')) : fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC')).then((r) => r.json()).then(async (j) => {
+fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC').then((r) => r.json()).then(async (j) => {
   AVY.geo = j;
   (j.features ?? []).forEach((f, k) => {
     const g = f.geometry, rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map((p) => p[0]) : [];
@@ -2203,6 +2203,7 @@ function avyDanger(lat, lon, band, dayOffset) {
   avyRefresh();
   // Each zone's danger by band (today and tomorrow) from its forecast.
   await Promise.all(AVY.zones.map(async (z) => {
+    if (REPLAY) return; // (a replay: the zones only, for the sample forecast; today's ratings aren't that day's)
     try {
       const p = await (await fetch(`https://api.avalanche.org/v2/public/product?type=forecast&center_id=NWAC&zone_id=${z.id}`)).json();
       const cur = (p.danger ?? []).find((d) => d.valid_day === 'current'), tom = (p.danger ?? []).find((d) => d.valid_day === 'tomorrow');
@@ -3763,7 +3764,7 @@ let seaOn = false, seaGL = null, seaMesh = null, seaRaf = 0;
 const SEA_N = 96;
 function seaBuild() {
   if (!seaOn || !FORCING || !ready) return;
-  const b = map.getBounds(), pad = 0.25, w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth();
+  const b = map.getBounds(), pad = 0.8, w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth();
   const W0 = w - (e - w) * pad, E0 = e + (e - w) * pad, S0 = s - (n - s) * pad, N0 = n + (n - s) * pad;
   const deck = new Map(); // point -> top (m) or null, for the day
   const topAt = (p) => { if (deck.has(p)) return deck.get(p); const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1; const L = i0 >= 0 ? lightDay(F, i0, 1500) : null; const t = L?.top ?? null; deck.set(p, t); return t; };
@@ -3773,44 +3774,69 @@ function seaBuild() {
   for (let j = 0; j < SEA_N; j++) for (let i = 0; i < SEA_N; i++) {
     const lon = W0 + (E0 - W0) * i / (SEA_N - 1), lat = N0 - (N0 - S0) * j / (SEA_N - 1), o = j * SEA_N + i;
     const m = maplibregl.MercatorCoordinate.fromLngLat([lon, lat]); pos[2 * o] = m.x; pos[2 * o + 1] = m.y;
-    loc[2 * o] = (lon - W0) * kx; loc[2 * o + 1] = (lat - S0) * 111.32; // km, for the noise
+    loc[2 * o] = (lon + 124) * kx; loc[2 * o + 1] = (lat - 45) * 111.32; // km from a fixed corner, for the noise (so the clouds stay put when the mesh is rebuilt)
     let tw = 0, tt = 0, cw = 0; for (const [p, wt] of gridW(lat, lon)) { if (!wt) continue; const t = topAt(p); cw += wt; if (t != null) { tt += wt * t; tw += wt; } }
-    const top = tw > 0 ? tt / tw : 0, cover = cw > 0 ? tw / cw : 0, g = map.terrain ? (map.terrain.getElevationForLngLatZoom(new maplibregl.LngLat(lon, lat), map.transform.tileZoom) ?? 0) / exg : 0;
+    const ed = Math.min(i, j, SEA_N - 1 - i, SEA_N - 1 - j) / (SEA_N - 1), edge = Math.min(1, ed / 0.18); // (fades out toward the mesh's edge, no hard square)
+    const top = tw > 0 ? tt / tw : 0, cover = cw > 0 ? (tw / cw) * edge * edge * (3 - 2 * edge) : 0, g = map.terrain ? (map.terrain.getElevationForLngLatZoom(new maplibregl.LngLat(lon, lat), map.transform.tileZoom) ?? 0) / exg : 0;
     dat[3 * o] = top; dat[3 * o + 1] = cover; dat[3 * o + 2] = g; if (cover > 0.05) any = true;
   }
   const idx = new Uint32Array((SEA_N - 1) * (SEA_N - 1) * 6); let q = 0;
   for (let j = 0; j < SEA_N - 1; j++) for (let i = 0; i < SEA_N - 1; i++) { const a = j * SEA_N + i, b2 = a + 1, c2 = a + SEA_N, d2 = c2 + 1; idx.set([a, c2, b2, b2, c2, d2], q); q += 6; }
   seaMesh = { pos, loc, dat, idx, any, dirty: true }; map.triggerRepaint();
 }
+// Volumetric: SEA_SL slices through the deck's upper SEA_DZ metres (from SEA_BASE under the forecast top). The deck's
+// surface is a billow field (rounded domes ~1-2 km across, up to ~250 m over the forecast top); each slice is cloud where
+// it lies under that surface, so the stack draws the domes with depth. Light: a low sun from the south-east (the pale
+// sunrise) - the surface's slope toward or away from it and a march along the field toward the sun for self-shadow;
+// deeper inside the deck is bluer and darker (it shows in the gaps between domes). Wisps of 3D noise fray the tops.
+const SEA_SL = 18, SEA_BASE = 450, SEA_DZ = 900;
 const SEA_VS = `
 attribute vec2 a_pos; attribute vec2 a_loc; attribute vec3 a_dat;
-uniform mat4 u_m; uniform float u_elev, u_mpm, u_off, u_exg;
+uniform mat4 u_m; uniform float u_elev, u_mpm, u_h, u_exg, u_base, u_dz;
 varying vec2 v_loc; varying float v_a;
 void main() {
-  float alt = a_dat.x - u_off;
-  v_loc = a_loc; v_a = a_dat.y * smoothstep(0.0, 160.0, alt - a_dat.z) * step(1.0, a_dat.x);
+  float alt = a_dat.x - u_base + u_h * u_dz;
+  v_loc = a_loc; v_a = a_dat.y * smoothstep(0.0, 140.0, alt - a_dat.z) * step(1.0, a_dat.x);
   gl_Position = u_m * vec4(a_pos, (alt * u_exg - u_elev) * u_mpm, 1.0);
 }`;
 const SEA_FS = `
 precision highp float;
-varying vec2 v_loc; varying float v_a; uniform float u_t, u_seed, u_lev;
+varying vec2 v_loc; varying float v_a; uniform float u_t, u_h, u_dh;
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float nz(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
-float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int k = 0; k < 5; k++) { s += a * nz(p); p = p * 2.03 + 17.0; a *= 0.5; } return s; }
+float billow(vec2 p) { float s = 0.0, a = 0.55; for (int k = 0; k < 4; k++) { s += a * (1.0 - abs(2.0 * nz(p) - 1.0)); p = p * 2.1 + 31.0; a *= 0.45; } return s; }
+// the deck's surface (0..1 of the slab) at a place, slowly drifting
+float surf(vec2 q) {
+  vec2 p = q * 0.40 + vec2(u_t * 0.010, u_t * 0.004);
+  float big = nz(q * 0.11 + 4.0);                       // broad swells, tens of km
+  float b = billow(p + 0.35 * vec2(nz(p * 0.5), nz(p * 0.5 + 9.0)));
+  return 0.22 + 0.26 * big + 0.58 * b * b;
+}
 void main() {
-  vec2 p = v_loc * 0.28 + vec2(u_seed, u_seed * 0.7) + vec2(u_t * 0.012, u_t * 0.004);
-  float d = fbm(p + 0.6 * fbm(p * 0.7 - u_t * 0.01));
-  float dens = smoothstep(0.18 + 0.12 * u_lev, 0.58, d);
-  vec3 lo = vec3(0.58, 0.63, 0.71), hi = vec3(0.97, 0.95, 0.93);
-  vec3 col = mix(lo, hi, smoothstep(0.3, 0.85, d) * (1.0 - 0.25 * u_lev));
-  gl_FragColor = vec4(col, 1.0) * (v_a * dens * (0.95 - 0.25 * u_lev));
+  float S = surf(v_loc), dep = S - u_h;                 // how far under the surface this slice is (slab units)
+  vec2 pw = v_loc * 2.3 + vec2(u_h * 7.0, -u_t * 0.03);
+  float wisp = 0.06 * (nz(pw) - 0.5) + 0.04 * (nz(pw * 2.7 + 5.0) - 0.5);
+  float a = smoothstep(-0.06, 0.08, dep + wisp + (h(gl_FragCoord.xy + u_h * 91.0) - 0.5) * 0.05); // (dithered so the slices don't band)
+  if (a < 0.003) discard;
+  // light: low sun from the south-east (x east, y north, in km)
+  vec2 L = normalize(vec2(0.75, -0.66)); float e = 0.18;
+  vec2 g = vec2(surf(v_loc + vec2(e, 0.0)) - surf(v_loc - vec2(e, 0.0)), surf(v_loc + vec2(0.0, e)) - surf(v_loc - vec2(0.0, e))) / (2.0 * e);
+  float slope = dot(g, L) * 1.1;                         // rising toward the sun = lit face
+  float sh = 0.0; for (int k = 1; k <= 3; k++) { float d = float(k) * 0.35; sh = max(sh, surf(v_loc + L * d) - u_h - d * 0.09); }
+  float lit = clamp(0.62 + slope - 1.6 * max(sh, 0.0), 0.15, 1.0);
+  float inside = smoothstep(0.0, 0.35, dep);             // deep in the deck: bluer, darker
+  vec3 sun = vec3(1.0, 0.95, 0.90), sky = vec3(0.60, 0.66, 0.76), deep = vec3(0.34, 0.39, 0.49);
+  vec3 col = mix(mix(sky, sun, lit), deep, inside * 0.85);
+  col += vec3(0.10, 0.07, 0.05) * smoothstep(0.05, 0.0, dep) * lit; // the sunlit rim of each dome
+  float alpha = v_a * a * (0.32 + 0.5 * inside) * u_dh;
+  gl_FragColor = vec4(col * alpha, alpha);
 }`;
 const seaLayer = {
   id: 'cloudsea', type: 'custom', renderingMode: '3d',
   onAdd(m, gl) {
     const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error('cloud sea shader', gl.getShaderInfoLog(s)); return s; };
     const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, SEA_VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, SEA_FS)); gl.linkProgram(pr);
-    seaGL = { pr, bp: gl.createBuffer(), bl: gl.createBuffer(), bd: gl.createBuffer(), bi: gl.createBuffer(), n: 0, loc: Object.fromEntries(['a_pos', 'a_loc', 'a_dat'].map((k) => [k, gl.getAttribLocation(pr, k)])), u: Object.fromEntries(['u_m', 'u_elev', 'u_mpm', 'u_off', 'u_exg', 'u_t', 'u_seed', 'u_lev'].map((k) => [k, gl.getUniformLocation(pr, k)])) };
+    seaGL = { pr, bp: gl.createBuffer(), bl: gl.createBuffer(), bd: gl.createBuffer(), bi: gl.createBuffer(), n: 0, loc: Object.fromEntries(['a_pos', 'a_loc', 'a_dat'].map((k) => [k, gl.getAttribLocation(pr, k)])), u: Object.fromEntries(['u_m', 'u_elev', 'u_mpm', 'u_h', 'u_exg', 'u_t', 'u_base', 'u_dz', 'u_dh'].map((k) => [k, gl.getUniformLocation(pr, k)])) };
   },
   render(gl, args) {
     if (!seaGL || !seaMesh?.any) return;
@@ -3828,7 +3854,8 @@ const seaLayer = {
     gl.uniformMatrix4fv(S.u.u_m, false, M); gl.uniform1f(S.u.u_elev, t.elevation ?? 0); gl.uniform1f(S.u.u_mpm, maplibregl.MercatorCoordinate.fromLngLat(t.center, 1).z);
     gl.uniform1f(S.u.u_exg, map.getTerrain()?.exaggeration || 1); gl.uniform1f(S.u.u_t, performance.now() / 1000);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false);
-    for (let lev = 2; lev >= 0; lev--) { gl.uniform1f(S.u.u_off, lev * 110); gl.uniform1f(S.u.u_seed, lev * 13.7); gl.uniform1f(S.u.u_lev, lev / 2); gl.drawElements(gl.TRIANGLES, S.n, gl.UNSIGNED_INT, 0); }
+    gl.uniform1f(S.u.u_base, SEA_BASE); gl.uniform1f(S.u.u_dz, SEA_DZ); gl.uniform1f(S.u.u_dh, 18 / SEA_SL);
+    for (let k = 0; k < SEA_SL; k++) { gl.uniform1f(S.u.u_h, k / (SEA_SL - 1)); gl.drawElements(gl.TRIANGLES, S.n, gl.UNSIGNED_INT, 0); } // bottom first (seen from above)
     gl.depthMask(true);
     for (const l of Object.values(S.loc)) gl.disableVertexAttribArray(l);
   },
