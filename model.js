@@ -259,10 +259,16 @@
     for (let k = 1; k < Z.length; k++) if (z <= Z[k]) return R[k - 1] + (R[k] - R[k - 1]) * (z - Z[k - 1]) / (Z[k] - Z[k - 1]);
     return R[R.length - 1] - (z - Z[Z.length - 1]) * 0.01; // drying above 600 hPa
   }
+  // (CLOUD: the humidity where cloud starts / is full, and how the model's low / mid / high cloud amount scales it;
+  // exported so the benchmark tools can try others.)
+  // Aloft (from zu, over the next km) cloud forms at a lower humidity: r0u / r1u there. (Fitted toward meteoblue's
+  // cloud-by-height meteograms, 5 Cascades / Olympics sites 22-27 Nov 2026, which carry more cloud at 3-4.5 km than the
+  // GFS humidity gave: agreement 60.5% -> 63.7%, with Stampede Pass last winter and the webcam noons held level.)
+  const CLOUD = { r0: 88, r1: 98, a: 0.25, b: 0.9, zm: 2500, zh: 1e9, hw: 0, zu: 3000, r0u: 74, r1u: 86 };
   function cloudAt(F, i, z) { // 0–1: how much you're in cloud at z
-    const rh = rhAt(F, i, z); if (rh == null) return null;
-    const amt = Math.max(F.cl?.[i] ?? 0, z > 2500 ? F.cm?.[i] ?? 0 : 0) / 100;
-    return sstep(88, 98, rh) * clamp(0.25 + 0.9 * amt, 0, 1);
+    const rh = rhAt(F, i, z); if (rh == null) return null; const q = CLOUD, u = sstep(q.zu, q.zu + 1000, z);
+    const amt = Math.max(F.cl?.[i] ?? 0, z > q.zm ? F.cm?.[i] ?? 0 : 0, z > q.zh ? (F.ch?.[i] ?? 0) * q.hw : 0) / 100;
+    return sstep(q.r0 + (q.r0u - q.r0) * u, q.r1 + (q.r1u - q.r1) * u, rh) * clamp(q.a + q.b * amt, 0, 1);
   }
   // One hour at height z: inCloud (0–1), shadow (0–1: direct sun reaches you), visKm (how far you can see).
   function lightHour(F, i, z, sunUp = 1) {
@@ -300,5 +306,5 @@
     r.q = r.visKm < 0.3 ? 0 : r.visKm < 1.5 ? 1 : r.shadow >= 0.55 ? 3 : r.shadow >= 0.25 ? 2 : 1.5; // 0 worst … 3 best
     return r;
   }
-  globalThis.SkiModel = { D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor, cloudAt, lightHour, lightDay, ageSnow, sunPos, windAt, exposureOf };
+  globalThis.SkiModel = { CLOUD, D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor, cloudAt, lightHour, lightDay, ageSnow, sunPos, windAt, exposureOf };
 })();
