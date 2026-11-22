@@ -1873,7 +1873,12 @@ function card(r, plan, s, head, foot) {
     <div class="grid">
       ${stat('RUN OVERALL', `${qtxt} · ${Math.round(s.q * 100)}`, qcol).replace('class="st"', 'class="st" style="grid-column:1/-1"').replace('<b style="', '<b style="font-size:16px;')}
       ${(() => { const c = s.cover; if (!c) return stat('SNOW COVER', COVER.get(r) === 'pending' ? 'CHECKING…' : '–', DIM).replace('class="st"', 'class="st" style="grid-column:1/-1"');
-        const base = `${Math.round(c.base)}″ AT THE BOTTOM`, txt = c.cov >= 0.9 ? `FULL · ${base}` : c.cov < 0.1 ? 'BARE' : c.top >= c.cov - 0.05 && c.top >= 0.2 ? `TOP ${Math.round(c.top * 100)}% · ${base}` : c.cov >= 0.5 ? `${Math.round(c.cov * 100)}% · ${base}` : `THIN · ${Math.round(c.cov * 100)}%`;
+        // Where it runs out, when it does from the top down: the height and how far is left bare to the bottom (the
+        // samples run evenly down the run's length and height); patchy cover says so. Full and bare need no more.
+        const base = `${Math.round(c.base)}″ AT THE BOTTOM`, n = c.D?.length ?? 0, k = Math.max(0, Math.round(c.top * n) - 1);
+        const endFt = n > 1 ? Math.round((r.zt + (r.zb - r.zt) * k / (n - 1)) / FT / 100) * 100 : null, bareMi = (r.len ?? 0) * 0.6214 * (1 - c.top);
+        const ends = endFt != null ? `SKIABLE TO ~${endFt.toLocaleString('en-US')} FT${bareMi >= 0.1 ? ` · LAST ${bareMi.toFixed(1)} MI BARE` : ''}` : `TOP ${Math.round(c.top * 100)}%`;
+        const txt = c.cov >= 0.9 ? `FULL · ${base}` : c.cov < 0.1 ? 'BARE' : c.top >= c.cov - 0.05 && c.top >= 0.2 ? ends : c.cov >= 0.5 ? `PATCHY · ${Math.round(c.cov * 100)}% · ${base}` : `THIN · ${Math.round(c.cov * 100)}%`;
         return stat('SNOW COVER (≥20″)', txt, c.cov >= 0.9 ? GOOD : c.cov >= 0.5 ? OKC : BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
       ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
@@ -2366,7 +2371,7 @@ map.addControl({
       cb.type = 'checkbox'; cb.checked = layerState[k]; cb.onchange = () => setLayer(k, cb.checked); boxes[k] = cb;
       lab.append(cb, label);
       const key = STRIP[k]?.[1]; // its keyboard shortcut, at the right of the row
-      if (key) { const kb = document.createElement('span'); kb.textContent = key.toUpperCase(); kb.style.cssText = 'margin-left:auto;padding-left:12px;color:#8e9db2;font-weight:600'; lab.style.display = 'flex'; lab.style.alignItems = 'center'; lab.append(kb); }
+      if (key) { const kb = document.createElement('span'); kb.textContent = key.toUpperCase(); kb.style.cssText = 'margin-left:auto;padding-left:12px;color:#8e9db2;font-weight:600'; lab.append(kb); } // (rows are flex from the stylesheet: an inline display here kept the list showing with the panel closed)
       el.append(lab);
     }
     return el;
