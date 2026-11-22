@@ -267,7 +267,12 @@
     const inC = cloudAt(F, i, z); if (inC == null) return null;
     let above = 0; for (let h = z + 150; h <= 5500; h += 250) above = Math.max(above, cloudAt(F, i, h) ?? 0);
     const P = F.P?.[i] ?? 0, hi = (F.ch?.[i] ?? 0) / 100;
-    const shadow = sunUp * (1 - inC) * (1 - above) * (1 - 0.45 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a faint shadow
+    // The model's low cloud over you dims the sun along its slanted path: the lower the sun (winter), the longer the
+    // way through the layer (1 / sin of its height). Tested on 284 webcam noons (Aug–Nov 2026, sun 22–54° up): sun vs
+    // flat light right 82% -> 85%, holding up as the sun got lower. (Mid / high cloud the same way made it worse.)
+    const sa = F.time?.[i] ? sunPos(F.time[i], 47.5, -121.5).alt : 30, path = Math.min(4, 1 / Math.sin(Math.max(sa, 5) * D2R));
+    const lowDim = (F.cl?.[i] ?? 0) / 100 * (1 - inC) * (1 - Math.exp(-0.2 * path));
+    const shadow = sunUp * (1 - inC) * (1 - above) * (1 - lowDim) * (1 - 0.45 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a faint shadow
     // In cloud: ~1 km, more toward its edge (Stampede Pass last winter mostly reported ½–3 mi inside the deck; the
     // whiteouts come from heavy snowfall and the model's own visibility, below).
     let vis = inC > 0.15 ? 1 + 2 * (1 - inC) ** 2 : 30;
