@@ -2181,6 +2181,66 @@ function drawPeaks() {
 }
 map.on('moveend', () => { clearTimeout(peakT); peakT = setTimeout(drawPeaks, tour ? 600 : 120); });
 
+// ---------- The spot popup's pictures (inline SVG): a height column (the cloud deck, the snow line and freezing
+// level by day, this spot), new / storm snow bars, a wind arrow, light icons, and the day's 24 hours at this height
+// (precipitation as snow or rain, temperature, wind; the ski day 9 am–3 pm shaded).
+const PV = { dim: '#8e9db2', line: '#2a3647', snow: '#e8eef8', rain: '#6fb6ff', temp: '#ffb048', wind: '#9fd8ff', deck: '#8f99a8' };
+const svgT = (x, y, s, c = PV.dim, a = 'start', sz = 9) => `<text x="${x}" y="${y}" fill="${c}" font-size="${sz}" font-family="Inter,sans-serif" text-anchor="${a}" letter-spacing="0.5">${s}</text>`;
+function spotColumn(e, Lt, snowLine, fl) { // heights 0–14,000 ft
+  const H = 120, W = 62, top = 6, bot = H - 10, y = (m) => bot - clamp(m / FT / 14000, 0, 1) * (bot - top), x0 = 30, bw = 14;
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="flex:none">`;
+  for (const k of [0, 5000, 10000]) s += `<line x1="${x0 - 3}" x2="${x0}" y1="${y(k * FT)}" y2="${y(k * FT)}" stroke="${PV.dim}" stroke-width="1"/>` + svgT(x0 - 5, y(k * FT) + 3, k ? `${k / 1000}K` : '0', PV.dim, 'end', 8);
+  s += `<rect x="${x0}" y="${top}" width="${bw}" height="${bot - top}" rx="2" fill="#141c28" stroke="${PV.line}"/>`;
+  if (Lt?.base != null) s += `<rect x="${x0}" y="${y(Lt.top)}" width="${bw}" height="${Math.max(2, y(Lt.base) - y(Lt.top))}" fill="${PV.deck}" opacity="0.75"><title>Cloud deck ${ftR(Lt.base)}–${ftR(Lt.top)} ft</title></rect>`;
+  if (snowLine > 0) s += `<line x1="${x0 - 2}" x2="${x0 + bw + 2}" y1="${y(snowLine)}" y2="${y(snowLine)}" stroke="${PV.snow}" stroke-width="1.5" stroke-dasharray="3 2"><title>Snow line ${ftR(snowLine)} ft</title></line>`;
+  if (fl > 0) s += `<line x1="${x0 - 2}" x2="${x0 + bw + 2}" y1="${y(fl)}" y2="${y(fl)}" stroke="${PV.temp}" stroke-width="1" stroke-dasharray="1 2"><title>Freezing level ${ftR(fl)} ft</title></line>`;
+  const ye = y(e); s += `<path d="M${x0 + bw + 2} ${ye} l7 -4 v8 z" fill="#4deb85"/><line x1="${x0}" x2="${x0 + bw}" y1="${ye}" y2="${ye}" stroke="#4deb85" stroke-width="2"/>`;
+  return s + svgT(x0 + bw / 2, H - 1, 'FT', PV.dim, 'middle', 8) + '</svg>';
+}
+function windArrow(from, mph) {
+  const c = windCol(mph), L = 6 + Math.min(mph, 45) / 45 * 12, a = (from + 180) % 360; // pointing where it blows
+  return `<svg width="34" height="34" viewBox="-17 -17 34 34" style="flex:none"><circle r="16" fill="none" stroke="${PV.line}"/>`
+    + `<g transform="rotate(${a})"><line x1="0" y1="${L}" x2="0" y2="${-L}" stroke="${c}" stroke-width="2.4" stroke-linecap="round"/><path d="M0 ${-L - 4} l-4.5 6 h9 z" fill="${c}"/></g>${mph < 1 ? svgT(0, 3, 'CALM', PV.dim, 'middle', 7) : ''}</svg>`;
+}
+function snowBars(d24, storm) {
+  const W = 150, max = Math.max(12, storm, d24), bar = (y, v, c, lab) => `<rect x="44" y="${y}" width="${W - 74}" height="7" rx="2" fill="#141c28"/><rect x="44" y="${y}" width="${Math.max(v > 0 ? 2 : 0, (W - 74) * v / max)}" height="7" rx="2" fill="${c}"/>`
+    + svgT(0, y + 7, lab, PV.dim, 'start', 8) + svgT(W, y + 7, v < 1 ? (v > 0 ? 'TR' : '0') : `${Math.round(v)}″`, '#e8eef8', 'end', 9);
+  return `<svg width="${W}" height="24" viewBox="0 0 ${W} 24" style="display:block">${bar(1, d24, '#e8eef8', '24 HR')}${bar(14, storm, '#9fb3cc', 'STORM')}</svg>`;
+}
+function lightIcon(L) {
+  const fog = L.inCloud > 0.4 || L.visKm < 1.5, sun = L.shadow >= 0.55, part = L.shadow >= 0.25, c = LIGHT_COL(L);
+  const sunG = `<circle cx="9" cy="9" r="4" fill="none" stroke="${c}" stroke-width="1.6"/>${[0, 45, 90, 135, 180, 225, 270, 315].map((a) => `<line x1="9" y1="2" x2="9" y2="0" stroke="${c}" stroke-width="1.4" transform="rotate(${a} 9 9)"/>`).join('')}`;
+  const cloudG = `<path d="M5 15 a4 4 0 0 1 1-8 a5 5 0 0 1 9 1 a3.5 3.5 0 0 1 1 7 z" fill="none" stroke="${c}" stroke-width="1.6"/>`;
+  const fogG = [5, 9, 13].map((y, i) => `<line x1="${2 + i}" x2="${16 - i}" y1="${y + 2}" y2="${y + 2}" stroke="${c}" stroke-width="1.6" stroke-linecap="round"/>`).join('');
+  return `<svg width="18" height="18" viewBox="0 0 18 18" style="vertical-align:-4px">${fog ? fogG : sun ? sunG : part ? `<g transform="translate(-2 -2) scale(0.8)">${sunG}</g><g transform="translate(2 2) scale(0.8)">${cloudG}</g>` : cloudG}</svg>`;
+}
+function dayStrip(F, i0, e) { // 24 h at this height
+  const W = 348, H = 74, l = 22, r = 22, t = 6, b = H - 14, xw = (W - l - r) / 24, X = (h) => l + h * xw;
+  const P = [], T = [], V = [];
+  for (let h = 0; h < 24; h++) {
+    const i = i0 + h, Lv = SkiModel.levels(F, i), tc = Lv ? SkiModel.tempAt(Lv, e) : null, a = SkiModel.windAt(F, i, e), s10 = F.ws10?.[i];
+    P.push([F.P?.[i] ?? 0, tc]); T.push(tc == null ? null : tc * 9 / 5 + 32);
+    const fa = a ? Math.hypot(a[0], a[1]) : null; V.push(fa == null ? null : (s10 == null ? fa : (s10 + fa) / 2) * 0.621);
+  }
+  const pmax = Math.max(2, ...P.map((p) => p[0])), tv = T.filter((v) => v != null), tmin = Math.min(...tv, 20), tmax = Math.max(...tv, 40), vmax = Math.max(20, ...V.filter((v) => v != null));
+  const yT = (f) => b - (f - tmin) / (tmax - tmin) * (b - t), yV = (v) => b - v / vmax * (b - t);
+  let s = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" style="display:block;margin:6px 0 2px">`;
+  s += `<rect x="${X(9)}" y="${t}" width="${X(15) - X(9) + xw}" height="${b - t}" fill="#4deb8512"/>`;
+  s += `<line x1="${l}" x2="${W - r}" y1="${b}" y2="${b}" stroke="${PV.line}"/>`;
+  if (tmin < 32 && tmax > 32) s += `<line x1="${l}" x2="${W - r}" y1="${yT(32)}" y2="${yT(32)}" stroke="${PV.temp}" stroke-width="0.6" stroke-dasharray="2 3" opacity="0.6"/>`;
+  P.forEach(([p, tc], h) => { if (p > 0.05) { const hh = Math.max(1.5, p / pmax * (b - t) * 0.9); s += `<rect x="${X(h) + 1}" y="${b - hh}" width="${xw - 2}" height="${hh}" fill="${tc != null && tc <= 0.5 ? PV.snow : PV.rain}" opacity="0.85"/>`; } });
+  const path = (A, f) => A.map((v, h) => (v == null ? '' : `${h && A[h - 1] != null ? 'L' : 'M'}${(X(h) + xw / 2).toFixed(1)} ${f(v).toFixed(1)}`)).join(' ');
+  s += `<path d="${path(V, yV)}" fill="none" stroke="${PV.wind}" stroke-width="1.3" opacity="0.9"/>`;
+  s += `<path d="${path(T, yT)}" fill="none" stroke="${PV.temp}" stroke-width="1.6"/>`;
+  for (const h of [0, 6, 12, 18]) s += svgT(X(h), H - 3, h === 0 ? '12A' : h === 12 ? '12P' : h < 12 ? `${h}A` : `${h - 12}P`, PV.dim, 'start', 8);
+  s += svgT(l - 3, yT(tmax) + 3, `${Math.round(tmax)}°`, PV.temp, 'end', 8) + svgT(l - 3, yT(tmin) + 3, `${Math.round(tmin)}°`, PV.temp, 'end', 8);
+  s += svgT(W - r + 3, t + 7, `${Math.round(vmax)}`, PV.wind, 'start', 8) + svgT(W - r + 3, t + 16, 'MPH', PV.wind, 'start', 7);
+  s += svgT(W - r + 3, b, `${pmax.toFixed(pmax < 10 ? 1 : 0)}`, PV.dim, 'start', 8) + svgT(W - r + 3, b - 9, 'MM/H', PV.dim, 'start', 7);
+  return s + '</svg>';
+}
+const pvLegend = () => `<div style="display:flex;gap:10px;font-size:9px;letter-spacing:0.8px;color:${PV.dim}">`
+  + `<span><b style="color:${PV.temp}">—</b> TEMP °F</span><span><b style="color:${PV.wind}">—</b> WIND</span><span><b style="color:${PV.snow}">▮</b> SNOW</span><span><b style="color:${PV.rain}">▮</b> RAIN</span><span><b style="color:#4deb85">▮</b> 9–3</span></div>`;
+
 // ---------- Click: a run selects it; anywhere else, the model at that exact spot (nearest forecast point, that
 // elevation and aspect) and the avalanche danger there.
 map.on('click', async (ev) => {
@@ -2209,12 +2269,21 @@ map.on('click', async (ev) => {
       // How far below the nearest crest (highest ground within ~500 m) this spot is: wind loads most just below ridges.
       let crest = e; for (let a = 0; a < 16; a++) for (let rr = 15; rr <= 500; rr += 60) { const qx = Math.round(px + Math.cos(a * Math.PI / 8) * rr / cell), qy = Math.round(py + Math.sin(a * Math.PI / 8) * rr / cell); if (qx >= 0 && qy >= 0 && qx < 256 && qy < 256) crest = Math.max(crest, E[qy * 256 + qx]); }
       const st = SkiModel.ageSnow(F, i0 + 11, e, { az, slope: clamp(sl, 5, 50), lat, lon: lng, dayStart: i0, ridgeDrop: crest - e }), ty = SkiModel.snowType(b, e, st);
-      body += `${lbl} (${Math.round(q * 100)}) · <b>${ty.label}</b><br>${inch(b.depthIn)} in 24 hr · ${inch(b.stormIn)} storm total · SLR ${b.slr}:1 (${b.dens}%)${rsu}`
-        + `${st.recentIn >= 1 ? ` · ${inch(st.recentIn)} loose on top (${Math.round(st.rho)} kg/m³)` : ''}`
-        + `${st.movedIn >= 0.5 ? ` · wind moved ~${Math.round(st.movedIn)}" from ${comp(st.windFrom)}${st.loadIn >= 0.5 ? `, ~${Math.round(st.loadIn)}" deposited here` : st.scourIn >= 0.5 ? `, ~${Math.round(st.scourIn)}" stripped here` : ''} (${Math.round(crest - e)} m below the crest)` : ''}<br>`
-        + `${b.rain > 0.2 ? `rain ${b.rain.toFixed(1)} mm · ` : ''}wind from ${comp(b.windFrom)} ${Math.round(b.windKmh * 0.621)} mph · cloud ${Math.round(b.cloud)}%`
-        + `${b.daySnowLine > 0 ? ` · snow line ${Math.round((b.daySnowLine) / FT / 100) * 100} ft by day` : ''}<br>`
-        + (Lt ? lightHTML(Lt) : '')
+      // Pictures: the height column (deck, snow line, freezing level, this spot), snow bars, wind arrow, light icon, the day's hours.
+      let fl = 0, fn = 0; for (let i = i0 + 9; i <= i0 + 15; i++) if (F.fl?.[i] != null) { fl += F.fl[i]; fn++; } fl = fn ? fl / fn : 0;
+      const mph = Math.round(b.windKmh * 0.621), slrCol = b.slr >= 12 ? '#4deb85' : b.slr >= 9 ? '#ffb048' : '#ff6b5a', key = (c, s, dash) => `<span style="white-space:nowrap"><b style="color:${c}">${dash}</b> ${s}</span>`;
+      body += `${lbl} (${Math.round(q * 100)}) · <b style="color:${snowCol(ty)}">${ty.label}</b>`
+        + `<div style="display:flex;gap:10px;align-items:flex-start;margin:6px 0 2px">${spotColumn(e, Lt, b.daySnowLine, fl)}<div style="flex:1;min-width:0">`
+        + snowBars(b.depthIn, b.stormIn)
+        + `<div style="margin-top:2px"><b style="color:${slrCol}">SLR ${b.slr}:1</b> <span style="color:#8e9db2">(${b.dens}%)${rsu}</span></div>`
+        + `${st.recentIn >= 1 ? `<div>${inch(st.recentIn)} loose on top <span style="color:#8e9db2">(${Math.round(st.rho)} kg/m³)</span></div>` : ''}`
+        + `${st.movedIn >= 0.5 ? `<div style="color:#c9d4e3">wind moved ~${Math.round(st.movedIn)}" from ${comp(st.windFrom)}${st.loadIn >= 0.5 ? `, ~${Math.round(st.loadIn)}" deposited here` : st.scourIn >= 0.5 ? `, ~${Math.round(st.scourIn)}" stripped here` : ''} <span style="color:#8e9db2">(${Math.round(crest - e)} m below the crest)</span></div>` : ''}`
+        + `<div style="display:flex;align-items:center;gap:8px;margin-top:4px">${windArrow(b.windFrom, mph)}<div style="line-height:1.35"><b style="color:${windCol(mph)}">${mph < 1 ? 'CALM' : `${comp(b.windFrom)} ${mph} MPH`}</b><br><span style="color:#8e9db2">cloud ${Math.round(b.cloud)}%${b.rain > 0.2 ? ` · <span style="color:#6fb6ff">rain ${b.rain.toFixed(1)} mm</span>` : ''}</span></div></div>`
+        + `<div style="display:flex;flex-wrap:wrap;gap:2px 9px;font-size:9px;letter-spacing:0.6px;color:#8e9db2;margin-top:5px">`
+        + `${key('#4deb85', `HERE ${ftR(e)}`, '▶')}${Lt?.base != null ? key('#8f99a8', `DECK ${ftR(Lt.base)}–${ftR(Lt.top)}`, '▮') : ''}${b.daySnowLine > 0 ? key('#e8eef8', `SNOW LINE ${ftR(b.daySnowLine)}`, '┄') : ''}${fl > 0 ? key('#ffb048', `0°C ${ftR(fl)}`, '┈') : ''}`
+        + `</div></div></div>`
+        + (Lt ? `${lightIcon(Lt)} ${lightHTML(Lt)}` : '')
+        + (i0 >= 0 ? dayStrip(F, i0, e) + pvLegend() : '')
         + `<span style="color:#8e9db2">${p >= NG ? 'ski-spot forecast' : 'grid forecast'} ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)</span>`;
     }
   } else body += '<span style="color:#8e9db2">forecast still loading</span>';
