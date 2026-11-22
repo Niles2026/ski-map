@@ -2308,10 +2308,10 @@ function colorRuns() {
     if (c) { map.setFeatureState({ source: 'routes', id: i }, { c }); rcSet.add(i); } else if (rcSet.has(i)) { map.setFeatureState({ source: 'routes', id: i }, { c: null }); rcSet.delete(i); }
   });
 }
-function setRunCol(v) {
+function setRunCol(v, quiet = false) {
   RUN_COL = v; try { localStorage.setItem('ski-run-col', v); } catch { /* fine */ }
   if (rcBtn) { rcBtn.textContent = RC_TAG[v]; rcBtn.classList.toggle('on', v !== 'off'); }
-  colorRuns(); status(RC_NAME[v] + (v === 'off' ? '' : ' · GREEN GOOD · AMBER FAIR · RED POOR')); setTimeout(() => status(''), 4000);
+  colorRuns(); if (quiet) return; status(RC_NAME[v] + (v === 'off' ? '' : ' · GREEN GOOD · AMBER FAIR · RED POOR')); setTimeout(() => status(''), 4000);
 }
 addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'u' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); } });
 function bestRun() {
@@ -3198,8 +3198,8 @@ const LAYERS = [ // key, label, on, set
   ['3d', '3D TERRAIN', true, (v) => { if (v) { map.setTerrain(terrainNow()); if (map.getPitch() < 20) map.easeTo({ pitch: 50 }); } else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0 }); } }],
 ];
 const VIEWS = {
-  ski: { label: 'SKI QUALITY', set: { grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
-  vis: { label: 'VISIBILITY', set: { grades: false, snow: true, cloud: true, avy: false, slope: false, windload: false, wind: false } },
+  ski: { label: 'SKI QUALITY', rc: 'snow', set: { grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
+  vis: { label: 'VISIBILITY', rc: 'vis', set: { grades: false, snow: true, cloud: true, avy: false, slope: false, windload: false, wind: false } },
   avy: { label: 'AVALANCHE', set: { grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
 };
 const layerState = Object.fromEntries(LAYERS.filter(Boolean).map(([k, , on]) => [k, on])), boxes = {};
@@ -3223,6 +3223,7 @@ let view = (() => { try { const v = localStorage.getItem('ski-map-view'); return
 function applyView(v) {
   view = v; try { localStorage.setItem('ski-map-view', v); } catch { /* fine */ }
   for (const [k, on] of Object.entries(VIEWS[v].set)) setLayer(k, on);
+  if (VIEWS[v].rc && RUN_COL !== VIEWS[v].rc) setRunCol(VIEWS[v].rc, true); // (the runs coloured to match: RS for ski quality, RV for visibility)
   document.querySelectorAll('#views button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
 }
 { // the view buttons, under the days
