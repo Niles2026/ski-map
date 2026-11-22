@@ -26,7 +26,7 @@
     ['unnamed', true, 'Include unnamed lines', 'on', null, 'Run picks'],
     ['alts', 2, 'Other choices shown under the best run', 'sel', [[0, 'None'], [1, '1'], [2, '2'], [3, '3'], [4, '4']], 'Run picks'],
     ['altKm', 2, 'Other choices at least this far apart', 'num', [0.5, 10, 0.5, 'km'], 'Run picks'],
-    ['stayQ', 5, 'Say "stay home" when the best run scores under', 'sel', [[0, 'Never'], [3, '3'], [5, '5'], [10, '10'], [15, '15'], [20, '20'], [25, '25']], 'Run picks'],
+    ['stayScore', 30, 'Say "stay home" when the best run scores under', 'sel', [[0, 'Never'], [10, '10'], [20, '20'], [30, '30'], [40, '40'], [50, '50'], [60, '60']], 'Run picks'], // (stayScore: the 0-100 scale since 22 Nov 2026; the old stayQ was on the model's own)
 
     ['openDay', 'last', 'Day shown when the map opens', 'sel', [['last', 'The last day I picked'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['sat', 'Next Saturday'], ['wed', 'Next Wednesday']], 'Map'],
     ['exagFar', 1.4, 'Height exaggeration, zoomed out', 'num', [1, 2.5, 0.1, '×'], 'Map'],

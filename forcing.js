@@ -38,13 +38,14 @@
   // t500, z850, z700, z500, ws850, wd850, ws700, wd700, rh925, rh850, rh700, rh600 (%), cl, cm, ch (low/mid/high cloud
   // %), vis (m), ws10, wd10, wg10 (surface wind 10 m up: HRRR then NBM; direction from; NBM gusts: km/h) } (arrays; null where nothing
   // has data).
-  async function fetchForcing(pts, { start, end, tz = 'America/Los_Angeles', batch = 50, onProgress, onWait } = {}) {
+  // host: Open-Meteo's archive of past forecasts (historical-forecast-api.open-meteo.com) for a replay of past days.
+  async function fetchForcing(pts, { start, end, tz = 'America/Los_Angeles', batch = 50, onProgress, onWait, host = 'api.open-meteo.com' } = {}) {
     const out = new Array(pts.length);
     const span = `&start_date=${start}&end_date=${end}&timezone=${encodeURIComponent(tz)}`;
     let done = 0;
     for (let b0 = 0; b0 < pts.length; b0 += batch) {
       const B = pts.slice(b0, b0 + batch), ll = `latitude=${B.map((p) => p[0])}&longitude=${B.map((p) => p[1])}`;
-      const base = `https://api.open-meteo.com/v1/forecast?${ll}${span}`;
+      const base = `https://${host}/v1/forecast?${ll}${span}`;
       const nbm = await get(`${base}&models=ncep_nbm_conus&hourly=${NBM}`, onWait);
       const hrrr = await get(`${base}&models=gfs_hrrr&hourly=${PROFILE},wind_speed_10m,wind_direction_10m`, onWait); // (10)
       const gfs = await get(`${base}&models=gfs_seamless&hourly=${GFS}`, onWait);

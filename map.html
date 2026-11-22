@@ -2443,7 +2443,7 @@ function card(r, plan, s, head, foot) {
     const st = b ? SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }) : null; // the surface on this run's aspect, aged
     const ty = b ? snowType(b, s.zmid, st) : { key: 'firm', label: 'UNKNOWN' };
     const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid, { az: r.aspect, slope: r.slope, hz: r.hz }) : null;
-    const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, qtxt = s.q >= 0.38 ? 'GOOD' : s.q >= 0.22 ? 'FAIR' : 'POOR'; // the run overall: snow, light, avalanche danger
+    const qcol = qCol(s.q), qtxt = qBand(s.q); // the run overall: snow, light, avalanche danger (s.q on the shown scale: calQ)
     const mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
     const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
     const avyLbl = `AVALANCHE${AVY_SAMPLE ? ' (SAMPLE)' : ' (NWAC)'}`, dangerTxt = s.danger == null ? 'NO RATING' : DANGER[s.danger], probs = runProblems(r, s);
@@ -2501,11 +2501,26 @@ function dayRuns(iso) {
     const plan = dayFits(r, iso); if (!plan) continue;
     n++;
     const s = runScore(r, iso); if (!s) continue; // (a copy: scaled here for the trip)
-    s.q *= tripFactor(r, plan, s);
+    s.q = calQ(s.q * tripFactor(r, plan, s));
     all.push({ r, plan, s });
   }
   return { n, all };
 }
+// The score shown (0-1, as 0-100): the model's own (every cut multiplied in, the trip's too: on a storm day a run
+// with a good snow grade ends near 0.01) put on a scale where last December averages 65. Fitted 22 Nov 2026 on
+// December 2025 replayed (map.html?replay=: Open-Meteo's archived forecasts, no avalanche ratings or NOAA cover),
+// ~300 day-trip runs a day, 9,273 run-days: the model's scores there had a mean of 0.065 (a tenth exactly 0, half
+// under 0.015, a tenth over 0.2). The knots are that month's tenths and twentieths, each shown as (its share)^0.463;
+// in order (a better run still scores higher), linear between.
+const SCORE_K = [[0, 0], [0.001, 0.415], [0.0022, 0.475], [0.0033, 0.526], [0.0044, 0.573], [0.0062, 0.615], [0.008, 0.654], [0.0107, 0.691], [0.0149, 0.726], [0.0225, 0.758], [0.0357, 0.789], [0.051, 0.819], [0.0703, 0.848], [0.0935, 0.875], [0.1202, 0.902], [0.1528, 0.928], [0.1954, 0.952], [0.2752, 0.977], [0.4241, 0.995], [1, 1]];
+function calQ(q) {
+  if (!(q > 0)) return 0;
+  for (let i = 1; i < SCORE_K.length; i++) if (q <= SCORE_K[i][0]) { const [x0, y0] = SCORE_K[i - 1], [x1, y1] = SCORE_K[i]; return y0 + (y1 - y0) * (q - x0) / (x1 - x0); }
+  return 1;
+}
+// Bands on that scale (last December: 38% good, 28% fair, 33% poor).
+const Q_GOOD = 0.8, Q_FAIR = 0.6;
+const qBand = (q) => (q >= Q_GOOD ? 'GOOD' : q >= Q_FAIR ? 'FAIR' : 'POOR');
 // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it. (The run card for a
 // selected run takes the same, so its score is the grid's.)
 const tripFactor = (r, plan, s) => (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - (SK.preferTour ?? 4))) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
@@ -2583,7 +2598,7 @@ function colorRuns() {
   ROUTES.forEach((r, i) => {
     if (r.kind !== 'down') return;
     const s = RUN_COL === 'off' ? null : runScore(r, day);
-    const c = !s ? null : RUN_COL === 'score' ? (s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : RUN_COL === 'avy' ? runAvyCol(r, s) : runSnowCol(r, s);
+    const c = !s ? null : RUN_COL === 'score' ? qCol(calQ(s.q)) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : RUN_COL === 'avy' ? runAvyCol(r, s) : runSnowCol(r, s);
     // (Only clear a colour that was set: removeFeatureState on a run with no state breaks MapLibre 4.7's render -
     // it throws in coalesceChanges on every frame, silently, and the map stays blank.)
     if (c) { if (rcLast.get(i) !== c) { map.setFeatureState({ source: 'routes', id: i }, { c }); rcLast.set(i, c); } rcSet.add(i); }
@@ -2611,7 +2626,7 @@ function bestRun() {
   }
   const best = top[0];
   bestShown = best ? { ...best, n, alts: top.slice(1) } : null;
-  if (bestShown) bestShown.stay = best.s.q < (SK.stayQ ?? STAY_Q * 100) / 100 ? stayReasons(day) : null;
+  if (bestShown) bestShown.stay = best.s.q < (SK.stayScore ?? STAY_Q * 100) / 100 ? stayReasons(day) : null;
   confBars();
   showCard();
 }
@@ -2640,8 +2655,8 @@ function runCond(R, iso) {
 const kc = (...xs) => xs.map(([c, t]) => `<span style="color:${c}">${t}</span>`).join(' · '); // (a colour key)
 // key: what the colours mean (shown under the buttons).
 const RANK_M = {
-  score: { label: 'SCORE', key: () => `SCORE 0–100 · ${kc([GOOD, 'GOOD 38+'], [OKC, 'FAIR 22–37'], [BAD, 'POOR UNDER 22'])} · STAY HOME UNDER ${SK.stayQ ?? 5}`, f: (s) => ({ v: s.q, t: Math.round(s.q * 100), c: qCol(s.q) }) },
-  snow: { label: 'SNOW', title: 'The snow grade alone (before light, danger, depth and the trip)', key: () => `SNOW GRADE 0–100 · ${kc([GOOD, 'GOOD 38+'], [OKC, 'FAIR 22–37'], [BAD, 'POOR UNDER 22'])}`, f: (s) => ({ v: s.snow, t: Math.round(s.snow * 100), c: qCol(s.snow) }) },
+  score: { label: 'SCORE', key: () => `SCORE 0–100 · ${kc([GOOD, `GOOD ${Q_GOOD * 100}+`], [OKC, `FAIR ${Q_FAIR * 100}–${Q_GOOD * 100 - 1}`], [BAD, `POOR UNDER ${Q_FAIR * 100}`])} · STAY HOME UNDER ${SK.stayScore ?? STAY_Q * 100}`, f: (s) => ({ v: s.q, t: Math.round(s.q * 100), c: qCol(s.q) }) },
+  snow: { label: 'SNOW', title: 'The snow grade alone (before light, danger, depth and the trip)', key: () => `SNOW GRADE 0–100 · ${kc([GOOD, 'GOOD 38+'], [OKC, 'FAIR 22–37'], [BAD, 'POOR UNDER 22'])}`, f: (s) => ({ v: s.snow, t: Math.round(s.snow * 100), c: snowQCol(s.snow) }) },
   type: { label: 'TYPE', title: 'Snow type on its aspect: PW powder, MD medium, HV heavy, WD wind-affected, ST settled, CN corn, CR crust, RN rain, FM firm', key: () => `SNOW TYPE · ${kc([GOOD, 'PW POWDER · CN CORN'], [OKC, 'MD MEDIUM · HV HEAVY · ST SETTLED · WD WIND'], [BAD, 'CR CRUST · RN RAIN · FM FIRM'])}`, f: (s, R, iso) => { const c = runCond(R, iso); return c ? { v: COL_RANK[c.col] + s.q, t: TYPE_TAG[c.ty.key] ?? '?', c: c.col, title: c.ty.label } : null; } },
   slr: { label: 'SLR', title: 'Surface snow-to-liquid ratio: the top snow on its aspect as it has aged by midday (1000 / density)', key: () => `SURFACE SLR (X:1) · ${kc([GOOD, '12+ LIGHT'], [OKC, '9–11'], [BAD, 'UNDER 9 DENSE'])}`, f: (s, R, iso) => { const c = runCond(R, iso); return c?.slr ? { v: c.slr, t: c.slr, c: c.slr >= 12 ? GOOD : c.slr >= 9 ? OKC : BAD } : null; } },
   n24: { label: 'NEW', title: 'New snow, 24 hours (in)', key: () => `NEW SNOW 24 HR (IN) · ${kc([GOOD, '6–18'], [OKC, '2–5'], [BAD, '18+ TOO DEEP'], [DIM, 'UNDER 2'])}`, f: (s) => ({ v: s.n24, t: Math.round(s.n24), c: s.n24 > 18 ? BAD : s.n24 >= 6 ? GOOD : s.n24 >= 2 ? OKC : DIM }) },
@@ -2668,7 +2683,8 @@ async function rankAll() {
   }
   RANK = { gen: g0, rows: [...rows.values()].sort((a, b) => b.best - a.best) }; rankBusy = false;
 }
-const qCol = (q) => (q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD);
+const qCol = (q) => (q >= Q_GOOD ? GOOD : q >= Q_FAIR ? OKC : BAD); // (a shown score: calQ)
+const snowQCol = (q) => (q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD); // (the snow grade alone, the model's own scale)
 function drawRank() {
   if (!rankEl.classList.contains('on')) return;
   rankEl.classList.toggle('big', rankBig);
@@ -2844,7 +2860,7 @@ function showConfidence() {
 // Some days the answer is not to go: even the best run scores under 5 (of 100; was 10, which called 7 of 12 days in
 // late November stay-home). Why, from the ten best runs: rain on most of them, too little snow on most, whiteout, high
 // avalanche danger - else just poor snow everywhere.
-const STAY_Q = 0.05;
+const STAY_Q = 0.3; // (on the shown scale: last December's best run of the day was under it on a stormy or rainy day)
 function stayReasons(iso) {
   const top = [];
   for (const r of ROUTES) {
@@ -2888,7 +2904,7 @@ let ALT_ROWS = [];
 function altRows(list, labels) {
   ALT_ROWS = list.slice(0, labels.length); if (!ALT_ROWS.length) return '';
   return `<div class="alts">${ALT_ROWS.map((x, i) => {
-    const q = x.s.q, c = q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD, t = q >= 0.38 ? 'GOOD' : q >= 0.22 ? 'FAIR' : 'POOR';
+    const q = x.s.q, c = qCol(q), t = qBand(q);
     return `<div class="alt" data-i="${i}"><span>${labels[i]}</span><b>${x.r.name.toUpperCase()}</b><em>${Math.round((x.r.zt - x.r.zb) / FT).toLocaleString('en-US')} FT DOWN · ${hm(x.plan.drive)} DRIVE</em><i style="color:${c}">${t} · ${Math.round(q * 100)}</i></div>`;
   }).join('')}</div>`;
 }
@@ -2901,7 +2917,7 @@ function showCard() {
   }
   if (SEL) {
     const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day), fit = r.acc != null && s ? dayFits(r, day) : null;
-    if (fit) s.q *= tripFactor(r, fit, s); // (as the grid and the day's best: a run that fits a day trip)
+    if (s) s.q = calQ(s.q * (fit ? tripFactor(r, fit, s) : 1)); // (as the grid and the day's best: a run that fits a day trip)
     const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
     const others = bestShown ? [bestShown, ...(bestShown.alts ?? [])].filter((x) => x.r !== r) : [];
     panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot) + altRows(others, bestShown && bestShown.r !== r ? ["DAY'S BEST", '2ND', '3RD'] : ['2ND', '3RD']);
