@@ -33,7 +33,7 @@
   @keyframes findpulse { from { transform: scale(0.6); opacity: 1; } to { transform: scale(2.2); opacity: 0; } }
   #status { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 5; font: 500 12px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 14px; display: none; }
   #passmode a { color: #ffb4aa; pointer-events: auto; cursor: pointer; text-decoration: underline; }
-  #best { position: absolute; right: 16px; bottom: 34px; z-index: 5; width: 370px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 11px 14px; color: #e8eef8; font-family: Inter, sans-serif; cursor: pointer; display: none; box-shadow: 0 8px 30px #000a; }
+  #best { position: absolute; right: 10px; bottom: 34px; /* right edge in line with the map's buttons and the layers strip */ z-index: 5; width: 370px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 11px 14px; color: #e8eef8; font-family: Inter, sans-serif; cursor: pointer; display: none; box-shadow: 0 8px 30px #000a; }
   #best.sel { border-color: #6d5a92; }
   #best .bh { font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; display: flex; justify-content: space-between; }
   #best .x { font: 400 20px Inter, sans-serif; line-height: 10px; color: #aab9cd; padding: 0 2px 4px 12px; cursor: pointer; }
@@ -100,6 +100,9 @@
   #legend div.flash { animation: keyflash 1.8s ease-out; }
   @keyframes keyflash { 0%, 30% { background: #ffd45a33; box-shadow: 0 0 0 3px #ffd45a33; } 100% { background: transparent; box-shadow: none; } }
   .dragging { opacity: 0.85; transition: none !important; }
+  /* No text highlighting when dragging the map or a panel (the search box still selects). */
+  body { user-select: none; -webkit-user-select: none; }
+  input, textarea { user-select: text; -webkit-user-select: text; }
   .peak { white-space: nowrap; color: #eef2f8; font: 600 11px Inter, sans-serif; letter-spacing: 1.6px; text-shadow: 0 0 3px #000, 0 0 8px #000, 0 0 14px #000; pointer-events: none; }
   .peak .t { display: inline-block; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 8px solid #f2f5fa; margin-right: 6px; }
   .peak .e { font-weight: 400; color: #aab9cd; margin-left: 6px; letter-spacing: 1px; }
@@ -130,6 +133,7 @@
 <script src="peaks.js"></script>
 <script src="context.js"></script>
 <script src="routes.js"></script>
+<script src="towns.js"></script>
 <script src="avy-sample.js"></script>
 </head>
 <body>
@@ -1032,7 +1036,9 @@ maplibregl.addProtocol('lights', async (p) => {
   for (let i = 0; i < d.length; i += 4) {
     const lum = (0.3 * d[i] + 0.55 * d[i + 1] + 0.15 * d[i + 2]) / 255, l0 = clamp((lum - 0.2) / 0.6, 0, 1); // satellite brightness, its dark-blue land taken out
     let v = l0;
-    if (R) { const road = clamp((R[i] - R[i + 2]) / 110, 0, 1) * R[i + 3] / 255; v = l0 * (base + 1.15 * road); } // the light is on the streets (Esri draws roads orange; its labels don't count)
+    // The light is on the streets: Esri draws roads salmon (red well above green); its road names' cream halos (red
+    // and green alike) don't count, or the names glowed on the map.
+    if (R) { const road = clamp((R[i] - R[i + 1] - 28) / 40, 0, 1) * R[i + 3] / 255; v = l0 * (base + 1.15 * road); }
     v = clamp(v, 0, 1);
     d[i] = 255; d[i + 1] = 190 + 50 * v; d[i + 2] = 110 + 80 * v; d[i + 3] = 255 * Math.min(1, v * 1.2);
   }
@@ -1113,6 +1119,7 @@ const map = new maplibregl.Map({
       roads: { type: 'geojson', data: EMPTY }, closed: { type: 'geojson', data: EMPTY }, gates: { type: 'geojson', data: EMPTY }, spots: { type: 'geojson', data: EMPTY },
       stations: { type: 'geojson', data: EMPTY }, stationArrows: { type: 'geojson', data: EMPTY }, lakes: { type: 'geojson', data: EMPTY }, rivers: { type: 'geojson', data: EMPTY },
       rosePetals: { type: 'geojson', data: EMPTY }, roseHubs: { type: 'geojson', data: EMPTY }, roseLabels: { type: 'geojson', data: EMPTY },
+      towns: { type: 'geojson', data: { type: 'FeatureCollection', features: (window.TOWNS ?? []).map(([n, lat, lon, r, p]) => ({ type: 'Feature', properties: { n, r, p }, geometry: { type: 'Point', coordinates: [lon, lat] } })) } },
       drive: { type: 'geojson', data: EMPTY }, driveClosed: { type: 'geojson', data: EMPTY },
       routes: { type: 'geojson', data: lines(ROUTES.map(rco), (i) => ({ kind: ROUTES[i].kind })) },
       sel: { type: 'geojson', data: EMPTY },
@@ -1171,6 +1178,13 @@ const map = new maplibregl.Map({
       { id: 'st-dot', type: 'circle', source: 'stations', filter: ['any', ['!', ['get', 'rose']], ['<', ['zoom'], 8.5]] /* from 8.5 the wind stations are roses (ROSE_ZOOM) */, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 3, 12, 5.5], 'circle-color': ['get', 'col'], 'circle-stroke-color': '#070a10', 'circle-stroke-width': 1.5 } },
       { id: 'gates', type: 'circle', source: 'gates', paint: { 'circle-radius': 4.5, 'circle-color': '#ff6b5a', 'circle-stroke-color': '#ff6b5a', 'circle-stroke-width': 2 } },
       { id: 'spots', type: 'circle', source: 'spots', paint: { 'circle-radius': 5, 'circle-color': '#070a10', 'circle-stroke-width': 2, 'circle-stroke-color': ['get', 'col'] } },
+      // Town names (OpenStreetMap, towns.js), quiet: cities from zoom 5, towns 7.5, villages 9.5, hamlets 11; the
+      // bigger first where they'd overlap.
+      ...[[0, 5, 12, '#cfd8e6'], [1, 7.5, 11, '#aab9cd'], [2, 9.5, 10, '#8e9db2'], [3, 11, 9.5, '#8e9db2']].map(([rank, minzoom, size, col]) => ({
+        id: `town-${rank}`, type: 'symbol', source: 'towns', minzoom, filter: ['==', ['get', 'r'], rank],
+        layout: { 'text-field': ['get', 'n'], 'text-font': ['Open Sans Semibold'], 'text-size': size, 'text-transform': 'uppercase', 'text-letter-spacing': 0.15, 'text-padding': 6, 'symbol-sort-key': ['-', 0, ['get', 'p']] },
+        paint: { 'text-color': col, 'text-halo-color': '#070a10', 'text-halo-width': 1.2, 'text-opacity': ['interpolate', ['linear'], ['zoom'], minzoom, 0, minzoom + 0.6, 0.9] },
+      })),
     ],
   },
 });
@@ -1394,6 +1408,7 @@ function draggable(el, handle, key) {
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 || !e.target.closest(handle) || e.target.closest('.x')) return;
     const r = el.getBoundingClientRect(); st = { dx: e.clientX - r.left, dy: e.clientY - r.top, x0: e.clientX, y0: e.clientY }; moved = false;
+    getSelection()?.removeAllRanges(); // (a drag starts no text selection)
   });
   addEventListener('pointermove', (e) => {
     if (!st) return;
@@ -1847,7 +1862,7 @@ const GOOD = '#4deb85', OKC = '#ffb048', BAD = '#ff6b5a', DIM = '#8e9db2';
 // A tent: a run that doesn't fit a 4 am – 8 pm day from Seattle (an overnight).
 const TENT = (size = 18, col = 'currentColor') => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="${col}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-3px"><path d="M12 4L2.5 20h19z"/><path d="M12 4v16M9 20l3-6 3 6"/></svg>`;
 const panel = document.createElement('div'); panel.id = 'best'; document.body.append(panel);
-draggable(panel, '.bh', 'best'); // (by its header line)
+draggable(panel, '.bh', 'best-r'); // (by its header line; -r: an old dragged spot is forgotten, it starts lined up at the right)
 let bestShown = null, SEL = null;
 // The best-run card's title names the chosen day: TODAY'S, TOMORROW'S, WEDNESDAY'S within the coming week, and
 // WEDNESDAY THE 2ND'S beyond it.
@@ -2613,11 +2628,15 @@ const camHeight = () => { // the camera's height (m) over the ground point it lo
 function kbStep(t) {
   const dt = Math.min(0.05, (t - (kbLast || t)) / 1000); kbLast = t;
   const x = (held.has('ArrowRight') ? 1 : 0) - (held.has('ArrowLeft') ? 1 : 0), y = (held.has('ArrowDown') ? 1 : 0) - (held.has('ArrowUp') ? 1 : 0), l = Math.hypot(x, y) || 1;
-  const turning = held.shift, ease = Math.min(1, dt * 7);
-  const tp = turning ? [0, 0] : [x / l * 850, y / l * 850], tr = turning ? [x * 80, -y * 40] : [0, 0]; // px/s; deg/s of turn and tilt
+  const turning = held.shift;
+  const tp = turning ? [0, 0] : [x / l * 450, y / l * 450], tr = turning ? [x * 45, -y * 25] : [0, 0]; // px/s; deg/s of turn and tilt
   const h = camHeight(), tz = held.has(' ') ? (held.shift ? -1 : 1) * Math.max(100, h * 0.5) : 0; // m/s up or down, faster the higher (half the height a second)
-  kv = [kv[0] + (tp[0] - kv[0]) * ease, kv[1] + (tp[1] - kv[1]) * ease]; kr = [kr[0] + (tr[0] - kr[0]) * ease, kr[1] + (tr[1] - kr[1]) * ease]; kz += (tz - kz) * ease;
-  const moving = Math.hypot(...kv) > 0.5 || Math.hypot(...kr) > 0.05 || Math.abs(kz) > 1;
+  // Momentum: speeding up gently while a key is held, gliding to a stop over ~2–3 s once let go (eased by time, not
+  // by frame, so it feels the same at any frame rate).
+  const up = 1 - Math.exp(-2.4 * dt), glide = 1 - Math.exp(-1.6 * dt);
+  const ev = tp[0] || tp[1] ? up : glide, er = tr[0] || tr[1] ? up : glide, ez = tz ? up : glide;
+  kv = [kv[0] + (tp[0] - kv[0]) * ev, kv[1] + (tp[1] - kv[1]) * ev]; kr = [kr[0] + (tr[0] - kr[0]) * er, kr[1] + (tr[1] - kr[1]) * er]; kz += (tz - kz) * ez;
+  const moving = Math.hypot(...kv) > 3 || Math.hypot(...kr) > 0.2 || Math.abs(kz) > 3;
   if (moving) { camBusy = performance.now(); if (!kbFrozen && map.terrain) { map._elevationFreeze = true; kbFrozen = true; } }
   if (Math.hypot(...kv) > 0.5) map.panBy([kv[0] * dt, kv[1] * dt], { duration: 0 });
   if (Math.hypot(...kr) > 0.05) map.jumpTo({ bearing: map.getBearing() + kr[0] * dt, pitch: clamp(map.getPitch() + kr[1] * dt, 0, 70) });
@@ -2627,7 +2646,7 @@ function kbStep(t) {
   }
   if (held.size || moving) kbRaf = requestAnimationFrame(kbStep);
   else {
-    kbRaf = 0; kbLast = 0;
+    kbRaf = 0; kbLast = 0; kv = [0, 0]; kr = [0, 0]; kz = 0; // (the glide's last trickle dropped)
     if (kbFrozen) { kbFrozen = false; map._elevationFreeze = false; if (map.terrain) map.transform.recalculateZoom(map.terrain); map.triggerRepaint(); }
     map.fire('moveend');
   }
