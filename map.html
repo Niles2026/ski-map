@@ -1736,7 +1736,7 @@ function avyHTML(lat, lon, ft, az) {
   const z = zoneAt(lat, lon); if (!z) return '';
   const off = DAYS.indexOf(day), d = dayDanger(z, off), band = bandOf(ft), a = Math.round((((az % 360) + 360) % 360) / 45) % 8;
   const tag = AVY_SAMPLE ? `<br><span style="color:#ffb048">${sampleTag()}</span>` : '';
-  if (!d) return `<div style="margin-top:6px"><b>AVALANCHE · ${z.name.toUpperCase()}</b>${tag}<br><span style="color:#8e9db2">${off > 1 ? 'forecasts cover today and tomorrow only' : 'no rating yet'}</span></div>`;
+  if (!d) return off > 1 ? '' : `<div style="margin-top:6px"><b>AVALANCHE · ${z.name.toUpperCase()}</b>${tag}<br><span style="color:#8e9db2">NO RATING</span></div>`; // (beyond NWAC's days: nothing)
   const row = (b) => { const v = d[BANDS[b]] ?? 0, t = `${['BELOW TREELINE', 'NEAR TREELINE', 'ALPINE'][b]} ${DANGER[v]}`; return `<span style="color:${DANGER_COL[v]}">■</span> ${b === band ? `<b>${t}</b>` : `<span style="color:#aab9cd">${t}</span>`}`; };
   const probs = zoneProblems(z).map((q) => {
     const here = q.loc?.includes(`${ASPECTS[a]} ${BANDS[band]}`), sz = q.size?.length ? ` · D${q.size[0]}${q.size[1] && q.size[1] !== q.size[0] ? `–${q.size[1]}` : ''}` : '';
@@ -1763,8 +1763,8 @@ function visTxt(km) {
 }
 function lightHTML(L) {
   const sh = L.shadow >= 0.55 ? 'your shadow most of the day' : L.shadow >= 0.25 ? 'your shadow on and off' : 'no shadow';
-  const deck = L.base != null ? ` · cloud deck ${ftR(L.base)}–${ftR(L.top)} ft${L.below ? ' (below you)' : L.inCloud > 0.4 ? ' (you\'re in it)' : ''}` : '';
-  return `<b style="color:${LIGHT_COL(L)}">LIGHT: ${L.label}</b><br>${sh} · see ${visTxt(L.visKm).replace('MI', 'mi').replace('FT', 'ft')}${deck}<br>`;
+  // (the cloud deck itself is drawn in the popup's height column)
+  return `<b style="color:${LIGHT_COL(L)}">LIGHT: ${L.label}</b><br>${sh} · see ${visTxt(L.visKm).replace('MI', 'mi').replace('FT', 'ft')}<br>`;
 }
 
 // ---------- Run cards. Today's Best Run: for the selected day, the best descent you can do as a day trip from
