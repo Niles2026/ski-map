@@ -335,9 +335,33 @@ function gradesFor(iso) {
 // ---------- Speed: each day's grades (gradesFor, ~0.1 s) are worked out once per forecast and kept; the workers keep
 // a few days' states too, so a tile for any of them can be painted at any time (and the day before and after are
 // painted ahead while the map is idle: see prefetch). GEN counts forecasts (a new one, or the stations' correction).
-const DS = new Map(); let DS_F = null, GEN = 0, HAS_G = null;
+// ---------- meteoblue's cloud, where its meteogram was opened: the app reads the cloud cover by height from the page
+// you opened (main.rs, CAPTURE) and hands it here. Kept 12 hours; within 12 km of that spot it replaces our cloud
+// (the layer, the light, the deck, the run scores), fading back to ours by 25 km. (meteoblue's own grid is coarse:
+// Paradise and Crystal get the same profile.)
+const MB_KEY = 'ski-mb-cloud', MB_HOURS = 12, MB_NEAR = 12, MB_FAR = 25;
+let MBCAP = [], MB_GEN = 0;
+const mbLive = () => MBCAP.filter((c) => Date.now() - c.at < MB_HOURS * 3600e3);
+try { MBCAP = JSON.parse(localStorage.getItem(MB_KEY) || '[]'); MBCAP = mbLive(); } catch { MBCAP = []; }
+function applyMB(FS) {
+  if (!FS) return; const live = mbLive();
+  PTS.forEach(([lat, lon], p) => {
+    const F = FS[p]; if (!F) return; let best = null;
+    for (const c of live) { const d = kmBetween(lat, lon, c.lat, c.lon); if (d < MB_FAR && (!best || d < best.d)) best = { d, c }; }
+    if (best) F.mb = { c: best.c, w: 1 - sstep(MB_NEAR, MB_FAR, best.d) }; else delete F.mb;
+  });
+}
+window.__TAURI__?.event?.listen('mb-cloud', (e) => {
+  const c = { ...e.payload, at: Date.now() };
+  MBCAP = mbLive().filter((x) => kmBetween(x.lat, x.lon, c.lat, c.lon) > 3); MBCAP.push(c); // (a newer one for the same spot replaces it)
+  try { localStorage.setItem(MB_KEY, JSON.stringify(MBCAP)); } catch { /* fine */ }
+  MB_GEN++; if (FORCING) setDay(day);
+  status(`METEOBLUE CLOUD IN USE AROUND ${c.lat.toFixed(2)}, ${c.lon.toFixed(2)} FOR ${MB_HOURS} HR`); setTimeout(() => status(''), 6000);
+});
+const DS = new Map(); let DS_F = null, DS_MB = -1, GEN = 0, HAS_G = null;
 function dayState(iso) {
-  if (DS_F !== FORCING) { DS.clear(); DS_F = FORCING; GEN++; HAS_G = subsFor(FORCING); TCACHE.clear(); }
+  if (mbLive().length !== MBCAP.length) { MBCAP = mbLive(); MB_GEN++; } // (expired ones drop out)
+  if (DS_F !== FORCING || DS_MB !== MB_GEN) { applyMB(FORCING); DS_MB = MB_GEN; DS.clear(); DS_F = FORCING; GEN++; HAS_G = subsFor(FORCING); TCACHE.clear(); }
   let S = DS.get(iso); if (S) return S;
   const keep = [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, WINDU, WINDV, SURFU, SURFV, SURF];
   const Q = gradesFor(iso); // (fills the day globals: taken for this day, then put back)
@@ -2092,11 +2116,13 @@ function dayConfidence(iso, lat, lon, zmid) {
   // cb: the spread behind the likely range (fitted on it). c, the percentage shown: the chance the day's precipitation
   // comes within ±30% (or 2.5 mm) of NBM's forecast. Fitted last winter on 14 NWAC gauges (Dec-Mar, forecasts 0-7 days
   // out, odd dates); on the even dates days it put at 30-40% came true 35%, 60-70% 66%, 90%+ 97% (the old score: 0.208
-  // Brier, this 0.165). Dry forecasts are the surest; big storms the least. A snow line at the run lowers it further
-  // (untested: the gauges measure water).
+  // Brier, this 0.165). Dry forecasts are the surest; big storms the least. A snow line near the run lowers it: last
+  // winter at 11 NWAC 24 h snow sensors (same-day forecasts; older runs' freezing levels aren't archived) the day's snow
+  // came within ±max(1 in, 30%) of the forecast 53% of the time with the line 600+ m away, 21% with it at the station;
+  // the factor fitted there (0.4, over ±800 m) took the snow Brier from 0.153 to 0.134.
   const cb = lead * (agree == null ? 0.9 : 0.5 + 0.5 * agree) * sure * (1 - 0.35 * near);
-  const mm = both >= 12 ? nb : tot, lm = Math.log1p(mm);
-  const c = (1 - 0.35 * near) / (1 + Math.exp(-(2.575 - 0.11 * n + 0.631 * (agree ?? 0.75) + 0.514 * (pop == null ? 0.5 : Math.abs(2 * pop - 1)) - 2.467 * lm + 0.429 * lm * lm)));
+  const mm = both >= 12 ? nb : tot, lm = Math.log1p(mm), nearC = tot > 1 ? Math.exp(-(((b.daySnowLine - zmid) / 800) ** 2)) : 0;
+  const c = (1 - 0.4 * nearC) / (1 + Math.exp(-(2.575 - 0.11 * n + 0.631 * (agree ?? 0.75) + 0.514 * (pop == null ? 0.5 : Math.abs(2 * pop - 1)) - 2.467 * lm + 0.429 * lm * lm)));
   // GFS's new snow: the day scored again on its precipitation (NBM's where it has none).
   let gIn = null;
   if (F.gP && both >= 12) { const P = F.P.map((v, i) => F.gP[i] ?? v); gIn = scoreDay({ ...F, P }, i0, zmid, zmid, sun).depthIn; }
@@ -3053,7 +3079,7 @@ map.on('click', async (ev) => {
         + `</div></div></div>`
         + (Lt ? `${lightIcon(Lt)} ${lightHTML(Lt)}` : '')
         + (i0 >= 0 ? dayStrip(F, i0, e) + pvLegend() : '')
-        + `<span style="color:#8e9db2">${p >= NG ? 'ski-spot forecast' : 'grid forecast'} ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)</span>`;
+        + `<span style="color:#8e9db2">${p >= NG ? 'ski-spot forecast' : 'grid forecast'} ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)${F.mb?.w >= 0.5 ? ' · cloud: meteoblue' : ''}</span>`;
     }
   } else body += '<span style="color:#8e9db2">forecast still loading</span>';
   body += avyHTML(lat, lng, ft, az);
