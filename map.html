@@ -2250,6 +2250,12 @@ function card(r, plan, s, head, foot) {
         const ends = endFt != null ? `SKIABLE TO ~${endFt.toLocaleString('en-US')} FT${bareMi >= 0.1 ? ` · LAST ${bareMi.toFixed(1)} MI BARE` : ''}` : `TOP ${Math.round(c.top * 100)}%`;
         const txt = c.cov >= 0.9 ? `FULL · ${base}` : c.cov < 0.1 ? 'BARE' : c.top >= c.cov - 0.05 && c.top >= 0.2 ? ends : c.cov >= 0.5 ? `PATCHY · ${Math.round(c.cov * 100)}% · ${base}` : `THIN · ${Math.round(c.cov * 100)}%`;
         return stat(`SNOW COVER · ${groundTxt(r)}`, txt, c.cov >= 0.9 ? GOOD : c.cov >= 0.5 ? OKC : BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
+      ${(() => { // Crevasses: on a run over glacier ice, the season's snow at its thinnest glacier point (what holds the bridges up)
+        const c = s.cover, n = c?.D?.length ?? 0; if (!r.gnd?.includes('C') || !n) return '';
+        let thin = Infinity, ng = 0; for (let k = 0; k < n; k++) if (gndAt(r, k, n) === 'C') { ng++; thin = Math.min(thin, c.D[k]); }
+        if (!ng) return ''; const d = Math.round(thin), share = Math.round(ng / n * 100);
+        const [txt, col] = d < 30 ? [`OPEN · ~${d}″ OF THE SEASON'S SNOW ON THE ICE`, BAD] : d < 60 ? [`THIN BRIDGES · ~${d}″ (60″+ TO START BRIDGING)`, BAD] : [`BRIDGING · ~${d}″ · STILL ROPE UP AND PROBE`, OKC];
+        return stat(`CREVASSES · GLACIER ${share}% OF THE RUN`, txt, col).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
       ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
       ${stat('SLR', b ? `${b.slr}:1` : '–', b ? (b.slr >= 12 ? GOOD : b.slr >= 9 ? OKC : BAD) : DIM)}
