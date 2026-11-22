@@ -1598,6 +1598,18 @@ const TENT = (size = 18, col = 'currentColor') => `<svg viewBox="0 0 24 24" widt
 const panel = document.createElement('div'); panel.id = 'best'; document.body.append(panel);
 let bestShown = null, SEL = null;
 const dayTag = () => `${document.getElementById('wd').textContent.slice(0, 3)} ${document.getElementById('md').textContent}`;
+// The snow's own colour (not the run's overall score, which also counts light, avalanche danger and the trip): fresh
+// powder and corn green; older powder, settled snow, wind-affected or heavy snow amber; crust, rain, slab and firm
+// old snow red.
+function snowCol(ty) {
+  const age = +(ty.label.match(/(\d+) DAYS? OLD/)?.[1] ?? 0);
+  if (ty.key === 'powder') return age <= 2 ? GOOD : OKC;
+  if (ty.key === 'corn') return GOOD;
+  if (ty.key === 'settled') return /POWDER/.test(ty.label) && age <= 2 ? GOOD : OKC;
+  if (ty.key === 'wind') return /SLAB/.test(ty.label) ? BAD : OKC;
+  if (ty.key === 'heavy' || ty.key === 'medium') return OKC;
+  return BAD; // crust, rain, firm
+}
 function card(r, plan, s, head, foot) {
   const stat = (label, value, c) => `<div class="st"><span>${label}</span><b style="color:${c}">${value}</b></div>`;
   let h = `<div class="bh"><span>${head}</span><span class="x" title="${SEL ? 'Close (Esc)' : 'Hide'}">×</span></div>
@@ -1609,10 +1621,10 @@ function card(r, plan, s, head, foot) {
     const st = b ? SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }) : null; // the surface on this run's aspect, aged
     const ty = b ? snowType(b, s.zmid, st) : { key: 'firm', label: 'UNKNOWN' };
     const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid) : null;
-    const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
+    const mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
     const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
     const avyLbl = `AVALANCHE${AVY_SAMPLE ? ' (SAMPLE)' : ' (NWAC)'}`, dangerTxt = s.danger == null ? 'NO RATING' : DANGER[s.danger], probs = runProblems(r, s);
-    h += `<div class="ty" style="color:${qcol}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SNOW_ICON[ty.key] ?? SNOW_ICON.firm}</svg><span>${ty.label}</span></div>
+    h += `<div class="ty" style="color:${snowCol(ty)}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SNOW_ICON[ty.key] ?? SNOW_ICON.firm}</svg><span>${ty.label}</span></div>
     <div class="grid">
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
       ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
