@@ -218,8 +218,13 @@ async function loadForcing(use) {
     const spotsMissing = !s.F[NG]; s.F.length = PTS.length; // (a forecast saved before the ski spots: grid only, spots filled in by the refresh)
     for (let p = 0; p < PTS.length; p++) s.F[p] ??= null;
     use(s.F);
-    // Stale, saved before the cloud layers were fetched, or without the ski spots: refresh in the background.
-    if (Date.now() - s.at > 3 * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.ws10 || spotsMissing) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
+    // Stale (over 6 hr), saved before the cloud layers were fetched, or without the ski spots: refresh in the
+    // background, but not again within an hour of the last try (it failed, or the window closed before it finished).
+    let tried = 0; try { tried = +localStorage.getItem('ski-forcing-tried') || 0; } catch { /* none */ }
+    const want = Date.now() - s.at > 6 * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.ws10 || spotsMissing;
+    const go = want && Date.now() - tried > 3600e3;
+    if (go) try { localStorage.setItem('ski-forcing-tried', String(Date.now())); } catch { /* fine */ }
+    if (go) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
       // Say so (the saved forecast stays up): e.g. Open-Meteo's free daily limit, which resets at midnight UTC.
       const age = Math.round((Date.now() - s.at) / 3600e3);
       status(`FORECAST NOT UPDATED (${e.message.toUpperCase()}) · SHOWING THE ONE FROM ${age} HR AGO${s.F.find(Boolean)?.rh850 ? '' : ', WITHOUT LOW CLOUD'}${spotsMissing ? ', GRID ONLY (NO SKI-SPOT FORECASTS YET)' : ''}`);
@@ -1150,7 +1155,18 @@ wsdotLive();
 const SNOWOBS = 'https://api.snowobs.com/wx/v1/station/data', SNOWOBS_KEY = '71ad26d7aaf410e39efe91bd414d32e1db5d';
 const STATIONS = { list: [], at: 0 };
 const windCol = (mph) => (mph == null ? '#8e9db2' : mph < 10 ? '#9fd8ff' : mph < 20 ? '#4deb85' : mph < 30 ? '#ffb048' : mph < 45 ? '#ff6b5a' : '#d228ff');
+// The stations and their last 24 hours are kept until the next 15-min update (localStorage): reopening the map soon after doesn't fetch them again.
+const ST_KEY = 'ski-stations';
+const saveStations = () => { try { localStorage.setItem(ST_KEY, JSON.stringify({ at: STATIONS.at, list: STATIONS.list })); } catch { /* too big or blocked */ } };
 async function loadStations() {
+  try {
+    const sv = JSON.parse(localStorage.getItem(ST_KEY) || 'null');
+    if (sv && Date.now() - sv.at < 14 * 60e3 && sv.list?.length) { // (under the 15-min refresh, so that still fetches)
+      STATIONS.list = sv.list; STATIONS.at = sv.at; drawStations();
+      if (STATIONS.list.some((s) => s.h24)) drawRoses(); else loadRoses();
+      return;
+    }
+  } catch { /* fetch them */ }
   try {
     const j = await (await fetch(`${SNOWOBS}/current/?token=${SNOWOBS_KEY}&calc_diff=true&units=default`)).json();
     // Only the useful ones: in the forecast area (Washington; Oregon's Mt Hood sites drop out), 2,500 ft and up, not
@@ -1159,7 +1175,7 @@ async function loadStations() {
     STATIONS.list = (j.STATION ?? []).map((s) => ({ id: s.stid, name: s.name, lat: +s.latitude, lon: +s.longitude, ft: +s.elevation, partner: s.meta?.weather_station_partner, o: s.observations?.[0] ?? {} }))
       .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon) && s.lat >= G.lat0 && s.lat <= G.lat0 + (G.nlat - 1) * G.d + 0.2 && s.lon >= G.lon0 && s.lon <= G.lon0 + (G.nlon - 1) * G.d
         && s.ft >= 2500 && !/decommis/i.test(s.name) && fresh(s.o));
-    STATIONS.at = Date.now(); drawStations(); loadRoses();
+    STATIONS.at = Date.now(); drawStations(); saveStations(); loadRoses();
   } catch (e) { console.warn('stations', e); }
 }
 function drawStations() {
@@ -1227,7 +1243,7 @@ async function loadRoses() {
       const B = W.slice(b, b + 15), j = await (await fetch(`${SNOWOBS}/timeseries/?token=${SNOWOBS_KEY}&stid=${B.map((s) => s.id).join(',')}&source=nwac&start_date=${t(new Date(now - 24 * 3600e3))}&end_date=${t(now)}&units=default`)).json();
       for (const r of j.STATION ?? []) { const s = W.find((x) => String(x.id) === String(r.stid)); if (s) s.h24 = r.observations ?? {}; }
     }
-    drawRoses();
+    drawRoses(); saveStations();
   } catch (e) { console.warn('roses', e); } finally { roseLoading = false; }
 }
 // The roses are drawn on the ground (fill shapes around each station, sized to ~46 px at the current zoom, rebuilt
@@ -1464,7 +1480,7 @@ function runScore(r, iso) {
   // couloir walls or the crevasses). The worst of the run's top and middle counts: a summit in the cloud spoils it.
   const [inC, shd] = skyAt(W, ft), [inT, shT] = skyAt(W, r.zt / FT);
   const pv = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING[pv], i0 = F ? F.time.indexOf(`${iso}T00:00`) : -1;
-  const vk = i0 >= 0 ? Math.min(lightDay(F, i0, zmid).visKm, lightDay(F, i0, r.zt).visKm) : 20;
+  const vk = i0 >= 0 ? Math.min(lightDay(F, i0, zmid)?.visKm ?? 20, lightDay(F, i0, r.zt)?.visKm ?? 20) : 20;
   const poor = Math.max(inC, inT, clamp((1.5 - vk) / 1.2, 0, 1)), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
   s.q *= (0.8 + 0.2 * Math.min(shd, shT)) * (1 - poor * (0.4 + 0.55 * steep));
   s.visKm = vk;
