@@ -289,6 +289,70 @@ fn pack_read(key: &str) -> Option<Vec<u8>> {
     f.seek(SeekFrom::Start(off)).ok()?; f.read_exact(&mut b).ok()?; Some(b)
 }
 
+// ---------- Data setup (the map's loading panel, map.html "Data setup"): the map fetches the close-in lidar and works
+// out what to run; these keep the results in %USERPROFILE%\Ski map data and run WindNinja for the wind grids.
+fn data_dir() -> Result<std::path::PathBuf, String> { std::env::var("USERPROFILE").map(|h| std::path::PathBuf::from(h).join("Ski map data")).map_err(|e| e.to_string()) }
+fn safe_rel(rel: &str) -> bool { (rel.starts_with("lidar/") || rel.starts_with("wind/")) && !rel.contains("..") && rel.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) }
+/// One file (a lidar tile, a wind grid, the wind index): the bytes as the request body, its path (under the data
+/// folder, lidar/… or wind/… only) in an x-path header. Written whole (to a .tmp, then renamed).
+#[tauri::command]
+fn save_data(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+    let rel = request.headers().get("x-path").and_then(|v| v.to_str().ok()).ok_or("no x-path")?.to_string();
+    if !safe_rel(&rel) { return Err(format!("not allowed: {rel}")); }
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("expected raw bytes".into()) };
+    let f = data_dir()?.join(&rel); std::fs::create_dir_all(f.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+    let tmp = f.with_extension(format!("{}.tmp", f.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?; std::fs::rename(&tmp, &f).map_err(|e| e.to_string())
+}
+/// What's already there under lidar/ or wind/ (relative paths, '/'), so the setup only does what's missing.
+#[tauri::command]
+fn list_data(prefix: String) -> Result<Vec<String>, String> {
+    if prefix != "lidar" && prefix != "wind" { return Err("lidar or wind".into()); }
+    let base = data_dir()?; let mut out = Vec::new(); let mut stack = vec![base.join(&prefix)];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for e in rd.flatten() { let p = e.path(); if p.is_dir() { stack.push(p); } else if let Ok(r) = p.strip_prefix(&base) { out.push(r.to_string_lossy().replace('\\', "/")); } }
+    }
+    Ok(out)
+}
+fn windninja_exe() -> Option<std::path::PathBuf> {
+    let mut c = vec![std::path::PathBuf::from(r"C:\WindNinja\WindNinja-3.12.0\bin\WindNinja_cli.exe")];
+    for root in [r"C:\WindNinja", r"C:\Program Files", r"C:\Program Files (x86)"] { if let Ok(rd) = std::fs::read_dir(root) { for e in rd.flatten() { let n = e.file_name().to_string_lossy().to_lowercase(); if n.starts_with("windninja") { c.push(e.path().join("bin").join("WindNinja_cli.exe")); } } } }
+    c.into_iter().find(|p| p.exists())
+}
+#[tauri::command]
+fn windninja_available() -> bool { windninja_exe().is_some() }
+#[derive(serde::Serialize)]
+struct WnOut { vel: String, ang: String, prj: String }
+/// One WindNinja run (as windninja.mjs: the day's wind as the domain average, trees, a 100 m mesh, 10 m up) for an area
+/// box; returns its speed and direction grids (ASCII) and projection for the map to resample. The area's elevation is
+/// fetched once and kept (windninja\{id}\dem.tif). threads: how many cores this run may use.
+#[tauri::command]
+async fn windninja_run(id: String, iso: String, kph: f64, from: f64, n: f64, s: f64, e: f64, w: f64, threads: u32) -> Result<WnOut, String> {
+    let ok_id = id.len() == 3 && id.starts_with('a') && id[1..].chars().all(|c| c.is_ascii_digit());
+    let ok_iso = iso.len() == 10 && iso.chars().all(|c| c.is_ascii_digit() || c == '-');
+    if !ok_id || !ok_iso || ![kph, from, n, s, e, w].iter().all(|v| v.is_finite()) { return Err("bad arguments".into()); }
+    let exe = windninja_exe().ok_or("WindNinja not installed")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = data_dir()?.join("windninja").join(&id); let run = dir.join(&iso); let dem = dir.join("dem.tif");
+        let _ = std::fs::remove_dir_all(&run); std::fs::create_dir_all(&run).map_err(|e| e.to_string())?;
+        let mut args: Vec<String> = vec!["--num_threads".into(), threads.clamp(1, 64).to_string()];
+        if dem.exists() { args.extend(["--elevation_file".into(), dem.to_string_lossy().into()]); }
+        else { args.extend(["--fetch_elevation".into(), dem.to_string_lossy().into(), "--north".into(), n.to_string(), "--south".into(), s.to_string(), "--east".into(), e.to_string(), "--west".into(), w.to_string(), "--elevation_source".into(), "srtm".into()]); }
+        for (k, v) in [("--initialization_method", "domainAverageInitialization".to_string()), ("--input_speed", format!("{kph:.1}")), ("--input_speed_units", "kph".into()), ("--input_direction", format!("{}", from.round() as i64)),
+            ("--input_wind_height", "10".into()), ("--units_input_wind_height", "m".into()), ("--output_wind_height", "10".into()), ("--units_output_wind_height", "m".into()), ("--vegetation", "trees".into()),
+            ("--mesh_resolution", "100".into()), ("--units_mesh_resolution", "m".into()), ("--write_ascii_output", "true".into()), ("--ascii_out_resolution", "100".into()), ("--units_ascii_out_resolution", "m".into()),
+            ("--output_speed_units", "kph".into()), ("--output_path", run.to_string_lossy().into())] { args.push(k.into()); args.push(v); }
+        use std::os::windows::process::CommandExt;
+        let out = std::process::Command::new(&exe).args(&args).creation_flags(0x0800_0000).output().map_err(|e| e.to_string())?; // (no console window)
+        let files: Vec<_> = std::fs::read_dir(&run).map_err(|e| e.to_string())?.flatten().map(|e| e.path()).collect();
+        let find = |suf: &str| files.iter().find(|p| p.to_string_lossy().ends_with(suf)).cloned();
+        let (Some(vel), Some(ang)) = (find("_vel.asc"), find("_ang.asc")) else { return Err(format!("no output: {}", String::from_utf8_lossy(&out.stderr).chars().take(200).collect::<String>())) };
+        let prj = std::fs::read_to_string(vel.with_extension("prj")).unwrap_or_default();
+        Ok(WnOut { vel: std::fs::read_to_string(&vel).map_err(|e| e.to_string())?, ang: std::fs::read_to_string(&ang).map_err(|e| e.to_string())?, prj })
+    }).await.map_err(|e| e.to_string())?
+}
+
 struct NoAssets;
 impl<R: tauri::Runtime> tauri::Assets<R> for NoAssets {
     fn get(&self, _: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> { None }
@@ -303,7 +367,7 @@ fn main() {
     let dir = std::env::var("USERPROFILE").ok().map(|h| std::path::PathBuf::from(h).join("Ski map data").join("web"));
     ctx.set_assets(Box::new(DiskAssets { inner, dir, built }));
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![open_meteoblue, meteoblue_cloud])
+        .invoke_handler(tauri::generate_handler![open_meteoblue, meteoblue_cloud, save_data, list_data, windninja_available, windninja_run])
         // A second start (the desktop shortcut while the app runs in the tray): the map opens in this one.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|a| a == "--demo") { start_demo(app); } else { open_ski_map(app); }
