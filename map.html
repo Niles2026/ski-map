@@ -33,7 +33,7 @@
   @keyframes findpulse { from { transform: scale(0.6); opacity: 1; } to { transform: scale(2.2); opacity: 0; } }
   #status { position: absolute; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 5; font: 500 12px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 8px 14px; display: none; }
   #passmode a { color: #ffb4aa; pointer-events: auto; cursor: pointer; text-decoration: underline; }
-  #best { position: absolute; right: 10px; bottom: 34px; /* right edge in line with the map's buttons and the layers strip */ z-index: 5; width: 370px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 11px 14px; color: #e8eef8; font-family: Inter, sans-serif; cursor: pointer; display: none; box-shadow: 0 8px 30px #000a; }
+  #best { position: absolute; right: 50px; bottom: 34px; /* just left of the compass and the layers strip: never under them, however short the window */ z-index: 5; width: 370px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 11px 14px; color: #e8eef8; font-family: Inter, sans-serif; cursor: pointer; display: none; box-shadow: 0 8px 30px #000a; }
   #best.sel { border-color: #6d5a92; }
   #best .bh { font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; display: flex; justify-content: space-between; }
   #best .x { font: 400 20px Inter, sans-serif; line-height: 10px; color: #aab9cd; padding: 0 2px 4px 12px; cursor: pointer; }
@@ -1188,7 +1188,7 @@ const map = new maplibregl.Map({
     ],
   },
 });
-map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+map.addControl(new maplibregl.NavigationControl({ visualizePitch: true, showZoom: false }), 'top-right'); // (the compass only: zoom by wheel, pinch or + / −)
 map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Avalanche NWAC · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Lights NASA Black Marble, streets Esri · Routing OSRM' }), 'bottom-right');
 const TERRAIN = { source: 'dem', exaggeration: 1.4 };
 // Height exaggeration by zoom: 1.4× for the statewide view (the range reads as mountains), easing to true scale
