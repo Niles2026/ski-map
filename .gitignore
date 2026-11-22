@@ -1,4 +1,4 @@
-# Runs baked from the CalTopo map and Documents\Ski routes (node routes.mjs): onX-derived, kept local
+# Runs baked from CalTopo maps (Climber Kyle's public map and the CalTopo exports in Documents\Ski routes; node routes.mjs): other people's maps, kept out of git
 routes.js
 # Build output
 node_modules/
