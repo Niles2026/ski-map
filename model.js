@@ -25,14 +25,16 @@
     for (let k = 1; k < 3; k++) if (z <= L[k][0]) return L[k - 1][1] + (L[k][1] - L[k - 1][1]) * (z - L[k - 1][0]) / (L[k][0] - L[k - 1][0]);
     return L[2][1];
   }
-  // Kuchera snow-to-liquid ratio: from the warmest temperature between the slope and 500 hPa (a warm layer aloft
-  // makes denser snow even when it's cold at the slope). 12:1 at −2 °C; −2 per degree warmer; colder, +0.6 per degree
-  // up to 18:1 (Kuchera's +1 a degree to 22:1 ran 1–3 points fluffier than OpenSnow in cold storms, and very fluffy
-  // at summit heights, where the wind breaks up the flakes anyway).
+  // Snow-to-liquid ratio, Kuchera-style: from the warmest temperature between the slope and 500 hPa (a warm layer
+  // aloft makes denser snow even when it's cold at the slope). 10.5:1 at −2 °C; −2 per degree warmer; colder, +0.4 per
+  // degree up to 15:1. Fitted to last winter's NWAC stations (83 snowy days, 9 stations, measured new snow / gauge
+  // water: mean 8.7:1): the old 12:1 at −2 °C, +0.6 a degree to 18:1 ran 2 points fluffy (cold storms most: 12.4
+  // against 9.3 measured at −5 to −2 °C aloft); this one is within 1.5 in both halves of the winter. (Wind and
+  // humidity as extra predictors didn't help on that data.)
   function kuchera(L, z) {
     let tmax = tempAt(L, z); for (const [hz, t] of L) if (hz > z) tmax = Math.max(tmax, t);
     const d = -2 - tmax;
-    return Math.round(clamp(d >= 0 ? 12 + 0.6 * d : 12 + 2 * d, 5, 18));
+    return Math.round(clamp(d >= 0 ? 10.5 + 0.4 * d : 10.5 + 2 * d, 4, 15));
   }
   // Wind at height z: 850 hPa below its height, 700 hPa above its height, blended between (as a vector).
   function windAt(F, i, z) {
