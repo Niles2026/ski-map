@@ -2178,8 +2178,11 @@ let windOn = false, windRaf = 0, windField = null, windParts = [];
 const windCv = document.createElement('canvas'); windCv.style.cssText = 'position:absolute;left:0;top:0;pointer-events:none;';
 map.getCanvasContainer().append(windCv);
 const WCELL = 28;
-function screenAt(lng, lat, elev) { // a place at a given height (m) to screen px, or null if behind the camera
+function screenAt(lng, lat, elev) { // a place at a given height (m, as drawn) to screen px, or null if behind the camera
+  // (MapLibre's camera matrix measures height from the ground under the view's centre, transform.elevation - not from
+  // sea level: absolute heights put everything that far off, ~3 km up at Little Tahoma.)
   const t = map.transform, c = maplibregl.MercatorCoordinate.fromLngLat([lng, lat]), m = t.pixelMatrix, x = c.x * t.worldSize, y = c.y * t.worldSize;
+  elev -= t.elevation || 0;
   const X = m[0] * x + m[4] * y + m[8] * elev + m[12], Y = m[1] * x + m[5] * y + m[9] * elev + m[13], W = m[3] * x + m[7] * y + m[11] * elev + m[15];
   return W > 1e-6 ? [X / W, Y / W] : null;
 }
@@ -2334,6 +2337,20 @@ function windWorld(lng, lat, el) {
   if (sw > 0.5) [u, v] = surfMix(su / sw, sv / sw, u, v);
   return { u, v, tb: 0, fc: 0, show: 1 - sstep(11.5, 13, map.getZoom()) };
 }
+// The place under screen pixel (X, Y) on a level plane at height z (m, as drawn): the camera matrix solved for x, y.
+function planeUnder(X, Y, z) {
+  const t = map.transform, m = t.pixelMatrix; z -= t.elevation || 0; // (as screenAt: from the centre's ground)
+  const a1 = m[0] - X * m[3], b1 = m[4] - X * m[7], c1 = X * (m[11] * z + m[15]) - (m[8] * z + m[12]);
+  const a2 = m[1] - Y * m[3], b2 = m[5] - Y * m[7], c2 = Y * (m[11] * z + m[15]) - (m[9] * z + m[13]);
+  const det = a1 * b2 - a2 * b1; if (Math.abs(det) < 1e-12) return null;
+  const x = (c1 * b2 - c2 * b1) / det, y = (a1 * c2 - a2 * c1) / det;
+  const ll = new maplibregl.MercatorCoordinate(x / t.worldSize, y / t.worldSize).toLngLat(); return Number.isFinite(ll.lat) ? ll : null;
+}
+function groundUnder(X, Y) { // ... and on the terrain: start at the height under the view's centre, then the ground's
+  const exg = map.getTerrain()?.exaggeration || 1, c = map.getCenter(); let z = (groundAt(c.lng, c.lat) ?? 0) * exg, ll = null;
+  for (let k = 0; k < 3; k++) { ll = planeUnder(X, Y, z); if (!ll) return null; const e = groundAt(ll.lng, ll.lat); if (e == null) return null; z = e * exg; }
+  return ll;
+}
 const snowMovedAt = (lng, lat, el) => { // the snow the day's wind moves here (in)
   if (!MOV) return 0; const fl = clamp((el / FT - L0) / LD, 0, NL - 1.001), lv = Math.floor(fl), wl = fl - lv; let tr = 0;
   for (const [p, wt] of gridW(lat, lng)) { const k = p * NL + lv; tr += wt * (MOV[k] * (1 - wl) + MOV[k + 1] * wl) / 10; }
@@ -2346,9 +2363,10 @@ const snowMovedAt = (lng, lat, el) => { // the snow the day's wind moves here (i
 function seedPart(p, w, h, first = false) {
   p.ok = false;
   for (let k = 0; k < 6; k++) {
-    // (The flat-ground point under the pixel, ~0.5 µs - map.unproject raycasts the 3D terrain, ~2 ms - then checked to
-    // land on screen at its real ground height.)
-    const x = Math.random() * w, y = Math.random() * h, ll = map.transform.pointLocation(new maplibregl.Point(x, y)); if (!ll || !Number.isFinite(ll.lat)) continue;
+    // (The ground under the pixel: the camera's projection solved at the terrain's height there, twice to settle -
+    // microseconds; map.unproject raycasts the 3D terrain, ~2 ms; assuming sea level missed high, tilted terrain by
+    // kilometres. Then checked to land on screen at its real ground height.)
+    const x = Math.random() * w, y = Math.random() * h, ll = groundUnder(x, y); if (!ll) continue;
     if (gridFade(ll.lat, ll.lng) <= 0.05) continue;
     const el = groundAt(ll.lng, ll.lat); if (el == null) continue;
     const s = screenAt(ll.lng, ll.lat, el * (map.getTerrain()?.exaggeration || 1)); if (!s || s[0] < 0 || s[1] < 0 || s[0] > w || s[1] > h) continue;
