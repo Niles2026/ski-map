@@ -2282,9 +2282,11 @@ function dayRuns(iso) {
 }
 // ---------- Runs coloured by the day (the RC button in the layer strip, or U, cycles): by the snow on them (the
 // card's snow colour: its type and age, on the run's own aspect), by the run's score (the card's GOOD / FAIR / POOR),
-// or by visibility (the worse of its top and middle: 5 km+ green, 1.5-5 amber, under 1.5 red). Descents only.
-const RC_MODES = ['off', 'snow', 'score', 'vis'], RC_TAG = { off: 'RC', snow: 'RS', score: 'RQ', vis: 'RV' };
-const RC_NAME = { off: 'RUN COLOURS OFF', snow: 'RUNS BY SNOW QUALITY', score: 'RUNS BY SCORE', vis: 'RUNS BY VISIBILITY' };
+// by visibility (the worse of its top and middle: 5 km+ green, 1.5-5 amber, under 1.5 red), or by avalanche danger (NWAC's
+// rating for the day, the highest of the elevation bands the run crosses, in NWAC's colours; none where there's no
+// forecast). Descents only.
+const RC_MODES = ['off', 'snow', 'score', 'vis', 'avy'], RC_TAG = { off: 'RC', snow: 'RS', score: 'RQ', vis: 'RV', avy: 'RA' };
+const RC_NAME = { off: 'RUN COLOURS OFF', snow: 'RUNS BY SNOW QUALITY', score: 'RUNS BY SCORE', vis: 'RUNS BY VISIBILITY', avy: 'RUNS BY AVALANCHE DANGER (NWAC, HIGHEST BAND THE RUN CROSSES)' };
 let RUN_COL = (() => { try { const v = localStorage.getItem('ski-run-col'); return RC_MODES.includes(v) ? v : 'off'; } catch { return 'off'; } })();
 let rcDone = null, rcBtn = null; const rcSnow = new Map(), rcSet = new Set();
 function runSnowCol(r, s) {
@@ -2295,6 +2297,11 @@ function runSnowCol(r, s) {
   const st = SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge });
   const c = snowCol(snowType(b, s.zmid, st)); rcSnow.set(key, c); return c;
 }
+function runAvyCol(r, s) { // the highest NWAC danger over the bands from the run's bottom to its top (< 4,500 ft, < 6,000, above)
+  const off = DAYS.indexOf(day), band = (ft) => (ft < 4500 ? 0 : ft < 6000 ? 1 : 2); let top = null;
+  for (let b = band(r.zb / FT); b <= band(r.zt / FT); b++) { const d = avyDanger(s.lat, s.lon, b, off); if (d != null) top = Math.max(top ?? 0, d); }
+  return top ? DANGER_COL[top] : null;
+}
 function colorRuns() {
   if (!QDAY || !FORCING) return;
   if (!map.style?._loaded || !map.getSource('routes')) { if (!colorRuns.wait) { colorRuns.wait = true; map.once('load', () => { colorRuns.wait = false; colorRuns(); }); } return; }
@@ -2302,7 +2309,7 @@ function colorRuns() {
   ROUTES.forEach((r, i) => {
     if (r.kind !== 'down') return;
     const s = RUN_COL === 'off' ? null : runScore(r, day);
-    const c = !s ? null : RUN_COL === 'score' ? (s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : runSnowCol(r, s);
+    const c = !s ? null : RUN_COL === 'score' ? (s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : RUN_COL === 'avy' ? runAvyCol(r, s) : runSnowCol(r, s);
     // (Only clear a colour that was set: removeFeatureState on a run with no state breaks MapLibre 4.7's render -
     // it throws in coalesceChanges on every frame, silently, and the map stays blank.)
     if (c) { map.setFeatureState({ source: 'routes', id: i }, { c }); rcSet.add(i); } else if (rcSet.has(i)) { map.setFeatureState({ source: 'routes', id: i }, { c: null }); rcSet.delete(i); }
@@ -2311,7 +2318,7 @@ function colorRuns() {
 function setRunCol(v, quiet = false) {
   RUN_COL = v; try { localStorage.setItem('ski-run-col', v); } catch { /* fine */ }
   if (rcBtn) { rcBtn.textContent = RC_TAG[v]; rcBtn.classList.toggle('on', v !== 'off'); }
-  colorRuns(); if (quiet) return; status(RC_NAME[v] + (v === 'off' ? '' : ' · GREEN GOOD · AMBER FAIR · RED POOR')); setTimeout(() => status(''), 4000);
+  colorRuns(); if (quiet) return; status(RC_NAME[v] + (v === 'off' ? '' : v === 'avy' ? ' · GREEN 1 LOW · YELLOW 2 MODERATE · ORANGE 3 CONSIDERABLE · RED 4 HIGH · BLACK 5' : ' · GREEN GOOD · AMBER FAIR · RED POOR')); setTimeout(() => status(''), 4000);
 }
 addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'u' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); } });
 function bestRun() {
@@ -3248,7 +3255,7 @@ map.addControl({
       b.classList.toggle('on', !!layerState[k]); b.onclick = () => setLayer(k, !layerState[k]); stripBtns[k] = b; strip.append(b);
     }
     { const b = document.createElement('button'); b.textContent = 'RANK'; b.title = 'Every run on every day (K)'; b.onclick = () => openRank(); stripBtns.rank = b; strip.append(b); }
-    { const b = document.createElement('button'); b.textContent = RC_TAG[RUN_COL]; b.title = 'Colour the runs: off, by snow quality, by score, by visibility (U)'; b.classList.toggle('on', RUN_COL !== 'off'); b.onclick = () => setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); rcBtn = b; strip.append(b); }
+    { const b = document.createElement('button'); b.textContent = RC_TAG[RUN_COL]; b.title = 'Colour the runs: off, by snow quality, by score, by visibility, by avalanche danger (U)'; b.classList.toggle('on', RUN_COL !== 'off'); b.onclick = () => setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); rcBtn = b; strip.append(b); }
     { const b = document.createElement('button'); b.textContent = 'UH'; b.title = 'Under the hood: how the forecast is worked out, step by step'; b.onclick = () => underTheHood(); strip.append(b); }
     { const b = document.createElement('button'); b.textContent = 'MB'; b.title = 'meteoblue cloud for the main ski zones (G): opens their meteograms one by one'; b.onclick = () => loadMbZones(); mbBtn = b; strip.append(b); }
     requestAnimationFrame(() => draggable(el, '.hd', 'layers-r')); // (-r: the old saved spot is forgotten; it starts at the right, under the map's buttons)
