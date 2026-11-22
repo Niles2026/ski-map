@@ -421,11 +421,52 @@ function circMean(a, wa, b, wb) { const x = Math.sin(a * D2R) * wa + Math.sin(b 
 function addDays(iso, n) { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
 
 let DAYS = null, updated = null, fcError = null;
+// The forecast wind corrected by NWAC's stations near each area (as on the ski map): k = kLast × (kNow / kLast)^exp(−n/12 h),
+// kLast the measured / forecast wind over the last 48 h, kNow over the last 3 h, n hours ahead; stations within 15 km
+// of the area, fading out with distance. Tested on a week of station hours: r with the stations 0.52 → 0.62 a day ahead.
+// One NWAC fetch per forecast refresh (its stations report hourly); if it fails, the forecast is used as it is.
+const NWAC = 'https://api.snowobs.com/wx/v1/station/data', NWAC_KEY = '71ad26d7aaf410e39efe91bd414d32e1db5d';
+async function stationAdjust(fc) {
+  try {
+    const cur = await (await fetch(`${NWAC}/current/?token=${NWAC_KEY}&units=default`)).json();
+    const kmTo = (a, b) => Math.hypot(a.lat - b.lat, (a.lon - b.lon) * Math.cos(a.lat * D2R)) * 111.2;
+    const ST = (cur.STATION ?? []).map((s) => ({ id: s.stid, lat: +s.latitude, lon: +s.longitude, m: +s.elevation * 0.3048, o: s.observations?.[0] ?? {} }))
+      .filter((s) => s.o.wind_speed != null && s.m >= 760 && AREAS.some((A) => kmTo(s, A) < 15));
+    if (!ST.length) return fc;
+    const now = new Date(), t = (d) => d.toISOString().slice(0, 16).replace(/[-T:]/g, ''), H48 = new Map();
+    for (let b = 0; b < ST.length; b += 15) {
+      const j = await (await fetch(`${NWAC}/timeseries/?token=${NWAC_KEY}&stid=${ST.slice(b, b + 15).map((s) => s.id).join(',')}&source=nwac&start_date=${t(new Date(now - 48 * 3600e3))}&end_date=${t(now)}&units=default`)).json();
+      for (const r of j.STATION ?? []) H48.set(String(r.stid), r.observations ?? {});
+    }
+    const LH = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
+    const lh = (d) => LH.format(d).replace(' ', 'T').slice(0, 13) + ':00';
+    const nowIso = lh(now);
+    return fc.map((F, ai) => {
+      const A = AREAS[ai], iNow = F?.time?.indexOf(nowIso) ?? -1; if (iNow < 47) return F;
+      const mix = (i, m) => { const a = SkiModel.windAt(F, i, m), s10 = F.ws10?.[i]; if (!a) return null; const fa = Math.hypot(a[0], a[1]); return s10 == null ? fa : (s10 + fa) / 2; };
+      let lk = 0, lkNow = 0, ws = 0, wmax = 0;
+      for (const s of ST) {
+        const d = kmTo(s, A), o = H48.get(String(s.id)); if (d >= 15 || !o?.wind_speed) continue;
+        const H = new Map(); o.date_time.forEach((dt, i) => { const v = o.wind_speed[i]; if (v == null) return; const k = lh(new Date(dt)), h = H.get(k) ?? [0, 0]; h[0] += v; h[1]++; H.set(k, h); });
+        const vals = [...H.values()].map((h) => h[0] / h[1]); if (vals.length < 12 || vals.filter((v) => v < 0.5).length > vals.length / 2) continue; // iced / stuck
+        const ratio = (i0, i1) => { let ob = 0, f = 0, n = 0; for (let i = i0; i <= i1; i++) { const h = H.get(F.time[i]), x = mix(i, s.m); if (!h || x == null) continue; ob += h[0] / h[1] * 1.609; f += x; n++; } return n >= (i1 - i0 + 1) / 3 ? clamp((ob + n * 1.6) / (f + n * 1.6), 1 / 3, 3) : null; };
+        const kLast = ratio(iNow - 47, iNow), kNow = ratio(iNow - 2, iNow) ?? kLast; if (kLast == null) continue;
+        const w = (1 - d / 15) ** 2; lk += w * Math.log(kLast); lkNow += w * Math.log(kNow); ws += w; wmax = Math.max(wmax, 1 - d / 15);
+      }
+      if (!ws) return F;
+      const kL = Math.exp(lk / ws * wmax), kN = Math.exp(lkNow / ws * wmax), kAt = (i) => (i <= iNow ? kL : kL * (kN / kL) ** Math.exp(-(i - iNow) / 12));
+      const sc = (X) => X && X.map((v, i) => (v == null ? v : v * kAt(i)));
+      return { ...F, ws10: sc(F.ws10), wg10: sc(F.wg10), ws850: sc(F.ws850), ws700: sc(F.ws700) };
+    });
+  } catch { return fc; }
+}
+// The saved analysis carries the model's version: a newer model (model.js, forcing.js) means a fresh forecast.
+const MODEL_V = 2; // 2: six humidity levels, low sun dims through low cloud, station-corrected wind (21 Nov 2026)
 async function refreshForecast() {
   try {
-    const fc = await fetchForecast();
+    const fc = await stationAdjust(await fetchForecast());
     DAYS = analyse(fc); updated = new Date(); fcError = null;
-    try { localStorage.setItem('ski-days', JSON.stringify({ at: Date.now(), days: DAYS.map((d) => ({ ...d, per: d.per.map((p) => ({ ...p, A: p.ai })), feat: d.feat.ai })) })); } catch { /* full or blocked */ }
+    try { localStorage.setItem('ski-days', JSON.stringify({ v: MODEL_V, at: Date.now(), days: DAYS.map((d) => ({ ...d, per: d.per.map((p) => ({ ...p, A: p.ai })), feat: d.feat.ai })) })); } catch { /* full or blocked */ }
   } catch (e) {
     fcError = e;
     if (!DAYS) { // fall back to the last forecast kept here
@@ -439,7 +480,7 @@ const FC_EVERY = 6 * 3600 * 1000;
 let keptAt = 0;
 try {
   const s = JSON.parse(localStorage.getItem('ski-days'));
-  if (s && Date.now() - s.at < FC_EVERY && s.days?.[0]?.date === today()) {
+  if (s && s.v === MODEL_V && Date.now() - s.at < FC_EVERY && s.days?.[0]?.date === today()) {
     DAYS = s.days.map((d) => ({ ...d, per: d.per.map((p) => ({ ...p, A: AREAS[p.A] })), feat: null })); DAYS.forEach((d, i) => { d.feat = d.per.find((p) => p.ai === s.days[i].feat); });
     updated = new Date(s.at); keptAt = s.at;
   }
