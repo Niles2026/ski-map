@@ -2317,7 +2317,8 @@ function buildWindField() { // (now only the canvas size; the field lives on the
   windCv.width = w * dpr; windCv.height = h * dpr; windCv.style.width = `${w}px`; windCv.style.height = `${h}px`;
   windField = { w, h };
 }
-const groundAt = (lng, lat) => (map.terrain ? (map.terrain.getElevationForLngLatZoom(new maplibregl.LngLat(lng, lat), map.transform.tileZoom) ?? 0) / (map.getTerrain()?.exaggeration || 1) : 0);
+// The ground's height (m, true scale), or null where the terrain isn't loaded yet (not 0: that drew lines to sea level).
+const groundAt = (lng, lat) => { if (!map.terrain) return 0; const e = map.terrain.getElevationForLngLatZoom(new maplibregl.LngLat(lng, lat), map.transform.tileZoom); return e == null || !Number.isFinite(e) ? null : e / (map.getTerrain()?.exaggeration || 1); };
 // The wind at a place (km/h toward east, north), how much it tumbles and converges there, and how much to show it.
 function windWorld(lng, lat, el) {
   const sol = solvedAt(lat, lng);
@@ -2349,12 +2350,13 @@ function seedPart(p, w, h, first = false) {
     // land on screen at its real ground height.)
     const x = Math.random() * w, y = Math.random() * h, ll = map.transform.pointLocation(new maplibregl.Point(x, y)); if (!ll || !Number.isFinite(ll.lat)) continue;
     if (gridFade(ll.lat, ll.lng) <= 0.05) continue;
-    const el = groundAt(ll.lng, ll.lat), s = screenAt(ll.lng, ll.lat, el * (map.getTerrain()?.exaggeration || 1)); if (!s || s[0] < 0 || s[1] < 0 || s[0] > w || s[1] > h) continue;
+    const el = groundAt(ll.lng, ll.lat); if (el == null) continue;
+    const s = screenAt(ll.lng, ll.lat, el * (map.getTerrain()?.exaggeration || 1)); if (!s || s[0] < 0 || s[1] < 0 || s[0] > w || s[1] > h) continue;
     const f = windWorld(ll.lng, ll.lat, el); if (!f || Math.hypot(f.u, f.v) < 1 || f.show <= 0) continue;
     Object.assign(p, { lng: ll.lng, lat: ll.lat, el, tr: [[ll.lng, ll.lat, el]], ok: true });
     p.life = 90 + Math.random() * 120; p.age = first ? Math.random() * p.life : 0;
     p.snow = Math.random() < 0.6 * sstep(0.3, 3, snowMovedAt(ll.lng, ll.lat, el));
-    p.dep = false; p.zmax = el; p.sp0 = Math.hypot(f.u, f.v); p.ph = Math.random() * 6.3; p.drop = 25 + Math.random() * 45; p.sw = 0; p.n = 0;
+    p.dep = false; p.zmax = el; p.sp0 = Math.hypot(f.u, f.v); p.ph = Math.random() * 6.3; p.drop = 25 + Math.random() * 45; p.sw = 0; p.swT = 0; p.n = 0; p.hx = null; p.hy = null;
     return p;
   }
   p.age = 0; p.life = 20; return p; // (none found: try again in a bit)
@@ -2376,11 +2378,21 @@ function windFrame() {
     let sp = Math.hypot(f.u, f.v); if (sp < 0.5) { seedPart(p, w, h); continue; }
     let dx = f.u / sp, dy = f.v / sp; // (east, north)
     if (f.fc > 0.05) p.age += (p.snow ? 3 : 7) * f.fc; // converging: the air rises there (drifting snow settles: lingers longer)
-    // In a lee rotor the air tumbles: gusty and chaotic, so the heading jitters around a short-memory lean, but always
-    // with some net drift (trapped streaks piled up into bright blobs), and the streak lives shorter there.
-    if (f.tb > 0.05) {
-      p.sw = p.sw * 0.7 + (Math.random() - 0.5) * 1.2;
-      const ang = f.tb * clamp(p.sw + (Math.random() - 0.5) * 1.2, -1.1, 1.1), cs = Math.cos(ang), sn = Math.sin(ang);
+    // Where the flow ahead runs against the streak (a rotor's edge, flows meeting), the air goes up: the streak ends
+    // rather than bouncing back and forth. Elsewhere outside rotors, turns are smooth (at most ~0.3 rad a frame).
+    const tumbling = f.tb > 0.05;
+    if (p.hx != null) {
+      const dot = dx * p.hx + dy * p.hy;
+      if (dot < -0.3) { seedPart(p, w, h); continue; }
+      if (!tumbling) { const ang = Math.atan2(p.hx * dy - p.hy * dx, dot), lim = clamp(ang, -0.3, 0.3), cs = Math.cos(lim), sn = Math.sin(lim); [dx, dy] = [p.hx * cs - p.hy * sn, p.hx * sn + p.hy * cs]; }
+    }
+    p.hx = dx; p.hy = dy;
+    // In a lee rotor the air tumbles, and its streaks zig-zag: the heading jitters frame to frame around a
+    // short-memory lean - zig-zags mean turbulence - always with some net drift (trapped streaks piled up into bright
+    // blobs), and the streak lives shorter there.
+    if (tumbling) {
+      p.sw = p.sw * 0.7 + (Math.random() - 0.5) * 1.0;
+      const ang = f.tb * clamp(p.sw + (Math.random() - 0.5) * 1.2, -1.0, 1.0), cs = Math.cos(ang), sn = Math.sin(ang);
       [dx, dy] = [dx * cs - dy * sn, dx * sn + dy * cs]; sp *= 1 - 0.3 * f.tb; p.age += 1.5 * f.tb;
     }
     // Speed on screen: light wind still drifts, stronger moves faster (square root, so a gale doesn't streak across).
@@ -2396,7 +2408,7 @@ function windFrame() {
     }
     const kx = 111320 * Math.cos(p.lat * D2R);
     p.lng += (dx * m - dy * wob) / kx; p.lat += (dy * m + dx * wob) / 110540;
-    if (++p.n % 4 === 0) p.el = groundAt(p.lng, p.lat); // (the ground's height, every few steps)
+    p.n++; const ge = groundAt(p.lng, p.lat); if (ge != null) p.el = ge; // (on the ground every step; kept where the terrain isn't loaded)
     p.tr.push([p.lng, p.lat, p.el]); if (p.tr.length > (p.snow && p.dep ? 2 : TRAIL)) p.tr.shift();
     // Draw: the trail, brightest at the head; off screen or behind the camera, it starts again elsewhere.
     const a = (0.42 + 0.45 * sstep(5, 60, sp)) * Math.sin(Math.PI * clamp(p.age / p.life, 0, 1)) * f.show * sstep(0, 1, gridFade(p.lat, p.lng));
