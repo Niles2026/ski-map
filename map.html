@@ -2408,11 +2408,18 @@ function windFrame() {
     // Separated: past the crest the flow has left the slope. The streak goes on straight at the crest's height - out
     // over the lee, the ground dropping away beneath it - and fades out within 2 s (it ends where the ground rises to it).
     if (p.sep) {
+      // A rotor, as a loop: out level from the crest (~0.5 s), sinking onto the lee slope where the flow reattaches,
+      // then turned back and running up along the ground toward the crest - the curl - until it fades at 2 s.
       const tS = now - p.sepT; if (tS > 2000) { seedPart(p, w, h); continue; }
-      const m = (0.45 + 1.1 * Math.sqrt(p.sepSp / 40)) * 1.4 * mpp, kx = 111320 * Math.cos(p.lat * D2R);
+      const kx = 111320 * Math.cos(p.lat * D2R), ge = groundAt(p.lng, p.lat) ?? p.z;
+      let m = (0.45 + 1.1 * Math.sqrt(p.sepSp / 40)) * 1.4 * mpp;
+      if (!p.back) {
+        p.z = p.zsep - (p.zsep - ge) * sstep(450, 1100, tS); // (level, then down to the slope)
+        if (tS > 450 && p.z - ge < 15) { p.back = true; p.hx = -p.hx; p.hy = -p.hy; } // reattached: the return flow
+      } else { p.z = ge; m *= 0.6; }
+      if (!p.back && ge > p.z + 5) { seedPart(p, w, h); continue; } // (rising ground met it)
       p.lng += p.hx * m / kx; p.lat += p.hy * m / 110540;
-      const ge = groundAt(p.lng, p.lat); if (ge != null && ge > p.zsep) { seedPart(p, w, h); continue; }
-      p.tr.push([p.lng, p.lat, p.zsep]); if (p.tr.length > TRAIL) p.tr.shift();
+      p.tr.push([p.lng, p.lat, p.z]); if (p.tr.length > TRAIL + 4) p.tr.shift();
       const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
       addTrail(p, p.sepSp, (0.42 + 0.45 * sstep(5, 60, p.sepSp)) * (1 - tS / 2000));
       continue;
@@ -2428,7 +2435,7 @@ function windFrame() {
     if (p.hx != null && !p.snow) {
       const dot = dx * p.hx + dy * p.hy;
       // (crossing into the pocket: its edge, where the tumble rises past 0.1)
-      if ((f.tb > 0.1 && !wasIn) || (dot < -0.3 && !wasIn)) { p.sep = true; p.sepT = now; p.sepSp = Math.max(sp, p.lastSp ?? sp); p.zsep = p.el; continue; }
+      if ((f.tb > 0.1 && !wasIn) || (dot < -0.3 && !wasIn)) { p.sep = true; p.back = false; p.sepT = now; p.sepSp = Math.max(sp, p.lastSp ?? sp); p.zsep = p.el; p.z = p.el; continue; }
       if (dot < -0.3) { seedPart(p, w, h); continue; }
       if (!tumbling) { const ang = Math.atan2(p.hx * dy - p.hy * dx, dot), lim = clamp(ang, -0.3, 0.3), cs = Math.cos(lim), sn = Math.sin(lim); [dx, dy] = [p.hx * cs - p.hy * sn, p.hx * sn + p.hy * cs]; }
     } else if (p.hx != null && dx * p.hx + dy * p.hy < -0.3) { seedPart(p, w, h); continue; } // (drifting snow: it settles; just ends)
@@ -2464,9 +2471,12 @@ function windFrame() {
     const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
     if (a <= 0.03) continue;
     if (p.snow && p.dep) { // settled snow: a lilac ball with a soft glow (the slab building)
-      const al = Math.min(1, a * 1.7);
-      g.fillStyle = `rgba(206,150,255,${(al * 0.28).toFixed(3)})`; g.beginPath(); g.arc(head[0], head[1], 5, 0, 2 * Math.PI); g.fill();
-      g.fillStyle = `rgba(225,175,255,${al.toFixed(3)})`; g.beginPath(); g.arc(head[0], head[1], 2.6, 0, 2 * Math.PI); g.fill(); continue;
+      // (Sized and thinned with the zoom: all of them, full size, close in; a third, smaller, zoomed out - else they
+      // swamped the wide views.)
+      const zk = sstep(9.5, 14, map.getZoom()); if (p.ph / 6.3 > 0.33 + 0.67 * zk) continue;
+      const al = Math.min(1, a * 1.7), r = 1.3 + 1.3 * zk;
+      g.fillStyle = `rgba(206,150,255,${(al * 0.28).toFixed(3)})`; g.beginPath(); g.arc(head[0], head[1], r * 1.9, 0, 2 * Math.PI); g.fill();
+      g.fillStyle = `rgba(225,175,255,${al.toFixed(3)})`; g.beginPath(); g.arc(head[0], head[1], r, 0, 2 * Math.PI); g.fill(); continue;
     }
     addTrail(p, sp, a);
   }
