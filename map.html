@@ -1220,6 +1220,27 @@ async function localDem(c) { // decoded heights (256×256), or null
   for (let i = 0, j = 0; i < 65536; i++, j += 4) E[i] = d[j] * 256 + d[j + 1] + d[j + 2] / 256 - 32768;
   return E;
 }
+// naip:// aerial imagery: USDA NAIP from the USGS image service (summer, leaf-on; down to 0.3 m in Washington), as
+// 256-px JPEGs. Saved tiles first (the app's data folder: round the runs from the start-up setup, the rest as you
+// browse, kept like the browsed lidar and pared back when the app sits unused); else fetched and kept.
+const NAIP = 'https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage';
+const naipURL = (x, y, z, size = 256) => `${NAIP}?bbox=${merc(x, y, z).join(',')}&bboxSR=3857&imageSR=3857&size=${size},${size}&format=jpg&f=image`;
+// Where the service has no imagery it sends black: such tiles are marked .none and shown clear.
+const naipBlank = (src) => { const t = new OffscreenCanvas(16, 16), g = t.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0, 16, 16); const d = g.getImageData(0, 0, 16, 16).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]; return s / (256 * 3) < 6; };
+let naipClear = null; // (a clear tile, made once)
+const naipNone = async () => (naipClear ??= await (await new OffscreenCanvas(1, 1).convertToBlob({ type: 'image/png' })).arrayBuffer()).slice(0);
+maplibregl.addProtocol('naip', async (p, ac) => {
+  const c = tileOf(p.url, 'naip'), keep = (rel, b) => window.__TAURI__?.core?.invoke('save_data', b, { headers: { 'x-path': rel, 'x-pulled': '1' } }).catch(() => {});
+  if (window.__TAURI__) {
+    try { const r = await fetch(`${LOCAL_LIDAR}/naip/${c.z}/${c.x}/${c.y}.jpg`); if (r.ok) return { data: await r.arrayBuffer() }; } catch { /* not saved */ }
+    try { const n = await fetch(`${LOCAL_LIDAR}/naip/${c.z}/${c.x}/${c.y}.none`); if (n.ok) return { data: await naipNone() }; } catch { /* not marked */ }
+  }
+  const r = await fetch(naipURL(c.x, c.y, c.z), { signal: ac?.signal }); if (!r.ok) throw new Error(`NAIP ${r.status}`);
+  const b = await r.arrayBuffer(), bmp = await createImageBitmap(new Blob([b])), blank = naipBlank(bmp); bmp.close();
+  if (blank) { keep(`naip/${c.z}/${c.x}/${c.y}.none`, new Uint8Array(0)); return { data: await naipNone() }; }
+  keep(`naip/${c.z}/${c.x}/${c.y}.jpg`, new Uint8Array(b.slice(0)));
+  return { data: b };
+});
 maplibregl.addProtocol('dem', async (p, ac) => {
   const c = tileOf(p.url, 'dem');
   let local = null;
@@ -1490,6 +1511,7 @@ const map = new maplibregl.Map({
       'load-t': { type: 'raster', tiles: ['load://{z}/{x}/{y}?v=0'], tileSize: TS, minzoom: 10, maxzoom: 14 },
       cloud: { type: 'raster', tiles: ['cloud://{z}/{x}/{y}?v=0'], tileSize: TS, minzoom: 5, maxzoom: 13 },
       lights: { type: 'raster', tiles: ['lights://{z}/{x}/{y}'], tileSize: 256, maxzoom: 17 },
+      naip: { type: 'raster', tiles: ['naip://{z}/{x}/{y}'], tileSize: 256, minzoom: 11, maxzoom: 18 },
       avy: { type: 'geojson', data: EMPTY },
       borders: { type: 'geojson', data: lines(CTX.borders.map(co)) },
       roads: { type: 'geojson', data: EMPTY }, closed: { type: 'geojson', data: EMPTY }, gates: { type: 'geojson', data: EMPTY }, spots: { type: 'geojson', data: EMPTY },
@@ -1503,6 +1525,8 @@ const map = new maplibregl.Map({
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#070a10' } },
       { id: 'ski', type: 'raster', source: 'ski', paint: { 'raster-fade-duration': 120 } },
+      // Aerial imagery (NAIP), over the painted terrain, coming in from zoom 11; the relief, cloud and lines on top.
+      { id: 'naip', type: 'raster', source: 'naip', minzoom: 11, layout: { visibility: 'none' }, paint: { 'raster-opacity': ['interpolate', ['linear'], ['zoom'], 11, 0, 12, 0.85], 'raster-fade-duration': 150 } },
       // Live relief, lit on the GPU from the lidar: a low sun from the northwest, deep shadows and bright highlights,
       // coming in from zoom 11 and strong close in (the painted relief underneath flattens to make room for it).
       { id: 'shade', type: 'hillshade', source: 'shade', minzoom: 10.5, paint: {
@@ -3589,6 +3613,7 @@ const LAYERS = [ // key, label, on, set
   ['lights', 'CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['borders', 'STATE LINES', true, (v) => visible(['borders'], v)],
   null,
+  ['naip', 'AERIAL IMAGERY (NAIP)', false, (v) => visible(['naip'], v)],
   ['lidar', 'LIDAR RELIEF CLOSE IN', true, (v) => { LIDAR_ON = v; visible(['shade'], v); refreshTiles(); }],
   ['3d', '3D TERRAIN', true, (v) => { if (v) { map.setTerrain(terrainNow()); if (map.getPitch() < 20) map.easeTo({ pitch: 50 }); } else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0 }); } }],
 ];
@@ -3606,7 +3631,7 @@ function setLayer(k, v) {
 const stripBtns = {};
 // The layer strip's buttons (short tags; the name and the shortcut key in the tooltip).
 const STRIP = { grades: ['Q', 'q'], snow: ['SN', 's'], cloud: ['CL', 'c'], avy: ['AV', 'a'], slope: ['∠', 'd'], windload: ['WL', 'l'], wind: ['W', 'w'],
-  routes: ['RT', 'r'], peaks: ['▲', 'p'], stations: ['ST', 't'], roads: ['RD', 'o'], water: ['≈', 'h'], lidar: ['LI', 'x'], '3d': ['3D', '3'],
+  routes: ['RT', 'r'], peaks: ['▲', 'p'], stations: ['ST', 't'], roads: ['RD', 'o'], water: ['≈', 'h'], lidar: ['LI', 'x'], naip: ['IM', 'n'], '3d': ['3D', '3'],
   sample: ['', 'm'], lights: ['', 'i'], borders: ['', 'b'] }; // (no tag: no strip button, but a key; the menu shows every key)
 // Keys for the main layers (single letters; not while typing, nor with Ctrl / Alt / Cmd).
 addEventListener('keydown', (e) => {
@@ -4108,23 +4133,23 @@ const dsEl = document.createElement('div'); dsEl.id = 'dsetup'; document.body.ap
 const DSET = { running: false, hidden: false, stop: false, lidar: null, wind: null };
 const fmtLeft = (s) => (!isFinite(s) || s <= 0 ? '' : s < 90 ? '~1 min left' : s < 3600 ? `~${Math.round(s / 60)} min left` : `~${(s / 3600).toFixed(1)} hr left`);
 function dsDraw() {
-  if (!DSET.lidar && !DSET.wind) { dsEl.style.display = 'none'; return; }
+  if (!DSET.lidar && !DSET.wind && !DSET.naip) { dsEl.style.display = 'none'; return; }
   dsEl.style.display = 'block';
   const part = (P) => { if (!P) return null; const el = (Date.now() - P.t0) / 1000, rate = P.work / Math.max(1, el); return { pct: P.total ? P.done / P.total : 1, left: P.done < P.total && P.work >= 2 ? (P.total - P.done) / rate : NaN }; };
-  const L = part(DSET.lidar), Wd = part(DSET.wind);
+  const L = part(DSET.lidar), Wd = part(DSET.wind), Nd = part(DSET.naip);
   if (DSET.hidden) {
-    const parts = [L, Wd].filter(Boolean), pct = parts.reduce((a, p) => a + p.pct, 0) / parts.length, left = Math.max(...parts.map((p) => (isFinite(p.left) ? p.left : 0)));
+    const parts = [L, Wd, Nd].filter(Boolean), pct = parts.reduce((a, p) => a + p.pct, 0) / parts.length, left = Math.max(...parts.map((p) => (isFinite(p.left) ? p.left : 0)));
     dsEl.className = 'chip'; dsEl.title = 'Map data: show progress'; dsEl.textContent = pct >= 1 ? 'MAP DATA READY' : `MAP DATA ${Math.round(pct * 100)}%${left ? ` · ${fmtLeft(left).replace(' left', '')}` : ''}`;
     dsEl.onclick = () => { DSET.hidden = false; dsDraw(); }; return;
   }
   dsEl.className = ''; dsEl.onclick = null;
   const row = (name, P, p, unit, note) => !P ? '' : `<div class="row"><b>${name}</b><div class="bar"><i style="width:${(p.pct * 100).toFixed(1)}%"></i></div><span class="k">${note ?? `${P.done.toLocaleString('en-US')} of ${P.total.toLocaleString('en-US')} ${unit}${P.fail ? ` · ${P.fail} failed (retried next start)` : ''}${p.pct >= 1 ? ' · done' : P.work >= 2 ? ` · ${fmtLeft(p.left)}` : ' · working out the time…'}`}</span></div>`;
-  const done = (!DSET.lidar || DSET.lidar.done >= DSET.lidar.total) && (!DSET.wind || DSET.wind.done >= DSET.wind.total || DSET.wind.off);
-  dsEl.innerHTML = `<h3>MAP DATA</h3>${row('LIDAR CLOSE-UPS', DSET.lidar, L, 'tiles')}${row('WIND GRIDS · WINDNINJA', DSET.wind, Wd, 'runs', DSET.wind?.off ? 'WindNinja isn\'t installed: the map uses its own wind solver.' : null)}
+  const done = (!DSET.lidar || DSET.lidar.done >= DSET.lidar.total) && (!DSET.naip || DSET.naip.done >= DSET.naip.total) && (!DSET.wind || DSET.wind.done >= DSET.wind.total || DSET.wind.off);
+  dsEl.innerHTML = `<h3>MAP DATA</h3>${row('LIDAR CLOSE-UPS', DSET.lidar, L, 'tiles')}${row('AERIAL IMAGERY · NAIP', DSET.naip, Nd, 'tiles')}${row('WIND GRIDS · WINDNINJA', DSET.wind, Wd, 'runs', DSET.wind?.off ? 'WindNinja isn\'t installed: the map uses its own wind solver.' : null)}
     <div class="nav">${done ? '<button data-a="close">CLOSE</button>' : '<button data-a="stop">STOP</button><button data-a="hide">HIDE</button>'}</div>`;
   dsEl.querySelector('[data-a=hide]')?.addEventListener('click', () => { DSET.hidden = true; dsDraw(); });
-  dsEl.querySelector('[data-a=stop]')?.addEventListener('click', () => { DSET.stop = true; DSET.lidar = DSET.wind = null; dsDraw(); });
-  dsEl.querySelector('[data-a=close]')?.addEventListener('click', () => { DSET.lidar = DSET.wind = null; dsDraw(); });
+  dsEl.querySelector('[data-a=stop]')?.addEventListener('click', () => { DSET.stop = true; DSET.lidar = DSET.wind = DSET.naip = null; dsDraw(); });
+  dsEl.querySelector('[data-a=close]')?.addEventListener('click', () => { DSET.lidar = DSET.wind = DSET.naip = null; dsDraw(); });
 }
 async function dataSetup() {
   const inv = window.__TAURI__?.core?.invoke; if (!inv || DSET.running || !FORCING) return; DSET.running = true; DSET.stop = false;
@@ -4139,16 +4164,21 @@ async function dataSetup() {
     const lon = r.pts[i], lat = r.pts[i + 1]; pts.push([lon, lat]);
     if (i + 3 < r.pts.length) { const lon2 = r.pts[i + 2], lat2 = r.pts[i + 3], d = Math.hypot((lon2 - lon) * 111.32 * Math.cos(lat * D2R), (lat2 - lat) * 111.32); for (let k = 1; k < d / 0.1; k++) { const u = k * 0.1 / d; pts.push([lon + (lon2 - lon) * u, lat + (lat2 - lat) * u]); } }
   }
+  const haveN = new Set(await inv('list_data', { prefix: 'naip' }).catch(() => [])), groupsN = new Map(); // (the aerial imagery: the same tiles round the runs)
   const groups = new Map(), KMB = 1.5;
   for (const z of [14, 15, 16]) { const seen = new Set();
     for (const [lon, lat] of pts) { const dl = KMB / 111.32 / Math.cos(lat * D2R), dt = KMB / 111.32;
       for (let x = Math.floor(tx(lon - dl, z)); x <= Math.floor(tx(lon + dl, z)); x++) for (let y = Math.floor(ty(lat + dt, z)); y <= Math.floor(ty(lat - dt, z)); y++) {
         const k = `${x},${y}`; if (seen.has(k)) continue; seen.add(k);
+        const f = 2 ** (z - 14), g = `${Math.floor(x / f)},${Math.floor(y / f)}`;
+        if (!haveN.has(`naip/${z}/${x}/${y}.jpg`) && !haveN.has(`naip/${z}/${x}/${y}.none`)) { if (!groupsN.has(g)) groupsN.set(g, []); groupsN.get(g).push([z, x, y]); }
         if (have.has(`lidar/${z}/${x}/${y}.png`) || have.has(`lidar/${z}/${x}/${y}.none`)) continue;
-        const f = 2 ** (z - 14), g = `${Math.floor(x / f)},${Math.floor(y / f)}`; if (!groups.has(g)) groups.set(g, []); groups.get(g).push([z, x, y]);
+        if (!groups.has(g)) groups.set(g, []); groups.get(g).push([z, x, y]);
       } } }
   const G = [...groups].map(([g, want]) => [g.split(',').map(Number), want]);
   DSET.lidar = G.length ? { total: G.reduce((a, g) => a + g[1].length, 0), done: 0, fail: 0, work: 0, t0: Date.now() } : null;
+  const GN = [...groupsN].map(([g, want]) => [g.split(',').map(Number), want]);
+  DSET.naip = GN.length ? { total: GN.reduce((a, g) => a + g[1].length, 0), done: 0, fail: 0, work: 0, t0: Date.now() } : null;
   // ---- Wind: the areas (windninja.mjs's: the ski areas, then the busiest descent clusters 10 km+ apart), the days.
   const wnOk = await inv('windninja_available').catch(() => false);
   const S = [[48.857, -121.665], [47.745, -121.089], [47.443, -121.427], [46.935, -121.475], [46.786, -121.735], [46.637, -121.391], [47.293, -120.400], [48.528, -120.734], [46.204, -122.191], [46.853, -121.760], [48.777, -121.814]];
@@ -4169,7 +4199,7 @@ async function dataSetup() {
     }
   }
   DSET.wind = !wnOk ? { total: 0, done: 0, work: 0, t0: Date.now(), off: true } : WJ.length ? { total: WJ.length, done: 0, fail: 0, work: 0, t0: Date.now() } : null;
-  if (!wnOk && !DSET.lidar) DSET.wind = null; // (nothing to do but say so: only say it with lidar to fetch)
+  if (!wnOk && !DSET.lidar && !DSET.naip) DSET.wind = null; // (nothing to do but say so: only say it with lidar to fetch)
   dsDraw(); const tick = setInterval(dsDraw, 1000);
   // ---- Run both at once.
   const lidarJob = async () => {
@@ -4217,7 +4247,29 @@ async function dataSetup() {
     };
     await Promise.all(Array.from({ length: conc }, async () => { while (!DSET.stop && next < WJ.length) { const J = WJ[next++]; try { await runOne(J); DSET.wind.work++; } catch { DSET.wind.fail++; } DSET.wind.done++; } }));
   };
-  await Promise.all([lidarJob(), windJob()]);
+  // NAIP: one 1024-px image per zoom-14 block, cut (and scaled down) into its 21 tiles, saved as JPEGs.
+  const naipJob = async () => {
+    let next = 0;
+    const one = async ([x, y], want) => {
+      for (let a = 0; a < 4 && !DSET.stop; a++) {
+        try {
+          const r = await fetch(naipURL(x, y, 14, 1024)); if (!r.ok) throw new Error(r.status);
+          const bmp = await createImageBitmap(await r.blob());
+          for (const [z, tx2, ty2] of want) {
+            const k = 2 ** (z - 14), sz = 1024 / k, cv = new OffscreenCanvas(256, 256), g = cv.getContext('2d');
+            g.drawImage(bmp, (tx2 - x * k) * sz, (ty2 - y * k) * sz, sz, sz, 0, 0, 256, 256);
+            if (naipBlank(cv)) await save(`naip/${z}/${tx2}/${ty2}.none`, new Uint8Array(0)); // (no imagery there)
+            else await save(`naip/${z}/${tx2}/${ty2}.jpg`, await (await cv.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).arrayBuffer());
+            DSET.naip.done++;
+          }
+          bmp.close(); DSET.naip.work += want.length; return;
+        } catch { await sleep(2500 * (a + 1)); }
+      }
+      if (DSET.naip) { DSET.naip.fail += want.length; DSET.naip.done += want.length; }
+    };
+    await Promise.all(Array.from({ length: 6 }, async () => { while (!DSET.stop && next < GN.length) { const [xy, want] = GN[next++]; await one(xy, want); } }));
+  };
+  await Promise.all([lidarJob(), windJob(), naipJob()]);
   clearInterval(tick); DSET.running = false; if (!DSET.stop) dsDraw();
 }
 function toUTM(lat, lon, zone) { // WGS84 lat/lon → UTM easting, northing (windninja.mjs's)

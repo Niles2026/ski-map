@@ -292,7 +292,7 @@ fn pack_read(key: &str) -> Option<Vec<u8>> {
 // ---------- Data setup (the map's loading panel, map.html "Data setup"): the map fetches the close-in lidar and works
 // out what to run; these keep the results in %USERPROFILE%\Ski map data and run WindNinja for the wind grids.
 fn data_dir() -> Result<std::path::PathBuf, String> { std::env::var("USERPROFILE").map(|h| std::path::PathBuf::from(h).join("Ski map data")).map_err(|e| e.to_string()) }
-fn safe_rel(rel: &str) -> bool { (rel.starts_with("lidar/") || rel.starts_with("wind/")) && !rel.contains("..") && rel.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) }
+fn safe_rel(rel: &str) -> bool { (rel.starts_with("lidar/") || rel.starts_with("wind/") || rel.starts_with("naip/")) && !rel.contains("..") && rel.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) }
 /// One file (a lidar tile, a wind grid, the wind index): the bytes as the request body, its path (under the data
 /// folder, lidar/… or wind/… only) in an x-path header. Written whole (to a .tmp, then renamed).
 #[tauri::command]
@@ -303,7 +303,7 @@ fn save_data(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let f = data_dir()?.join(&rel); std::fs::create_dir_all(f.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
     let tmp = f.with_extension(format!("{}.tmp", f.extension().and_then(|e| e.to_str()).unwrap_or("")));
     std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?; std::fs::rename(&tmp, &f).map_err(|e| e.to_string())?;
-    if rel.starts_with("lidar/") { if request.headers().get("x-pulled").is_some() { pulled_touch(&rel); } else { with_pulled(|m, ch| { if m.remove(&rel).is_some() { *ch = true; } }); } } // (a tile near a run: never pared back)
+    if rel.starts_with("lidar/") || rel.starts_with("naip/") { if request.headers().get("x-pulled").is_some() { pulled_touch(&rel); } else { with_pulled(|m, ch| { if m.remove(&rel).is_some() { *ch = true; } }); } } // (a tile near a run: never pared back)
     Ok(())
 }
 
@@ -342,13 +342,13 @@ fn prune_runner(app: tauri::AppHandle) {
         });
         let mut freed = 0u64; for k in &gone { let f = base.join(k); freed += std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0); let _ = std::fs::remove_file(f); }
         pulled_save();
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(cfg.join("mb-morning.log")) { use std::io::Write; let _ = writeln!(f, "{} ms: unused {} days: {} browsed lidar tiles removed ({:.1} MB)", now_ms(), today - used, gone.len(), freed as f64 / 1048576.0); }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(cfg.join("mb-morning.log")) { use std::io::Write; let _ = writeln!(f, "{} ms: unused {} days: {} browsed lidar/imagery tiles removed ({:.1} MB)", now_ms(), today - used, gone.len(), freed as f64 / 1048576.0); }
     });
 }
 /// What's already there under lidar/ or wind/ (relative paths, '/'), so the setup only does what's missing.
 #[tauri::command]
 fn list_data(prefix: String) -> Result<Vec<String>, String> {
-    if prefix != "lidar" && prefix != "wind" { return Err("lidar or wind".into()); }
+    if prefix != "lidar" && prefix != "wind" && prefix != "naip" { return Err("lidar, wind or naip".into()); }
     let base = data_dir()?; let mut out = Vec::new(); let mut stack = vec![base.join(&prefix)];
     while let Some(d) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
@@ -430,12 +430,12 @@ fn main() {
             let safe = !path.is_empty() && !path.contains("..") && path.chars().all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '.' || c == '-' || c == '_');
             let res = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
             // wind/… : the WindNinja grids (wallpaper/ski/windninja.mjs); meteoblue/captures.json: the meteogram captures; anything else: lidar tiles.
-            let key = if path.starts_with("wind/") || path == "meteoblue/captures.json" { path.clone() } else { format!("lidar/{path}") };
+            let key = if path.starts_with("wind/") || path.starts_with("naip/") || path == "meteoblue/captures.json" { path.clone() } else { format!("lidar/{path}") };
             let file = std::env::var("USERPROFILE").ok().filter(|_| safe).map(|h| std::path::PathBuf::from(h).join("Ski map data").join(&key));
             // (the folder first; else what's packed in the exe)
-            if safe && key.starts_with("lidar/") { pulled_used(&key); } // (a browsed tile in use: kept longer)
+            if safe && (key.starts_with("lidar/") || key.starts_with("naip/")) { pulled_used(&key); } // (a browsed tile in use: kept longer)
             match file.and_then(|f| std::fs::read(f).ok()).or_else(|| if safe { pack_read(&key) } else { None }) {
-                Some(bytes) => res.status(200).header("Content-Type", if path.ends_with(".png") { "image/png" } else if path.ends_with(".json") { "application/json" } else { "application/octet-stream" }).body(bytes).unwrap(),
+                Some(bytes) => res.status(200).header("Content-Type", if path.ends_with(".png") { "image/png" } else if path.ends_with(".jpg") { "image/jpeg" } else if path.ends_with(".json") { "application/json" } else { "application/octet-stream" }).body(bytes).unwrap(),
                 None => res.status(404).body(Vec::new()).unwrap(),
             }
         })
