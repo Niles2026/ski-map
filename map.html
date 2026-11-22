@@ -1849,6 +1849,7 @@ function updateKey(changed = []) {
   const sw = [[5, '<10'], [15, '10'], [25, '20'], [35, '30'], [50, '45+']].map(([m, t]) => `<i style="background:${windCol(m)};border-radius:50%;width:9px;height:9px;margin-right:4px"></i>${t}`).join(' ') + ' MPH';
   const wl = document.getElementById('windleg'); if (wl && !wl.childNodes.length) wl.innerHTML = `WIND ${sw} <i style="background:#fff;height:3px;width:12px;margin-left:8px"></i>DRIFTING SNOW <i style="background:#ce96ff;width:5px;height:5px;border-radius:50%"></i>SETTLING`;
   const sl = document.getElementById('stleg'); if (sl && !sl.childNodes.length) sl.innerHTML = `STATIONS ${sw}`;
+  const sn = leg.querySelector('div[data-k="snow"]'); if (sn) sn.lastChild.textContent = SCENIC ? 'SNOW' : 'SNOW ≥20″'; // (Scenic shows snow at any depth)
   const on = (k) => layerState[k] !== false && (k !== 'avy' || layerState.avy || layerState.sample) && (k !== 'stations' || layerState.wind === false);
   for (const row of leg.querySelectorAll('div[data-k]')) {
     const k = row.dataset.k; row.classList.toggle('off', !on(k));
