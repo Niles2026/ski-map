@@ -2405,12 +2405,12 @@ function windFrame() {
     const f = p.x >= 0 && p.y >= 0 && p.x < w && p.y < h ? fieldAt(p.x, p.y) : null;
     if (!f || p.age++ > p.life) { seedPart(p, w, h); continue; }
     let [dx, dy, sp, fa, fl, , , tb] = f;
-    // In a lee rotor the air tumbles: the streak's heading wanders (a slowly turning swirl per streak, plus jitter)
-    // and it moves slower.
+    // In a lee rotor the air tumbles: gusty and chaotic, so the streak's heading jitters a lot frame to frame around
+    // a lean that decorrelates within a few frames (a steadily turning heading drew neat circles), and it moves slower.
     if (tb > 0.05) {
-      p.sw = (p.sw ?? Math.random() * 6.3) + (Math.random() - 0.3) * 0.5;
-      const ang = tb * (Math.sin(p.sw) * 1.6 + (Math.random() - 0.5) * 0.8), c = Math.cos(ang), s = Math.sin(ang);
-      [dx, dy] = [dx * c - dy * s, dx * s + dy * c]; sp *= 1 - 0.4 * tb;
+      p.sw = (p.sw ?? 0) * 0.7 + (Math.random() - 0.5) * 1.4; // (a short-memory random lean, radians)
+      const ang = tb * (p.sw + (Math.random() - 0.5) * 1.6), c = Math.cos(ang), s = Math.sin(ang);
+      [dx, dy] = [dx * c - dy * s, dx * s + dy * c]; sp *= 1 - 0.45 * tb;
     }
     // Speed: light wind still drifts (a floor), stronger moves faster (square root, so a gale doesn't streak across);
     // in perspective by how many screen px 200 m of ground takes here (distant ground slower), softened and capped
