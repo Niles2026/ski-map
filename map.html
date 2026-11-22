@@ -3684,12 +3684,28 @@ map.addControl({
     for (const [k, [tag, key]] of Object.entries(STRIP)) {
       const L = LAYERS.find((x) => x && x[0] === k); if (!L || !tag) continue;
       const b = document.createElement('button'); b.textContent = tag; b.title = `${L[1]}${key ? ` (${key.toUpperCase()})` : ''}`;
-      b.classList.toggle('on', !!layerState[k]); b.onclick = () => setLayer(k, !layerState[k]); stripBtns[k] = b; strip.append(b);
+      b.classList.toggle('on', !!layerState[k]); b.onclick = () => setLayer(k, !layerState[k]); b.dataset.k = k; stripBtns[k] = b; strip.append(b);
     }
-    { const b = document.createElement('button'); b.textContent = 'RANK'; b.title = 'Every run on every day (K)'; b.onclick = () => openRank(); stripBtns.rank = b; strip.append(b); }
-    { const b = document.createElement('button'); b.textContent = RC_TAG[RUN_COL]; b.title = 'Colour the runs: off, by snow quality, by score, by visibility, by avalanche danger (U)'; b.classList.toggle('on', RUN_COL !== 'off'); b.onclick = () => setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); rcBtn = b; strip.append(b); }
-    { const b = document.createElement('button'); b.textContent = 'UH'; b.title = 'Under the hood: how the forecast is worked out, step by step'; b.onclick = () => underTheHood(); strip.append(b); }
-    { const b = document.createElement('button'); b.textContent = 'MB'; b.title = 'meteoblue cloud for the main ski zones (G): opens their meteograms one by one'; b.onclick = () => loadMbZones(); mbBtn = b; strip.append(b); }
+    { const b = document.createElement('button'); b.textContent = 'RANK'; b.title = 'Every run on every day (K)'; b.onclick = () => openRank(); b.dataset.k = 'rank'; stripBtns.rank = b; strip.append(b); }
+    { const b = document.createElement('button'); b.textContent = RC_TAG[RUN_COL]; b.title = 'Colour the runs: off, by snow quality, by score, by visibility, by avalanche danger (U)'; b.classList.toggle('on', RUN_COL !== 'off'); b.onclick = () => setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); rcBtn = b; b.dataset.k = 'rc'; strip.append(b); }
+    { const b = document.createElement('button'); b.textContent = 'UH'; b.title = 'Under the hood: how the forecast is worked out, step by step'; b.onclick = () => underTheHood(); b.dataset.k = 'uh'; strip.append(b); }
+    { const b = document.createElement('button'); b.textContent = 'MB'; b.title = 'meteoblue cloud for the main ski zones (G): opens their meteograms one by one'; b.onclick = () => loadMbZones(); mbBtn = b; b.dataset.k = 'mb'; strip.append(b); }
+    // Collapsible: the last button folds the strip to the 10 you press most (counted per button; ties keep the strip's
+    // order, so it starts as the first ten), and unfolds it again. The set is worked out when it folds, so buttons
+    // don't jump about while you use them.
+    {
+      let use = {}; try { use = JSON.parse(localStorage.getItem('ski-strip-use') || '{}'); } catch { use = {}; }
+      let folded = false; try { folded = localStorage.getItem('ski-strip-folded') === '1'; } catch { /* open */ }
+      const all = [...strip.querySelectorAll('button[data-k]')], tog = document.createElement('button'); tog.className = 'tog';
+      const apply = () => {
+        const top = new Set(all.map((b, i) => [b, use[b.dataset.k] ?? 0, i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).slice(0, 10).map((x) => x[0]));
+        for (const b of all) b.style.display = folded && !top.has(b) ? 'none' : '';
+        tog.textContent = folded ? '+' : '−'; tog.title = folded ? `Show all ${all.length} buttons` : 'Fold to the 10 you use most';
+      };
+      strip.addEventListener('click', (e) => { const b = e.target.closest('button[data-k]'); if (!b) return; use[b.dataset.k] = (use[b.dataset.k] ?? 0) + 1; try { localStorage.setItem('ski-strip-use', JSON.stringify(use)); } catch { /* fine */ } });
+      tog.onclick = () => { folded = !folded; try { localStorage.setItem('ski-strip-folded', folded ? '1' : ''); } catch { /* fine */ } apply(); };
+      strip.append(tog); apply();
+    }
     requestAnimationFrame(() => draggable(el, '.hd', 'layers-r')); // (-r: the old saved spot is forgotten; it starts at the right, under the map's buttons)
     for (const L of LAYERS) {
       if (!L) { el.append(document.createElement('hr')); continue; }
