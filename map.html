@@ -2313,7 +2313,8 @@ function solvedAt(lat, lon) { // the solved wind (km/h toward east, north) at a 
 // pans, tilts and zooms - nothing to rebuild - and a pan just shows them from a new angle. The wind at a place: the
 // solved field (WindNinja where it has run, else the layer solve; with the lee rotors and tumbling) where it covers,
 // else WindNinja, else the forecast surface wind (~25 km grain: it fades out from zoom 11.5 to 13).
-const TRAIL = 11; // points kept behind each streak
+const TRAIL = 18; // points kept behind each streak (more since they slowed: about the same length on screen)
+const STREAK_SPEED = 0.5; // how fast streaks move on screen (1: the earlier pace; slowed by half, 22 Nov 2026)
 const EDDIES = []; let EDDY_SIGN = 1; // eddies shed in the lee pockets (windFrame)
 function buildWindField() { // (now only the canvas size; the field lives on the ground)
   windFieldDirty = false;
@@ -2439,7 +2440,7 @@ function windFrame() {
       Object.assign(p, { lng, lat, el, tr: [[lng, lat, el]], ok: true, age: 0, life: 200 + Math.random() * 100, hx: null, hy: null, ptb: 1, sep: false }); break;
     }
   }
-  for (let k = EDDIES.length - 1; k >= 0; k--) { const e = EDDIES[k]; if (now - e.born > e.life) { EDDIES.splice(k, 1); continue; } const kx = 111320 * Math.cos(e.lat * D2R), m = e.ds * 1.4 * mpp; e.lng += e.du * m / kx; e.lat += e.dv * m / 110540; }
+  for (let k = EDDIES.length - 1; k >= 0; k--) { const e = EDDIES[k]; if (now - e.born > e.life) { EDDIES.splice(k, 1); continue; } const kx = 111320 * Math.cos(e.lat * D2R), m = e.ds * 1.4 * STREAK_SPEED * mpp; e.lng += e.du * m / kx; e.lat += e.dv * m / 110540; }
   // The swirl an eddy adds at a place (m this frame, east/north): a vortex - strongest at its edge, calm at the centre,
   // fading beyond (Lamb–Oseen-like), one turn in ~2.5 s at its edge.
   const swirl = (lng, lat) => {
@@ -2447,7 +2448,7 @@ function windFrame() {
     for (const e of EDDIES) {
       const kx = 111320 * Math.cos(e.lat * D2R), rx = (lng - e.lng) * kx, ry = (lat - e.lat) * 110540, r = Math.hypot(rx, ry); if (r > e.R * 2.2 || r < 1) continue;
       const age = (now - e.born) / e.life, grow = sstep(0, 0.15, age) * (1 - sstep(0.7, 1, age)); // (spins up, then dies)
-      const v = grow * (2 * Math.PI * e.R / 150) * (e.R / r) * (1 - Math.exp(-((r / e.R) ** 2) * 1.26)); // m per frame
+      const v = grow * (2 * Math.PI * e.R / 150 * STREAK_SPEED) * (e.R / r) * (1 - Math.exp(-((r / e.R) ** 2) * 1.26)); // m per frame
       sx += -ry / r * v * e.spin; sy += rx / r * v * e.spin; wt = Math.max(wt, grow * Math.exp(-((r / (e.R * 1.6)) ** 2)));
     }
     return [sx, sy, wt];
@@ -2463,7 +2464,7 @@ function windFrame() {
     if (p.sep) {
       const tS = now - p.sepT, kx = 111320 * Math.cos(p.lat * D2R), ge = groundAt(p.lng, p.lat) ?? p.z;
       if (tS > 3500) { seedPart(p, w, h); continue; }
-      let m = (0.45 + 1.1 * Math.sqrt(p.sepSp / 40)) * 1.4 * mpp, done = false;
+      let m = (0.45 + 1.1 * Math.sqrt(p.sepSp / 40)) * 1.4 * STREAK_SPEED * mpp, done = false;
       if (p.mode === 'over') {
         const inPocket = (solvedAt(p.lat, p.lng)?.[2] ?? 0) > 0.1;
         p.z = Math.max(ge + 12, p.zsep - (p.zsep - ge) * sstep(250, 1500, tS)); // (level, then arcing down)
@@ -2508,7 +2509,7 @@ function windFrame() {
       [dx, dy] = [dx * cs - dy * sn, dx * sn + dy * cs]; sp = Math.max(sp, 8); p.age += 0.4 * f.tb;
     }
     // Speed on screen: light wind still drifts, stronger moves faster (square root, so a gale doesn't streak across).
-    let m = (0.45 + 1.1 * Math.sqrt(sp / 40)) * 1.4 * mpp;
+    let m = (0.45 + 1.1 * Math.sqrt(sp / 40)) * 1.4 * STREAK_SPEED * mpp;
     let wob = 0;
     if (p.snow) {
       // Drifting snow: white, low and wavering (bouncing along the surface). Once the wind lets it go - it drops past
