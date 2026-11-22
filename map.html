@@ -2373,8 +2373,8 @@ function seedPart(p, w, h, first = false) {
     const f = windWorld(ll.lng, ll.lat, el); if (!f || Math.hypot(f.u, f.v) < 1 || f.show <= 0) continue;
     Object.assign(p, { lng: ll.lng, lat: ll.lat, el, tr: [[ll.lng, ll.lat, el]], ok: true });
     p.life = 90 + Math.random() * 120; p.age = first ? Math.random() * p.life : 0;
-    p.snow = Math.random() < 0.6 * sstep(0.3, 3, snowMovedAt(ll.lng, ll.lat, el));
-    p.dep = false; p.zmax = el; p.sp0 = Math.hypot(f.u, f.v); p.ph = Math.random() * 6.3; p.drop = 25 + Math.random() * 45; p.sw = 0; p.swT = 0; p.n = 0; p.hx = null; p.hy = null;
+    p.snow = Math.random() < 0.8 * sstep(0.2, 2.5, snowMovedAt(ll.lng, ll.lat, el));
+    p.dep = false; p.zmax = el; p.sp0 = Math.hypot(f.u, f.v); p.ph = Math.random() * 6.3; p.drop = 15 + Math.random() * 30; p.sw = 0; p.swT = 0; p.n = 0; p.hx = null; p.hy = null; p.sep = false; p.ptb = null; p.lastSp = null;
     return p;
   }
   p.age = 0; p.life = 20; return p; // (none found: try again in a bit)
@@ -2390,21 +2390,49 @@ function windFrame() {
   // so distant ground, in perspective, moves less on screen - as it should).
   const c = map.getCenter(), mpp = WORLD * Math.cos(c.lat * D2R) / (512 * 2 ** map.getZoom());
   const exg = map.getTerrain()?.exaggeration || 1, proj = (q) => screenAt(q[0], q[1], q[2] * exg + 10), paths = new Map(); // (10 m above the ground: the wind at 10 m)
+  // A streak's trail into the shared paths (tail half faint, head half bright): a few dozen strokes a frame.
+  const addTrail = (p, sp, a) => {
+    const pts = []; for (const q of p.tr) { const s = proj(q); if (s) pts.push(s); }
+    if (pts.length < 2) return;
+    const mid = pts.length >> 1, col = p.snow ? 'snow' : windCol(sp * 0.621);
+    for (const [lo, hi, k] of [[0, mid, 0.35], [mid, pts.length - 1, 1]]) {
+      if (hi <= lo) continue;
+      const al = Math.round(Math.min(1, a * k * (p.snow ? 1.3 : 1)) * 10) / 10; if (al <= 0) continue;
+      const key = `${col}|${al}|${p.snow ? 1 : 0}`; let P = paths.get(key); if (!P) { P = new Path2D(); paths.set(key, P); }
+      P.moveTo(pts[lo][0], pts[lo][1]); for (let q = lo + 1; q <= hi; q++) P.lineTo(pts[q][0], pts[q][1]);
+    }
+  };
+  const now = performance.now();
   for (const p of windParts) {
     if (!p.ok || p.age++ > p.life) { seedPart(p, w, h); continue; }
+    // Separated: past the crest the flow has left the slope. The streak goes on straight at the crest's height - out
+    // over the lee, the ground dropping away beneath it - and fades out within 2 s (it ends where the ground rises to it).
+    if (p.sep) {
+      const tS = now - p.sepT; if (tS > 2000) { seedPart(p, w, h); continue; }
+      const m = (0.45 + 1.1 * Math.sqrt(p.sepSp / 40)) * 1.4 * mpp, kx = 111320 * Math.cos(p.lat * D2R);
+      p.lng += p.hx * m / kx; p.lat += p.hy * m / 110540;
+      const ge = groundAt(p.lng, p.lat); if (ge != null && ge > p.zsep) { seedPart(p, w, h); continue; }
+      p.tr.push([p.lng, p.lat, p.zsep]); if (p.tr.length > TRAIL) p.tr.shift();
+      const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
+      addTrail(p, p.sepSp, (0.42 + 0.45 * sstep(5, 60, p.sepSp)) * (1 - tS / 2000));
+      continue;
+    }
     const f = windWorld(p.lng, p.lat, p.el); if (!f) { seedPart(p, w, h); continue; }
     let sp = Math.hypot(f.u, f.v); if (sp < 0.5) { seedPart(p, w, h); continue; }
     let dx = f.u / sp, dy = f.v / sp; // (east, north)
     if (f.fc > 0.05) p.age += (p.snow ? 3 : 7) * f.fc; // converging: the air rises there (drifting snow settles: lingers longer)
-    // Where the flow ahead runs against the streak (a rotor's edge, flows meeting), the air goes up: the streak ends
-    // rather than bouncing back and forth. Elsewhere outside rotors, turns are smooth (at most ~0.3 rad a frame).
-    const tumbling = f.tb > 0.05;
-    if (p.hx != null) {
+    const tumbling = f.tb > 0.05, wasIn = (p.ptb ?? f.tb) > 0.1; p.ptb = f.tb;
+    // Coming over a crest into the separated pocket (from attached flow), or meeting flow that turns back against it:
+    // the streak separates (above). A rotor's own return-flow streak meeting the flow over the crest just ends there.
+    // Elsewhere outside rotors, turns are smooth (at most ~0.3 rad a frame).
+    if (p.hx != null && !p.snow) {
       const dot = dx * p.hx + dy * p.hy;
+      // (crossing into the pocket: its edge, where the tumble rises past 0.1)
+      if ((f.tb > 0.1 && !wasIn) || (dot < -0.3 && !wasIn)) { p.sep = true; p.sepT = now; p.sepSp = Math.max(sp, p.lastSp ?? sp); p.zsep = p.el; continue; }
       if (dot < -0.3) { seedPart(p, w, h); continue; }
       if (!tumbling) { const ang = Math.atan2(p.hx * dy - p.hy * dx, dot), lim = clamp(ang, -0.3, 0.3), cs = Math.cos(lim), sn = Math.sin(lim); [dx, dy] = [p.hx * cs - p.hy * sn, p.hx * sn + p.hy * cs]; }
-    }
-    p.hx = dx; p.hy = dy;
+    } else if (p.hx != null && dx * p.hx + dy * p.hy < -0.3) { seedPart(p, w, h); continue; } // (drifting snow: it settles; just ends)
+    p.hx = dx; p.hy = dy; p.lastSp = sp;
     // In a lee rotor the air tumbles, and its streaks zig-zag: the heading jitters frame to frame around a
     // short-memory lean - zig-zags mean turbulence - always with some net drift (trapped streaks piled up into bright
     // blobs), and the streak lives shorter there.
@@ -2422,8 +2450,10 @@ function windFrame() {
       // a crest into the lee, or the wind slows to about half what lifted it - it slows and settles (the purple of wind
       // loading) and soon ends: that's the slab building.
       p.zmax = Math.max(p.zmax, p.el); p.sp0 = Math.max(p.sp0, sp);
-      if (!p.dep && p.age > 12 && (sp < p.sp0 * 0.5 || p.zmax - p.el > p.drop)) p.dep = true;
-      m *= p.dep ? 0.28 : 0.9; wob = Math.sin(p.age * 0.8 + p.ph) * 0.35 * mpp * 1.4; if (p.dep) p.age += 2;
+      // (It settles where the wind lets go of it: into a separated lee pocket straight away, else after a short carry
+      // once it has dropped below its highest ground or the wind has slowed.)
+      if (!p.dep && (f.tb > 0.1 || (p.age > 8 && (sp < p.sp0 * 0.6 || p.zmax - p.el > p.drop)))) p.dep = true;
+      m *= p.dep ? 0.12 : 0.9; wob = Math.sin(p.age * 0.8 + p.ph) * 0.35 * mpp * 1.4; if (p.dep) p.age += 1;
     }
     const kx = 111320 * Math.cos(p.lat * D2R);
     p.lng += (dx * m - dy * wob) / kx; p.lat += (dy * m + dx * wob) / 110540;
@@ -2433,18 +2463,12 @@ function windFrame() {
     const a = (0.42 + 0.45 * sstep(5, 60, sp)) * Math.sin(Math.PI * clamp(p.age / p.life, 0, 1)) * f.show * sstep(0, 1, gridFade(p.lat, p.lng));
     const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
     if (a <= 0.03) continue;
-    if (p.snow && p.dep) { g.fillStyle = `rgba(206,150,255,${Math.min(1, a * 1.3)})`; g.beginPath(); g.arc(head[0], head[1], 1.6, 0, 2 * Math.PI); g.fill(); continue; }
-    // The trail in two halves (tail faint, head bright), added to a shared path per colour and brightness: a few dozen
-    // strokes a frame instead of one per segment.
-    const pts = []; for (const q of p.tr) { const s = proj(q); if (s) pts.push(s); }
-    if (pts.length < 2) continue;
-    const mid = pts.length >> 1, col = p.snow ? 'snow' : windCol(sp * 0.621);
-    for (const [lo, hi, k] of [[0, mid, 0.35], [mid, pts.length - 1, 1]]) {
-      if (hi <= lo) continue;
-      const al = Math.round(Math.min(1, a * k * (p.snow ? 1.3 : 1)) * 10) / 10; if (al <= 0) continue;
-      const key = `${col}|${al}|${p.snow ? 1 : 0}`; let P = paths.get(key); if (!P) { P = new Path2D(); paths.set(key, P); }
-      P.moveTo(pts[lo][0], pts[lo][1]); for (let q = lo + 1; q <= hi; q++) P.lineTo(pts[q][0], pts[q][1]);
+    if (p.snow && p.dep) { // settled snow: a lilac ball with a soft glow (the slab building)
+      const al = Math.min(1, a * 1.7);
+      g.fillStyle = `rgba(206,150,255,${(al * 0.28).toFixed(3)})`; g.beginPath(); g.arc(head[0], head[1], 5, 0, 2 * Math.PI); g.fill();
+      g.fillStyle = `rgba(225,175,255,${al.toFixed(3)})`; g.beginPath(); g.arc(head[0], head[1], 2.6, 0, 2 * Math.PI); g.fill(); continue;
     }
+    addTrail(p, sp, a);
   }
   for (const [key, P] of paths) {
     const [col, al, snow] = key.split('|');
