@@ -678,7 +678,7 @@ const tile2lon = (x, z) => x / 2 ** z * 360 - 180;
 const merc = (x, y, z) => { const n = 2 ** z, s = WORLD / n; return [x * s - WORLD / 2, WORLD / 2 - (y + 1) * s, (x + 1) * s - WORLD / 2, WORLD / 2 - y * s]; };
 const SUN = (() => { const az = 315 * D2R, alt = 35 * D2R; return [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)]; })();
 const GREEN = [0.30, 0.92, 0.52], AMBER = [1.0, 0.69, 0.28];
-let SHOW_WATER = true, SHOW_SNOW = true, SHOW_CLOUD = true, SHOW_GRADES = true;
+let SHOW_WATER = true, SHOW_SNOW = true, SHOW_CLOUD = true, SHOW_GRADES = true, SCENIC = false;
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 // Snow on the ground today: NOAA NOHRSC's SNODAS analysis (1 km). Its map paints depth classes in colours; they're
@@ -905,6 +905,17 @@ function paintCore(job) {
       if (job.liveShade) lit = 0.5 + (lit - 0.5) * (z >= 15 ? 0.3 : z >= 14 ? 0.45 : z >= 13 ? 0.75 : 1); // close in, the live lidar shading takes over
       const sh0 = 0.03 + 0.17 * lit * lit;
       let R = 0.027 + 0.58 * sh0, Gc = 0.039 + 0.70 * sh0, B = 0.063 + 0.95 * sh0;
+      // Scenic: a monochrome alpine look - dark slate rock and timber, snow wherever there's any (a few inches, from the
+      // same NOAA fit; with no NOAA data, above ~4,000 ft), bright in the sun and blue-grey in shade, and the steep faces
+      // (48-60°+, where snow won't stay) left dark, as in a photo of fresh snow on the Cascades. No grades.
+      if (job.scenic) {
+        const slS = Math.atan(Math.hypot(gx, gy)) / D2R, cont = lit * lit * (3 - 2 * lit);
+        R = 0.05 + 0.30 * cont; Gc = 0.058 + 0.32 * cont; B = 0.075 + 0.37 * cont;
+        const dp = snow ? depthAt(r, k, e) : null, cover = (dp == null ? sstep(1100, 1450, e) : sstep(1, 8, dp)) * (1 - sstep(40, 54, slS)) * (0.3 + 0.7 * sstep(1350, 1900, e)); // (below treeline the timber hides most of it)
+        if (cover > 0) { const w = 0.34 + 0.74 * cont; R += (0.87 * w - R) * cover; Gc += (0.91 * w - Gc) * cover; B += (0.98 * w - B) * cover; }
+        if (showWater) { const k2 = Math.min(N - 1, k + 2), r2 = Math.min(N - 1, r + 2), k0 = Math.max(0, k - 2), r0 = Math.max(0, r - 2); if (e <= 0.5 || (E[r * N + k2] === e && E[r * N + k0] === e && E[r2 * N + k] === e && E[r0 * N + k] === e)) { R = 0.04; Gc = 0.06; B = 0.09; } }
+        const o = (r * N + k) * 4; px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255; continue;
+      }
       if (snow) {
         // Skiable snow reads as white peaks: strong, and brighter the deeper it is (still shaded by the relief).
         const dp = depthAt(r, k, e), a = sstep(16, 30, dp) * (0.62 + 0.25 * sstep(30, 80, dp));
@@ -1183,7 +1194,7 @@ function paint(c, E, N, z, snowArea, signal, iso = day, bg = false) {
     snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
   }
   // (elevation() merged a fresh grid for this tile when it went a zoom deeper; at its own zoom E is the shared decoded tile)
-  return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES }, signal, bg, z > c.z);
+  return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES, scenic: SCENIC }, signal, bg, z > c.z);
 }
 const tileOf = (url, scheme) => { const [z, x, y] = url.slice(scheme.length + 3).split(/[?.]/)[0].split('/').map(Number); return { z, x, y }; };
 const gone = (ac) => { if (ac?.signal?.aborted) throw new DOMException('aborted', 'AbortError'); };
@@ -3654,14 +3665,17 @@ const LAYERS = [ // key, label, on, set
   ['lights', 'CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['borders', 'STATE LINES', true, (v) => visible(['borders'], v)],
   null,
+  ['scenic', 'SCENIC: SNOW AND ROCK', false, (v) => { SCENIC = v; refreshTiles(); }],
+  ['cloudsea', 'CLOUD SEA (3D, THE DAY\'S DECK)', false, (v) => setCloudSea(v)],
   ['naip', 'AERIAL IMAGERY (NAIP)', false, (v) => visible(['naip'], v)],
   ['lidar', 'LIDAR RELIEF CLOSE IN', true, (v) => { LIDAR_ON = v; visible(['shade'], v); refreshTiles(); }],
   ['3d', '3D TERRAIN', true, (v) => { if (v) { map.setTerrain(terrainNow()); if (map.getPitch() < 20) map.easeTo({ pitch: 50 }); } else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0 }); } }],
 ];
 const VIEWS = {
-  ski: { label: 'SKI QUALITY', rc: 'snow', set: { grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
-  vis: { label: 'VISIBILITY', rc: 'vis', set: { grades: false, snow: true, cloud: true, avy: false, slope: false, windload: false, wind: false } },
-  avy: { label: 'AVALANCHE', rc: 'avy', set: { grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
+  ski: { label: 'SKI QUALITY', rc: 'snow', set: { scenic: false, grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
+  vis: { label: 'VISIBILITY', rc: 'vis', set: { scenic: false, grades: false, snow: true, cloud: true, avy: false, slope: false, windload: false, wind: false } },
+  avy: { label: 'AVALANCHE', rc: 'avy', set: { scenic: false, grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
+  scenic: { label: 'SCENIC', rc: 'off', set: { scenic: true, cloudsea: true, grades: false, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
 };
 const layerState = Object.fromEntries(LAYERS.filter(Boolean).map(([k, , on]) => [k, on])), boxes = {};
 function setLayer(k, v) {
@@ -3722,6 +3736,95 @@ function avyNote() {
 for (const [k, on] of Object.entries(VIEWS[view].set)) layerState[k] = !on; // (so applyView switches each one)
 ({ grades: SHOW_GRADES, snow: SHOW_SNOW, cloud: SHOW_CLOUD, avy: SHOW_AVY } = VIEWS[view].set); // tiles asked for before then
 map.on('load', () => applyView(view));
+
+// ---------- Cloud sea: the day's cloud deck as a soft 3D layer at its forecast top, the peaks above it standing out
+// clear and the valleys under it hidden (the terrain's depth hides it behind ridges). For each forecast point near the
+// view, the deck's top for the ski day (9-3: model.js lightDay, the median top where at least half the hours have a
+// deck); interpolated over a mesh across the view, three layers of drifting noise ~70 m apart for depth, fading out
+// where the deck thins and where it meets the slopes (so it doesn't end in a hard line). Rebuilt when the view or day
+// settles; drawn by MapLibre with the terrain (a custom 3D layer).
+let seaOn = false, seaGL = null, seaMesh = null, seaRaf = 0;
+const SEA_N = 96;
+function seaBuild() {
+  if (!seaOn || !FORCING || !ready) return;
+  const b = map.getBounds(), pad = 0.25, w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth();
+  const W0 = w - (e - w) * pad, E0 = e + (e - w) * pad, S0 = s - (n - s) * pad, N0 = n + (n - s) * pad;
+  const deck = new Map(); // point -> top (m) or null, for the day
+  const topAt = (p) => { if (deck.has(p)) return deck.get(p); const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1; const L = i0 >= 0 ? lightDay(F, i0, 1500) : null; const t = L?.top ?? null; deck.set(p, t); return t; };
+  const pos = new Float32Array(SEA_N * SEA_N * 2), loc = new Float32Array(SEA_N * SEA_N * 2), dat = new Float32Array(SEA_N * SEA_N * 3);
+  const exg = map.getTerrain()?.exaggeration || 1, lat0 = (S0 + N0) / 2, kx = 111.32 * Math.cos(lat0 * D2R);
+  let any = false;
+  for (let j = 0; j < SEA_N; j++) for (let i = 0; i < SEA_N; i++) {
+    const lon = W0 + (E0 - W0) * i / (SEA_N - 1), lat = N0 - (N0 - S0) * j / (SEA_N - 1), o = j * SEA_N + i;
+    const m = maplibregl.MercatorCoordinate.fromLngLat([lon, lat]); pos[2 * o] = m.x; pos[2 * o + 1] = m.y;
+    loc[2 * o] = (lon - W0) * kx; loc[2 * o + 1] = (lat - S0) * 111.32; // km, for the noise
+    let tw = 0, tt = 0, cw = 0; for (const [p, wt] of gridW(lat, lon)) { if (!wt) continue; const t = topAt(p); cw += wt; if (t != null) { tt += wt * t; tw += wt; } }
+    const top = tw > 0 ? tt / tw : 0, cover = cw > 0 ? tw / cw : 0, g = map.terrain ? (map.terrain.getElevationForLngLatZoom(new maplibregl.LngLat(lon, lat), map.transform.tileZoom) ?? 0) / exg : 0;
+    dat[3 * o] = top; dat[3 * o + 1] = cover; dat[3 * o + 2] = g; if (cover > 0.05) any = true;
+  }
+  const idx = new Uint32Array((SEA_N - 1) * (SEA_N - 1) * 6); let q = 0;
+  for (let j = 0; j < SEA_N - 1; j++) for (let i = 0; i < SEA_N - 1; i++) { const a = j * SEA_N + i, b2 = a + 1, c2 = a + SEA_N, d2 = c2 + 1; idx.set([a, c2, b2, b2, c2, d2], q); q += 6; }
+  seaMesh = { pos, loc, dat, idx, any, dirty: true }; map.triggerRepaint();
+}
+const SEA_VS = `
+attribute vec2 a_pos; attribute vec2 a_loc; attribute vec3 a_dat;
+uniform mat4 u_m; uniform float u_elev, u_mpm, u_off, u_exg;
+varying vec2 v_loc; varying float v_a;
+void main() {
+  float alt = a_dat.x - u_off;
+  v_loc = a_loc; v_a = a_dat.y * smoothstep(0.0, 160.0, alt - a_dat.z) * step(1.0, a_dat.x);
+  gl_Position = u_m * vec4(a_pos, (alt * u_exg - u_elev) * u_mpm, 1.0);
+}`;
+const SEA_FS = `
+precision highp float;
+varying vec2 v_loc; varying float v_a; uniform float u_t, u_seed, u_lev;
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float nz(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int k = 0; k < 5; k++) { s += a * nz(p); p = p * 2.03 + 17.0; a *= 0.5; } return s; }
+void main() {
+  vec2 p = v_loc * 0.28 + vec2(u_seed, u_seed * 0.7) + vec2(u_t * 0.012, u_t * 0.004);
+  float d = fbm(p + 0.6 * fbm(p * 0.7 - u_t * 0.01));
+  float dens = smoothstep(0.18 + 0.12 * u_lev, 0.58, d);
+  vec3 lo = vec3(0.58, 0.63, 0.71), hi = vec3(0.97, 0.95, 0.93);
+  vec3 col = mix(lo, hi, smoothstep(0.3, 0.85, d) * (1.0 - 0.25 * u_lev));
+  gl_FragColor = vec4(col, 1.0) * (v_a * dens * (0.95 - 0.25 * u_lev));
+}`;
+const seaLayer = {
+  id: 'cloudsea', type: 'custom', renderingMode: '3d',
+  onAdd(m, gl) {
+    const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error('cloud sea shader', gl.getShaderInfoLog(s)); return s; };
+    const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, SEA_VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, SEA_FS)); gl.linkProgram(pr);
+    seaGL = { pr, bp: gl.createBuffer(), bl: gl.createBuffer(), bd: gl.createBuffer(), bi: gl.createBuffer(), n: 0, loc: Object.fromEntries(['a_pos', 'a_loc', 'a_dat'].map((k) => [k, gl.getAttribLocation(pr, k)])), u: Object.fromEntries(['u_m', 'u_elev', 'u_mpm', 'u_off', 'u_exg', 'u_t', 'u_seed', 'u_lev'].map((k) => [k, gl.getUniformLocation(pr, k)])) };
+  },
+  render(gl, args) {
+    if (!seaGL || !seaMesh?.any) return;
+    const S = seaGL, M = args?.modelViewProjectionMatrix ?? args?.defaultProjectionData?.mainMatrix ?? args;
+    if (seaMesh.dirty) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, S.bp); gl.bufferData(gl.ARRAY_BUFFER, seaMesh.pos, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, S.bl); gl.bufferData(gl.ARRAY_BUFFER, seaMesh.loc, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, S.bd); gl.bufferData(gl.ARRAY_BUFFER, seaMesh.dat, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, S.bi); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, seaMesh.idx, gl.STATIC_DRAW); S.n = seaMesh.idx.length; seaMesh.dirty = false;
+    }
+    gl.useProgram(S.pr);
+    const att = (b, l, k) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, k, gl.FLOAT, false, 0, 0); };
+    att(S.bp, S.loc.a_pos, 2); att(S.bl, S.loc.a_loc, 2); att(S.bd, S.loc.a_dat, 3); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, S.bi);
+    const t = map.transform;
+    gl.uniformMatrix4fv(S.u.u_m, false, M); gl.uniform1f(S.u.u_elev, t.elevation ?? 0); gl.uniform1f(S.u.u_mpm, maplibregl.MercatorCoordinate.fromLngLat(t.center, 1).z);
+    gl.uniform1f(S.u.u_exg, map.getTerrain()?.exaggeration || 1); gl.uniform1f(S.u.u_t, performance.now() / 1000);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false);
+    for (let lev = 2; lev >= 0; lev--) { gl.uniform1f(S.u.u_off, lev * 110); gl.uniform1f(S.u.u_seed, lev * 13.7); gl.uniform1f(S.u.u_lev, lev / 2); gl.drawElements(gl.TRIANGLES, S.n, gl.UNSIGNED_INT, 0); }
+    gl.depthMask(true);
+    for (const l of Object.values(S.loc)) gl.disableVertexAttribArray(l);
+  },
+};
+function setCloudSea(v) {
+  seaOn = v; if (!ready) { map.once('load', () => setCloudSea(seaOn)); return; }
+  if (v && !map.getLayer('cloudsea')) map.addLayer(seaLayer);
+  if (map.getLayer('cloudsea')) map.setLayoutProperty('cloudsea', 'visibility', v ? 'visible' : 'none');
+  cancelAnimationFrame(seaRaf);
+  if (v) { seaBuild(); const loop = () => { if (!seaOn) return; map.triggerRepaint(); seaRaf = requestAnimationFrame(loop); }; seaRaf = requestAnimationFrame(loop); } // (the drift needs a frame now and then)
+}
+onSettled(() => { if (seaOn) seaBuild(); });
 map.addControl({
   onAdd() {
     const el = document.createElement('div'); el.id = 'layers'; el.className = 'maplibregl-ctrl';
