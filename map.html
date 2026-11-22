@@ -2412,7 +2412,7 @@ function windFrame() {
   for (const p of windParts) {
     const f = p.x >= 0 && p.y >= 0 && p.x < w && p.y < h ? fieldAt(p.x, p.y) : null;
     if (!f || p.age++ > p.life) { seedPart(p, w, h); continue; }
-    if (f[8] > 0.05) p.age += 7 * f[8]; // (converging flow: the air rises there, so the streak fades out soon)
+    if (f[8] > 0.05) p.age += (p.snow ? 3 : 7) * f[8]; // (converging flow: the air rises there, so the streak fades out soon; drifting snow, which settles there, lingers longer)
     let [dx, dy, sp, fa, fl, , , tb] = f;
     // In a lee rotor the air tumbles: gusty and chaotic, so the streak's heading jitters a lot frame to frame around
     // a lean that decorrelates within a few frames (a steadily turning heading drew neat circles), and it moves slower.
