@@ -373,6 +373,17 @@ async function loadMbZones() {
   status(`METEOBLUE CLOUD LOADED FOR ${ok} OF ${todo.length} ZONES${ok < todo.length ? ' (THE REST DIDN\'T LOAD IN TIME)' : ''}`); setTimeout(() => status(''), 8000);
 }
 addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'g' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); loadMbZones(); } });
+// Captures the app saved while the map wasn't open (the morning run, main.rs): merged in at start.
+if (window.__TAURI__) fetch('http://lidar.localhost/meteoblue/captures.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])).then((list) => {
+  let n = 0;
+  for (const c of list) {
+    if (!c?.at || mbLive().some((x) => kmBetween(x.lat, x.lon, c.lat, c.lon) <= 3 && x.at >= c.at)) continue;
+    MBCAP = MBCAP.filter((x) => kmBetween(x.lat, x.lon, c.lat, c.lon) > 3); MBCAP.push(c); n++;
+  }
+  MBCAP = mbLive(); if (!n) return;
+  try { localStorage.setItem(MB_KEY, JSON.stringify(MBCAP)); } catch { /* fine */ }
+  MB_GEN++; if (FORCING) setDay(day);
+}).catch(() => {});
 window.__TAURI__?.event?.listen('mb-cloud', (e) => {
   mbWait?.(true);
   const c = { ...e.payload, at: Date.now() };
@@ -2181,13 +2192,26 @@ function dayConfidence(iso, lat, lon, zmid) {
   // winter at 11 NWAC 24 h snow sensors (same-day forecasts; older runs' freezing levels aren't archived) the day's snow
   // came within ±max(1 in, 30%) of the forecast 53% of the time with the line 600+ m away, 21% with it at the station;
   // the factor fitted there (0.4, over ±800 m) took the snow Brier from 0.153 to 0.134.
-  const cb = lead * (agree == null ? 0.9 : 0.5 + 0.5 * agree) * sure * (1 - 0.35 * near);
+  // meteoblue's precipitation over the same window, where its meteogram was read nearby (F.mb, with its rain and
+  // showers): a third, trusted opinion. Agreeing with NBM raises the confidence and narrows the range; splitting from
+  // it lowers it. (Weighted by judgment, not fitted: there's no meteoblue history yet; the daily benchmark is
+  // collecting it.)
+  let mbmm = null, mbAgree = null; const mc = F.mb?.w >= 0.5 && F.mb.c?.pmm?.length ? F.mb.c : null;
+  if (mc) {
+    mc.ms ??= Date.parse(mc.t0 + ':00Z'); let s = 0, k = 0;
+    for (let i = i0 - 10; i < i0 + 14; i++) { const h = Math.round((Date.parse(F.time[i] + ':00Z') - mc.ms) / 3600e3); if (h >= 0 && h < mc.pmm.length) { s += mc.pmm[h]; k++; } }
+    if (k >= 18) { mbmm = s * 24 / k; const ref = both >= 12 ? nb : tot; mbAgree = 1 - Math.abs(ref - mbmm) / (ref + mbmm + 3); }
+  }
+  const mbW = mbAgree == null ? 0 : F.mb.w;
+  const cb = Math.min(1, lead * (agree == null ? 0.9 : 0.5 + 0.5 * agree) * sure * (1 - 0.35 * near) * (1 + mbW * (0.3 * mbAgree - 0.1)));
   const mm = both >= 12 ? nb : tot, lm = Math.log1p(mm), nearC = tot > 1 ? Math.exp(-(((b.daySnowLine - zmid) / 800) ** 2)) : 0;
-  const c = (1 - 0.4 * nearC) / (1 + Math.exp(-(2.575 - 0.11 * n + 0.631 * (agree ?? 0.75) + 0.514 * (pop == null ? 0.5 : Math.abs(2 * pop - 1)) - 2.467 * lm + 0.429 * lm * lm)));
+  const c = (1 - 0.4 * nearC) / (1 + Math.exp(-(2.575 - 0.11 * n + 0.631 * (agree ?? 0.75) + 0.514 * (pop == null ? 0.5 : Math.abs(2 * pop - 1)) - 2.467 * lm + 0.429 * lm * lm
+    + 1.6 * mbW * ((mbAgree ?? 0.6) - 0.6))));
   // GFS's new snow: the day scored again on its precipitation (NBM's where it has none).
   let gIn = null;
   if (F.gP && both >= 12) { const P = F.P.map((v, i) => F.gP[i] ?? v); gIn = scoreDay({ ...F, P }, i0, zmid, zmid, sun).depthIn; }
-  return { c, cb, n, agree, pop, near, nIn: b.depthIn, gIn, line: b.daySnowLine, zmid, tot };
+  const mbIn = mbmm == null ? null : mbmm * (tot > 1 ? b.depthIn / tot : 12 / 25.4); // (its water as snow, at NBM's ratio)
+  return { c, cb, n, agree, pop, near, nIn: b.depthIn, gIn, line: b.daySnowLine, zmid, tot, mbAgree, mbIn };
 }
 const fmtIn = (v) => (v == null ? '–' : v < 0.5 ? '0″' : v < 10 ? `${Math.round(v * 2) / 2}″` : `${Math.round(v)}″`);
 const confCol = (c) => (c >= 0.7 ? GOOD : c >= 0.45 ? OKC : BAD), confTxt = (c) => (c >= 0.7 ? 'HIGH' : c >= 0.45 ? 'MEDIUM' : 'LOW');
@@ -2236,6 +2260,7 @@ function showConfidence() {
   const lead = k.n === 0 ? 'TODAY' : k.n === 1 ? 'TOMORROW' : `${k.n} DAYS OUT`;
   const chips = [[lead, k.n <= 2 ? GOOD : k.n <= 5 ? OKC : BAD]];
   if (k.agree != null) chips.push([`NBM ${fmtIn(k.nIn)} · GFS ${fmtIn(k.gIn ?? k.nIn)} · ${k.agree >= 0.75 ? 'MODELS AGREE' : k.agree >= 0.5 ? 'MODELS DIFFER' : 'MODELS SPLIT'}`, k.agree >= 0.75 ? GOOD : k.agree >= 0.5 ? OKC : BAD]);
+  if (k.mbAgree != null) chips.push([`METEOBLUE ${fmtIn(k.mbIn)} · ${k.mbAgree >= 0.75 ? 'AGREES WITH NBM' : k.mbAgree >= 0.5 ? 'DIFFERS FROM NBM' : 'SPLITS FROM NBM'}`, k.mbAgree >= 0.75 ? GOOD : k.mbAgree >= 0.5 ? OKC : BAD]);
   if (k.pop != null) chips.push([`PRECIP CHANCE ${Math.round(k.pop * 100)}%`, Math.abs(2 * k.pop - 1) >= 0.6 ? GOOD : OKC]);
   if (k.near >= 0.4) chips.push([`SNOW LINE ${(Math.round(k.line / FT / 100) * 100).toLocaleString('en-US')} FT: AT THE RUN`, BAD]);
   confEl.innerHTML = `<div class="ch"><span>FORECAST CONFIDENCE${CONF.where ? `<em>${CONF.where.toUpperCase()}</em>` : ''}</span><span class="cv" style="color:${col}"><b>0</b>%<small>${confTxt(k.c)}</small></span></div>
