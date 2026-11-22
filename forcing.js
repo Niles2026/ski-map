@@ -15,8 +15,10 @@
   const GFS = PROFILE + ',precipitation,cloud_cover'; // 10
   // Cloud layers for the light: humidity through the low and middle levels (where the cloud deck sits), the model's
   // low / mid / high cloud and its visibility. HRRR for the first ~48 h, GFS after (Open-Meteo's seamless blend).
-  const SKY = 'relative_humidity_925hPa,relative_humidity_850hPa,relative_humidity_700hPa,relative_humidity_600hPa,'
-    + 'cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility'; // 8
+  // (900 and 800 hPa too, ~1,000 and ~1,950 m: the ski terrain's heights; with only 850 and 700 the deck base was
+  // drawn by a straight line from 1,450 to 3,000 m. Tested on last winter at Stampede Pass: base miss 1,673 -> 1,482 ft.)
+  const SKY = 'relative_humidity_925hPa,relative_humidity_900hPa,relative_humidity_850hPa,relative_humidity_800hPa,relative_humidity_700hPa,relative_humidity_600hPa,'
+    + 'cloud_cover_low,cloud_cover_mid,cloud_cover_high,visibility'; // 10
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   async function get(url, onWait) {
     for (let i = 0; ; i++) {
@@ -61,6 +63,7 @@
           // in strong wind than NBM's (21 Nov 2026, a week of hours); the map blends it with the free wind at the
           // ground's height, which is better still on exposed ground.
           ws10: pick([h, 'wind_speed_10m'], [n, 'wind_speed_10m']), wd10: pick([h, 'wind_direction_10m'], [n, 'wind_direction_10m']), wg10: pick([n, 'wind_gusts_10m']), hrrr10: true,
+          rh900: pick([s, 'relative_humidity_900hPa']), rh800: pick([s, 'relative_humidity_800hPa']),
           rh925: pick([s, 'relative_humidity_925hPa']), rh850: pick([s, 'relative_humidity_850hPa']), rh700: pick([s, 'relative_humidity_700hPa']), rh600: pick([s, 'relative_humidity_600hPa']),
           cl: pick([s, 'cloud_cover_low']), cm: pick([s, 'cloud_cover_mid']), ch: pick([s, 'cloud_cover_high']), vis: pick([s, 'visibility']),
         };

@@ -246,14 +246,16 @@
   // distant features go).
   // The cloud deck from the humidity profile (standard heights of 925/850/700/600 hPa): cloud where it's near
   // saturated, its thickness scaled by the model's low/mid cloud amount.
-  const RH_Z = [760, 1450, 3000, 4200];
+  // Six levels (925/900/850/800/700/600 hPa) when the forecast has them, else four.
+  const RH_Z = [760, 1450, 3000, 4200], RH_Z6 = [760, 990, 1450, 1950, 3000, 4200];
   const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
   function rhAt(F, i, z) {
-    const R = [F.rh925?.[i], F.rh850?.[i], F.rh700?.[i], F.rh600?.[i]];
+    const six = F.rh900?.[i] != null && F.rh800?.[i] != null, Z = six ? RH_Z6 : RH_Z;
+    const R = six ? [F.rh925?.[i], F.rh900[i], F.rh850?.[i], F.rh800[i], F.rh700?.[i], F.rh600?.[i]] : [F.rh925?.[i], F.rh850?.[i], F.rh700?.[i], F.rh600?.[i]];
     if (R.some((v) => v == null)) return null;
-    if (z <= RH_Z[0]) return R[0];
-    for (let k = 1; k < 4; k++) if (z <= RH_Z[k]) return R[k - 1] + (R[k] - R[k - 1]) * (z - RH_Z[k - 1]) / (RH_Z[k] - RH_Z[k - 1]);
-    return R[3] - (z - RH_Z[3]) * 0.01; // drying above 600 hPa
+    if (z <= Z[0]) return R[0];
+    for (let k = 1; k < Z.length; k++) if (z <= Z[k]) return R[k - 1] + (R[k] - R[k - 1]) * (z - Z[k - 1]) / (Z[k] - Z[k - 1]);
+    return R[R.length - 1] - (z - Z[Z.length - 1]) * 0.01; // drying above 600 hPa
   }
   function cloudAt(F, i, z) { // 0–1: how much you're in cloud at z
     const rh = rhAt(F, i, z); if (rh == null) return null;
@@ -266,7 +268,9 @@
     let above = 0; for (let h = z + 150; h <= 5500; h += 250) above = Math.max(above, cloudAt(F, i, h) ?? 0);
     const P = F.P?.[i] ?? 0, hi = (F.ch?.[i] ?? 0) / 100;
     const shadow = sunUp * (1 - inC) * (1 - above) * (1 - 0.45 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a faint shadow
-    let vis = inC > 0.15 ? 0.06 + 3 * (1 - inC) ** 2 : 30;                      // in cloud: tens of metres to a few hundred
+    // In cloud: ~1 km, more toward its edge (Stampede Pass last winter mostly reported ½–3 mi inside the deck; the
+    // whiteouts come from heavy snowfall and the model's own visibility, below).
+    let vis = inC > 0.15 ? 1 + 2 * (1 - inC) ** 2 : 30;
     if (P > 0.1) vis = Math.min(vis, clamp(1.2 / P, 0.2, 20));                    // snowfall: ~1 km at 1 mm/h
     if (F.vis?.[i] != null && z < (F.elevation ?? 0) + 400) vis = Math.min(vis, F.vis[i] / 1000); // the model's own, near its ground
     return { inCloud: inC, shadow, visKm: vis };

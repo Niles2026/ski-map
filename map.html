@@ -222,7 +222,7 @@ async function loadForcing(use) {
     // background, but not again within 2 hours of the last try (it failed, or the window closed before it finished).
     // Sparing on purpose: a refresh is ~500 places × 4 requests, a big share of Open-Meteo's free daily allowance.
     let tried = 0; try { tried = +localStorage.getItem('ski-forcing-tried') || 0; } catch { /* none */ }
-    const want = Date.now() - s.at > 12 * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.hrrr10 || spotsMissing;
+    const want = Date.now() - s.at > 12 * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.hrrr10 || !s.F.find(Boolean)?.rh800 || spotsMissing;
     const go = want && Date.now() - tried > 2 * 3600e3;
     if (go) try { localStorage.setItem('ski-forcing-tried', String(Date.now())); } catch { /* fine */ }
     if (go) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
@@ -1173,18 +1173,23 @@ wsdotLive();
 }
 // ---------- Weather stations: NWAC's network (ridgetops, ski areas, passes; ~210 stations, ~65 with wind) through
 // Snowobs, the service NWAC's own station map uses, with the key that page uses (NWAC's, not ours: if it stops
-// working the layer just stays empty). Latest readings, every 15 min; hover a station for them.
+// working the layer just stays empty). Latest readings, once an hour; hover a station for them.
 const SNOWOBS = 'https://api.snowobs.com/wx/v1/station/data', SNOWOBS_KEY = '71ad26d7aaf410e39efe91bd414d32e1db5d';
 const STATIONS = { list: [], at: 0 };
 const windCol = (mph) => (mph == null ? '#8e9db2' : mph < 10 ? '#9fd8ff' : mph < 20 ? '#4deb85' : mph < 30 ? '#ffb048' : mph < 45 ? '#ff6b5a' : '#d228ff');
-// The stations and their last 24 hours are kept until the next 15-min update (localStorage): reopening the map soon after doesn't fetch them again.
+// The stations and their last 24 hours are kept until the next hourly update (localStorage): reopening the map soon after doesn't fetch them again.
 const ST_KEY = 'ski-stations';
+// NWAC's stations report once an hour (on the hour); the readings are in by ~20 past. So the stations are fetched
+// once an hour, at 20 past, and anything saved since the last 20-past is still current.
+const ST_AT_MIN = 20;
+const lastStationUpdate = () => { const d = new Date(); d.setMinutes(ST_AT_MIN, 0, 0); if (d > Date.now()) d.setHours(d.getHours() - 1); return +d; };
+const scheduleStations = () => setTimeout(() => { loadStations(); scheduleStations(); }, lastStationUpdate() + 3600e3 - Date.now() + 1000);
 const H48 = new Map(); // station id -> its last 48 h (for the wind correction; not saved)
 const saveStations = () => { try { localStorage.setItem(ST_KEY, JSON.stringify({ at: STATIONS.at, list: STATIONS.list, k: STATION_K })); } catch { /* too big or blocked */ } };
 async function loadStations() {
   try {
     const sv = JSON.parse(localStorage.getItem(ST_KEY) || 'null');
-    if (sv && Date.now() - sv.at < 14 * 60e3 && sv.list?.length) { // (under the 15-min refresh, so that still fetches)
+    if (sv && sv.at >= lastStationUpdate() && sv.list?.length) { // (saved since the last hourly update: still current)
       STATIONS.list = sv.list; STATIONS.at = sv.at; drawStations();
       if (STATIONS.list.some((s) => s.h24) && sv.k) { STATION_K = sv.k; drawRoses(); if (FORCING_RAW) { FORCING = adjustForcing(FORCING_RAW); setDay(day); } } else loadRoses();
       return;
@@ -1396,7 +1401,7 @@ async function stationPopup(id) {
     popup.setHTML(body);
   } catch { popup.setHTML(`${head}<br>readings unavailable`); }
 }
-map.on('load', () => { loadStations(); setInterval(loadStations, 15 * 60e3); });
+map.on('load', () => { loadStations(); scheduleStations(); });
 { // the legend says where closures come from, and offers to switch to live WSDOT status
   const el = document.getElementById('passmode'); let code = null; try { code = localStorage.getItem('wsdot-code'); } catch { /* none */ }
   el.innerHTML = code ? 'LIVE FROM WSDOT · <a id="wsdotset">CHANGE CODE</a>' : 'USUAL SEASONAL DATES · <a id="wsdotset">USE LIVE WSDOT STATUS</a>';
