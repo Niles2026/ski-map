@@ -2089,11 +2089,18 @@ function dayConfidence(iso, lat, lon, zmid) {
   const agree = both >= 12 ? 1 - Math.abs(nb - gf) / (nb + gf + 3) : null; // (3 mm: a dry day and a trace agree)
   const pop = pn ? pw / pn / 100 : null, sure = pop == null ? 1 : 0.65 + 0.35 * Math.abs(2 * pop - 1);
   const near = tot > 1 ? Math.exp(-(((b.daySnowLine - zmid) / 400) ** 2)) : 0;
-  const c = lead * (agree == null ? 0.9 : 0.5 + 0.5 * agree) * sure * (1 - 0.35 * near);
+  // cb: the spread behind the likely range (fitted on it). c, the percentage shown: the chance the day's precipitation
+  // comes within ±30% (or 2.5 mm) of NBM's forecast. Fitted last winter on 14 NWAC gauges (Dec-Mar, forecasts 0-7 days
+  // out, odd dates); on the even dates days it put at 30-40% came true 35%, 60-70% 66%, 90%+ 97% (the old score: 0.208
+  // Brier, this 0.165). Dry forecasts are the surest; big storms the least. A snow line at the run lowers it further
+  // (untested: the gauges measure water).
+  const cb = lead * (agree == null ? 0.9 : 0.5 + 0.5 * agree) * sure * (1 - 0.35 * near);
+  const mm = both >= 12 ? nb : tot, lm = Math.log1p(mm);
+  const c = (1 - 0.35 * near) / (1 + Math.exp(-(2.575 - 0.11 * n + 0.631 * (agree ?? 0.75) + 0.514 * (pop == null ? 0.5 : Math.abs(2 * pop - 1)) - 2.467 * lm + 0.429 * lm * lm)));
   // GFS's new snow: the day scored again on its precipitation (NBM's where it has none).
   let gIn = null;
   if (F.gP && both >= 12) { const P = F.P.map((v, i) => F.gP[i] ?? v); gIn = scoreDay({ ...F, P }, i0, zmid, zmid, sun).depthIn; }
-  return { c, n, agree, pop, near, nIn: b.depthIn, gIn, line: b.daySnowLine, zmid, tot };
+  return { c, cb, n, agree, pop, near, nIn: b.depthIn, gIn, line: b.daySnowLine, zmid, tot };
 }
 const fmtIn = (v) => (v == null ? '–' : v < 0.5 ? '0″' : v < 10 ? `${Math.round(v * 2) / 2}″` : `${Math.round(v)}″`);
 const confCol = (c) => (c >= 0.7 ? GOOD : c >= 0.45 ? OKC : BAD), confTxt = (c) => (c >= 0.7 ? 'HIGH' : c >= 0.45 ? 'MEDIUM' : 'LOW');
@@ -2121,7 +2128,7 @@ function showConfidence() {
     // NBM and GFS forecasts made 0-7 days before; fitted on odd dates, 81% inside on the even ones, wet days). Models ran
     // wetter than the gauges, so the low end sits well under the forecast. The fixed part (mm of water) in snow at the
     // day's own snow-to-precipitation ratio.
-    const a = q.nIn, g = q.gIn ?? a, u = 1 - q.c, inPerMm = q.tot > 1 ? a / q.tot : 12 / 25.4;
+    const a = q.nIn, g = q.gIn ?? a, u = 1 - q.cb, inPerMm = q.tot > 1 ? a / q.tot : 12 / 25.4;
     const lo = Math.min(a, g) * Math.max(0, 0.6 - 0.3 * u), hi = Math.max(a, g) * (1 + 1.5 * u) + (4 * u + 5) * (q.pop ?? 0.3) * inPerMm;
     return { i, a, g, lo, hi, c: q.c };
   });
