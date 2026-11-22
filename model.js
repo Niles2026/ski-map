@@ -36,6 +36,12 @@
     const d = -2 - tmax;
     return Math.round(clamp(d >= 0 ? 10.5 + 0.4 * d : 10.5 + 2 * d, 4, 15));
   }
+  // The ratio for hour i of a forecast: snow falling overnight (4 pm-8 am) comes out ~1 lighter. Last winter's 9 NWAC
+  // stations split into overnight and daytime windows: overnight measured 10.7:1 against the formula's 9.2:1 (every
+  // bootstrap resample too dense), daytime 9.6:1 against 8.7:1, and the daytime part already unbiased on held-out
+  // dates. +1 overnight took the held-out overnight bias from -0.9 to 0.0 (day-to-day error about the same: it's noisy).
+  const NIGHT_SLR = 1;
+  function slrAt(F, i, L, z) { const h = +(F.time?.[i]?.slice(11, 13) ?? 12); return kuchera(L, z) + (h >= 16 || h < 8 ? NIGHT_SLR : 0); }
   // Wind at height z: 850 hPa below its height, 700 hPa above its height, blended between (as a vector).
   function windAt(F, i, z) {
     const z8 = F.z850[i] ?? 1450, z7 = F.z700[i] ?? 3000, w = clamp((z - z8) / (z7 - z8), 0, 1);
@@ -97,7 +103,7 @@
       if (n) { const sp = sunPos(F.time[i], lat, lon); if (sp.alt > 2) { const ca = Math.cos(sp.alt * D2R), cosI = n[0] * ca * Math.sin(sp.az * D2R) + n[1] * ca * Math.cos(sp.az * D2R) + n[2] * Math.sin(sp.alt * D2R); heat += 9 * Math.max(0, cosI) * (1 - (F.cloud[i] ?? 60) / 100); } }
       if (i > iEnd) { if (i >= dayStart + 9 && heat > 0.5 && water > 0) softens = true; continue; } // (later in the day: only whether it softens)
       if (s > 0.05) {
-        const k = kuchera(L, z), cm = s * k / 10;
+        const k = slrAt(F, i, L, z), cm = s * k / 10;
         if (crust && cm >= 3) { crust = false; water = 0; windH = 0; wu = wv = 0; moved = 0; } // a new layer on the buried crust
         rho = water + s > 0 ? (rho * water + (1000 / k) * s) / (water + s) : 1000 / k; water += s;
         if (cm >= 0.5) ageH = 0; else ageH++;
@@ -135,7 +141,7 @@
       const L = levels(F, i), f = snowFrac(F, i, L, mid), s = P * f;
       water += s; rain += P - s;
       if (s > 0 && L) {
-        snowHrs.push([s, tempAt(L, mid), kuchera(L, mid), i >= i0 + 9 ? 0.3 : 1]);
+        snowHrs.push([s, tempAt(L, mid), slrAt(F, i, L, mid), i >= i0 + 9 ? 0.3 : 1]);
         const w = windAt(F, i, mid); if (w) { wu += w[0] * s; wv += w[1] * s; ws += Math.hypot(w[0], w[1]) * s; }
         if (F.pop[i] != null) { popW += F.pop[i] * s; popN += s; }
       }
@@ -158,7 +164,7 @@
       const P = F.P[i]; if (P == null) break;
       if (P <= 0.1) { dry++; continue; } dry = 0;
       const L = levels(F, i); if (!L) continue;
-      stormCm += P * snowFrac(F, i, L, mid) * kuchera(L, mid) / 10;
+      stormCm += P * snowFrac(F, i, L, mid) * slrAt(F, i, L, mid) / 10;
     }
     stormCm = Math.max(stormCm, depth);
     // Density: 12:1 (8%) or drier is full marks, 9:1 (11%) about half, 6:1 (17%) cement.

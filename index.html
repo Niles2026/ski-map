@@ -510,7 +510,7 @@ async function stationAdjust(fc) {
   } catch { return fc; }
 }
 // The saved analysis carries the model's version: a newer model (model.js, forcing.js) means a fresh forecast.
-const MODEL_V = 6; // 6: the ride's snow ratio weights the morning's snow over the ski day's (22 Nov); 5: more cloud aloft (toward meteoblue, 22 Nov); 2: six humidity levels, low sun dims through low cloud, station-corrected wind; 3: stay-home days (21 Nov 2026); 4: denser snow ratios (fitted to NWAC, 22 Nov)
+const MODEL_V = 7; // 7: overnight snow +1 ratio (NWAC day/night fit, 22 Nov); 6: the ride's snow ratio weights the morning's snow over the ski day's (22 Nov); 5: more cloud aloft (toward meteoblue, 22 Nov); 2: six humidity levels, low sun dims through low cloud, station-corrected wind; 3: stay-home days (21 Nov 2026); 4: denser snow ratios (fitted to NWAC, 22 Nov)
 async function refreshForecast() {
   try {
     const fc = await stationAdjust(await fetchForecast());
