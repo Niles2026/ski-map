@@ -2173,10 +2173,16 @@ async function solveWind() {
     B[o] = (hf(o, o + 1) * (U[o] + U[o + 1]) / 2 - hf(o, o - 1) * (U[o] + U[o - 1]) / 2) / dx + (hf(o, o + n) * (V[o] + V[o + n]) / 2 - hf(o, o - n) * (V[o] + V[o - n]) / 2) / dy;
   }
   const ax = 1 / (dx * dx), ay = 1 / (dy * dy), w = 1.85;
-  for (let it = 0; it < 500; it++) for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
-    const o = j * n + i, aE = hf(o, o + 1) * ax, aW = hf(o, o - 1) * ax, aN = hf(o, o + n) * ay, aS = hf(o, o - n) * ay;
-    const p = (aE * P[o + 1] + aW * P[o - 1] + aN * P[o + n] + aS * P[o - n] + B[o]) / (aE + aW + aN + aS);
-    P[o] += w * (p - P[o]);
+  // The face weights once (they don't change between sweeps), then 500 sweeps in rounds of 50 with a pause between, so
+  // the map keeps drawing and answering while it solves; a newer view stops it.
+  const AE = new Float32Array(n * n), AW = new Float32Array(n * n), AN = new Float32Array(n * n), AS = new Float32Array(n * n), AI = new Float32Array(n * n);
+  for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) { const o = j * n + i; AE[o] = hf(o, o + 1) * ax; AW[o] = hf(o, o - 1) * ax; AN[o] = hf(o, o + n) * ay; AS[o] = hf(o, o - n) * ay; AI[o] = 1 / (AE[o] + AW[o] + AN[o] + AS[o]); }
+  for (let it = 0; it < 500; it++) {
+    for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
+      const o = j * n + i, p = (AE[o] * P[o + 1] + AW[o] * P[o - 1] + AN[o] * P[o + n] + AS[o] * P[o - n] + B[o]) * AI[o];
+      P[o] += w * (p - P[o]);
+    }
+    if (it % 50 === 49) { await new Promise((r) => setTimeout(r, 0)); if (seq !== wsolSeq) return; }
   }
   if (seq !== wsolSeq) return;
   const OU = new Float32Array(n * n), OV = new Float32Array(n * n);
@@ -2247,24 +2253,26 @@ function buildWindField() {
     // The wind at this ground's own height (the terrain's height without its display exaggeration), between levels.
     const ex = map.getTerrain()?.exaggeration || 1, fl = clamp((el / ex / FT - L0) / LD, 0, NL - 1.001), lv = Math.floor(fl), wl = fl - lv;
     let u = 0, v = 0, su = 0, sv = 0, sw = 0;
-    const Wg = gridW(ll.lat, ll.lng);
-    for (const [p, wt] of Wg) {
-      const o = p * NL + lv; u += wt * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); v += wt * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl);
-      if (SURF?.[p]) { su += wt * SURFU[p]; sv += wt * SURFV[p]; sw += wt; }
+    // WindNinja where it has run, else the terrain solver (zoom 9–15.5); only where neither covers, the forecast wind
+    // shaped by the terrain below (that part is the slow one: skipped when it would be overridden anyway).
+    const nin = ninjaAt(ll.lat, ll.lng), sol = nin ? null : solvedAt(ll.lat, ll.lng);
+    if (nin) { u = nin[0]; v = nin[1]; } else if (sol) { u = sol[0]; v = sol[1]; } else {
+      const Wg = gridW(ll.lat, ll.lng);
+      for (const [p, wt] of Wg) {
+        const o = p * NL + lv; u += wt * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); v += wt * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl);
+        if (SURF?.[p]) { su += wt * SURFU[p]; sv += wt * SURFV[p]; sw += wt; }
+      }
+      // The surface wind (10 m up) where there is one, shaped by the terrain around (~400 m): sheltered ground (a
+      // valley, below its surroundings) keeps the surface wind, slowed a little more the deeper it sits; exposed ground
+      // (a crest, standing above them) blends toward the free wind at its height.
+      if (sw > 0.5) {
+        [su, sv] = surfMix(su / sw, sv / sw, u, v); // (as windAtCell)
+        let around = 0, na = 0;
+        for (let k = 0; k < 8; k++) { const ang = k * Math.PI / 4, q = new maplibregl.LngLat(ll.lng + Math.sin(ang) * 0.0036 / kx, ll.lat + Math.cos(ang) * 0.0036); /* (a LngLat: the terrain lookup needs one) */ const e2 = map.terrain ? map.terrain.getElevationForLngLatZoom(q, map.transform.tileZoom) : null; if (e2 != null) { around += e2; na++; } }
+        const tpi = na ? (el - around / na) / ex : 0, r = sstep(0, 200, tpi), shelter = 1 - 0.35 * sstep(0, 200, -tpi);
+        u = su * shelter * (1 - r) + u * r; v = sv * shelter * (1 - r) + v * r;
+      }
     }
-    // The surface wind (NBM, 10 m up) where there is one, shaped by the terrain around (~400 m): sheltered ground (a
-    // valley, below its surroundings) keeps the surface wind, slowed a little more the deeper it sits; exposed ground
-    // (a crest, standing above them) blends toward the free wind at its height.
-    if (sw > 0.5) {
-      [su, sv] = surfMix(su / sw, sv / sw, u, v); // (as windAtCell)
-      let around = 0, na = 0;
-      for (let k = 0; k < 8; k++) { const ang = k * Math.PI / 4, q = new maplibregl.LngLat(ll.lng + Math.sin(ang) * 0.0036 / kx, ll.lat + Math.cos(ang) * 0.0036); /* (a LngLat: the terrain lookup needs one) */ const e2 = map.terrain ? map.terrain.getElevationForLngLatZoom(q, map.transform.tileZoom) : null; if (e2 != null) { around += e2; na++; } }
-      const tpi = na ? (el - around / na) / ex : 0, r = sstep(0, 200, tpi), shelter = 1 - 0.35 * sstep(0, 200, -tpi);
-      u = su * shelter * (1 - r) + u * r; v = sv * shelter * (1 - r) + v * r;
-    }
-    // Where the terrain solver has run (zoom 9–15.5), its wind instead.
-    const sol = solvedAt(ll.lat, ll.lng); if (sol) { u = sol[0]; v = sol[1]; }
-    const nin = ninjaAt(ll.lat, ll.lng); if (nin) { u = nin[0]; v = nin[1]; } // WindNinja, where it has run
     const sp = Math.hypot(u, v); if (sp < 1) continue;
     // Close in: terrain wind (WindNinja, the solver) follows the ridges, so it stays at any zoom; the forecast-only
     // wind (~25 km grain) means nothing at a single slope, so it fades out from zoom 11.5 to 13.
