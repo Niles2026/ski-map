@@ -3241,6 +3241,7 @@ map.addControl({
     }
     { const b = document.createElement('button'); b.textContent = 'RANK'; b.title = 'Every run on every day (K)'; b.onclick = () => openRank(); stripBtns.rank = b; strip.append(b); }
     { const b = document.createElement('button'); b.textContent = RC_TAG[RUN_COL]; b.title = 'Colour the runs: off, by snow quality, by score, by visibility (U)'; b.classList.toggle('on', RUN_COL !== 'off'); b.onclick = () => setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); rcBtn = b; strip.append(b); }
+    { const b = document.createElement('button'); b.textContent = 'UH'; b.title = 'Under the hood: how the forecast is worked out, step by step'; b.onclick = () => underTheHood(); strip.append(b); }
     { const b = document.createElement('button'); b.textContent = 'MB'; b.title = 'meteoblue cloud for the main ski zones (G): opens their meteograms one by one'; b.onclick = () => loadMbZones(); mbBtn = b; strip.append(b); }
     requestAnimationFrame(() => draggable(el, '.hd', 'layers-r')); // (-r: the old saved spot is forgotten; it starts at the right, under the map's buttons)
     for (const L of LAYERS) {
@@ -3679,7 +3680,7 @@ const uthEl = document.createElement('div'); uthEl.id = 'uth'; document.body.app
   #uthOffer { position: absolute; left: 50%; bottom: 70px; transform: translateX(-50%); z-index: 9; background: #0b1018f2; border: 1px solid #2c394d; border-radius: 8px; padding: 8px 10px 8px 14px; display: flex; gap: 10px; align-items: center; font: 600 10px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; }
   #uthOffer button { background: #2a6df0; border: 0; color: #fff; border-radius: 5px; padding: 5px 12px; font: 600 10px Inter, sans-serif; letter-spacing: 1.5px; cursor: pointer; } #uthOffer .ux { cursor: pointer; color: #8e9db2; font-size: 14px; }`; document.head.append(st); }
 let uthStep = 0, uthKeep = null;
-const uthRun = () => SEL ?? bestShown?.r ?? ROUTES.find((r) => /coleman pinnacle/i.test(r.name)) ?? ROUTES.find((r) => r.kind === 'down' && r.hz);
+const uthRun = () => SEL ?? ROUTES.find((r) => /coleman pinnacle/i.test(r.name) && r.hz) ?? bestShown?.r ?? ROUTES.find((r) => r.kind === 'down' && r.hz); // (the selected run; else a north face with a skyline to show)
 const uthF = (lat, lon) => { const W = gridW(lat, lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1; return FORCING?.[p]; };
 const UTH = [
   { // 1. The skyline and the sun.
@@ -3707,7 +3708,7 @@ const UTH = [
         <path d="M0,40 C80,22 140,12 175,14 C240,16 300,40 410,54" fill="none" stroke="#9fe3ff" stroke-width="1.6"/>
         ${sep > 0.1 ? `<path d="M178,30 C210,40 228,62 222,74 C214,84 196,70 194,56" fill="none" stroke="#ffb048" stroke-width="1.6" opacity="${(0.3 + 0.7 * sep).toFixed(2)}"/><path d="M194,56 l-3,6 l6,-2z" fill="#ffb048" opacity="${(0.3 + 0.7 * sep).toFixed(2)}"/>` : ''}
         <text x="6" y="12" fill="#8e9db2" font-size="9">wind →</text><text x="230" y="20" fill="#9fe3ff" font-size="9">flow over the crest</text>${sep > 0.1 ? '<text x="232" y="74" fill="#ffb048" font-size="9">rotor (back up the lee)</text>' : ''}</svg>
-        The wind is solved over the terrain each time the map settles: a layer of air ~U/N deep (deep in strong wind, so it goes over ridges; shallow in light, stable air, so it bends round peaks and funnels through passes), mass kept. Past a steep crest, wind of 20–35 mph+ separates (here: <b>${Math.round(sep * 100)}%</b>): below the crest the air turns back up the slope and tumbles; the streaks show it. Snow it moves lands in the lee (the wind-loading layer).`;
+        The wind is solved over the terrain each time the map settles: a layer of air ~U/N deep (deep in strong wind, so it goes over ridges; shallow in light, stable air, so it bends round peaks and funnels through passes), mass kept. Past a steep crest, wind of ~12–22 mph+ separates (here: <b>${Math.round(sep * 100)}%</b>): below the crest the air turns back up the slope and tumbles; the streaks show it. Snow it moves lands in the lee (the wind-loading layer).`;
     } },
   { // 3. Cloud by aspect.
     title: 'CLOUD: WINDWARD AND LEE', go() { setLayer('wind', false); setLayer('cloud', true); map.flyTo({ center: [-121.76, 46.853], zoom: 10.6, pitch: 55, bearing: 0, duration: 3500, essential: true }); },
@@ -3770,7 +3771,9 @@ window.underTheHood = underTheHood;
 { let seen = false; try { seen = !!localStorage.getItem('ski-uth-seen'); } catch { /* fine */ }
   if (!seen) {
     const offer = () => {
-      if (!FORCING || !QDAY || document.getElementById('uthOffer')) { if (!FORCING || !QDAY) setTimeout(offer, 2000); return; }
+      // (after the first-launch setup and tour, settings.js: not on top of them)
+      const busy = !FORCING || !QDAY || document.getElementById('skisetup') || document.getElementById('skitour');
+      if (busy || document.getElementById('uthOffer')) { if (busy) setTimeout(offer, 2000); return; }
       const o = document.createElement('div'); o.id = 'uthOffer'; o.innerHTML = '<span>HOW THE FORECAST IS MADE</span><button>UNDER THE HOOD ▸</button><span class="ux" title="Not now">×</span>';
       o.querySelector('button').onclick = underTheHood;
       o.querySelector('.ux').onclick = () => { o.remove(); try { localStorage.setItem('ski-uth-seen', '1'); } catch { /* fine */ } };
