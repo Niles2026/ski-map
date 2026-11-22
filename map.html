@@ -19,7 +19,7 @@
   #views button { font: 600 10px Inter, sans-serif; letter-spacing: 1.8px; color: #aab9cd; background: #0e141ecc; border: 1px solid #1c2533; padding: 7px 12px; cursor: pointer; }
   #views button + button { border-left: 0; }
   #views button:first-child { border-radius: 6px 0 0 6px; } #views button:last-child { border-radius: 0 6px 6px 0; }
-  #views button.on { color: #fff; background: #1a2230; border-color: #8e9db2; }
+  #views button.on { color: #fff; background: #1a2230; box-shadow: inset 0 0 0 1px #8e9db2; } /* (an inset ring: the shared borders would leave its left edge off) */
   #views button:hover { color: #fff; }
   #find { position: fixed; top: 10px; right: 52px; z-index: 6; width: 280px; text-shadow: none; } /* top right, left of the map's button column */
   #find input { width: 100%; box-sizing: border-box; font: 600 11px Inter, sans-serif; letter-spacing: 1.8px; color: #eef2f8; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 7px 10px; outline: none; }
@@ -1996,6 +1996,17 @@ function runScore(r, iso) {
   const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
   const band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, off = DAYS.indexOf(iso), danger = avyDanger(lat, lon, band, off);
   const s = { q: gradeAt(W, ft, r.aspect), n24, nst, danger, lat, lon, zmid };
+  // A slope facing into a wind of 20 km/h+ has its snow graded down by 45% (stripped, packed: gradeBand). Among
+  // trees the wind near the ground is slowed and the new snow mostly stays: a fully treed run gets most of that back
+  // (it loses ~12%), in proportion to its tree cover. (The day's wind at the run's height, WINDU/WINDV, toward.)
+  if (r.trees) {
+    const fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l; let wu = 0, wv = 0, ww = 0;
+    for (const [p, w] of W) { if (!w) continue; const o = p * NL + l; wu += w * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); wv += w * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl); ww += w; }
+    if (ww > 0 && Math.hypot(wu, wv) / ww >= 20) {
+      const from = (Math.atan2(-wu, -wv) / D2R + 360) % 360, d = Math.abs(((r.aspect - from + 540) % 360) - 180);
+      s.q = Math.min(1, s.q * (1 + 0.6 * r.trees * (1 - sstep(40, 60, d))));
+    }
+  }
   // The day's angle window (runs with their storm facts, routefacts.mjs; else the old single-slope rules):
   //  - its bottom rises with the new snow you sink into (today's, plus half the older storm snow, which has settled):
   //    ~20° at 6", 22° at 12", 26° at 24", 30° at 36"+. Stretches gentler than that are where you bog down; the score
