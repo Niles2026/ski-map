@@ -59,6 +59,24 @@
   #best .alt span { grid-row: 1 / 3; align-self: center; font: 600 10px Inter, sans-serif; letter-spacing: 1.5px; color: #8e9db2; }
   #best .alt b { font: 600 12px Inter, sans-serif; letter-spacing: 1.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #best .alt i { grid-row: 1 / 3; grid-column: 3; align-self: center; font: 600 11px Inter, sans-serif; font-style: normal; letter-spacing: 1px; }
+  #rank { position: absolute; left: 28px; bottom: 34px; z-index: 6; max-width: calc(100vw - 120px); background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 11px 14px 10px; color: #e8eef8; font-family: Inter, sans-serif; box-shadow: 0 8px 30px #000a; display: none; }
+  #rank.on { display: block; }
+  #rank .rh { font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; display: flex; justify-content: space-between; cursor: move; }
+  #rank .x { font: 400 20px Inter, sans-serif; line-height: 10px; color: #aab9cd; padding: 0 2px 4px 12px; cursor: pointer; }
+  #rank .x:hover, #rank .rm:hover { color: #fff; }
+  #rank .rb { margin-top: 10px; font: 600 10px Inter, sans-serif; letter-spacing: 2px; color: #6f7d90; }
+  #rank .rt { margin-top: 8px; max-height: min(52vh, 560px); overflow: auto; }
+  #rank table { border-collapse: collapse; font: 600 10px Inter, sans-serif; letter-spacing: 0.8px; }
+  #rank th { position: sticky; top: 0; background: #0b1018; color: #6f7d90; font-weight: 600; font-size: 8.5px; letter-spacing: 1px; padding: 0 0 4px; min-width: 26px; line-height: 1.25; }
+  #rank th.on { color: #fff; }
+  #rank td { padding: 3px 0; text-align: center; color: #3a4658; border-top: 1px solid #141b26; }
+  #rank td.n { color: #6f7d90; text-align: right; padding-right: 8px; min-width: 18px; }
+  #rank td.nm { text-align: left; color: #e8eef8; max-width: 190px; padding-right: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+  #rank td.c { cursor: pointer; }
+  #rank td.on { background: #ffffff0d; }
+  #rank td.b { text-decoration: underline; text-underline-offset: 3px; }
+  #rank tr:hover td { background: #18202c; }
+  #rank .rm { margin-top: 8px; font: 600 9px Inter, sans-serif; letter-spacing: 1.8px; color: #8e9db2; cursor: pointer; }
   #best .alt em { font: 500 9px Inter, sans-serif; font-style: normal; letter-spacing: 1.3px; color: #6f7d90; }
   #days button { position: relative; overflow: hidden; }
   #days button .cf { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: currentColor; opacity: 0.85; transition: width .6s ease, color .6s; }
@@ -416,7 +434,7 @@ function setDay(iso, go = false) {
   const d = new Date(iso + 'T12:00:00Z');
   document.getElementById('wd').textContent = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
   document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
-  if (FORCING) { useDay(iso); refreshTiles(false); bestRun(); prefetchSoon(); }
+  if (FORCING) { useDay(iso); refreshTiles(false); bestRun(); prefetchSoon(); window.rankRefresh?.(); }
   popup.remove(); avyRefresh(false);
   if (go) { updateKey(DAY_LAYERS); showConfidence(); } // (the day's layers changed: flash them in the key)
   const r = go && bestShown?.r;
@@ -1316,7 +1334,7 @@ const map = new maplibregl.Map({
       { id: 'r-up', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'up'], layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': hov('#c4fff9', '#7fe0d8'), 'line-width': hov(3, 1.1), 'line-opacity': hov(1, 0.5), ...dash([0.1, 3]) } },
       { id: 'r-down', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'down'], layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': hov('#e2ccff', '#c9a2ff'), 'line-width': hov(4.2, 2.2), 'line-opacity': hov(1, 0.9) } },
+        paint: { 'line-color': hov('#e2ccff', ['coalesce', ['feature-state', 'c'], '#c9a2ff']), 'line-width': hov(4.2, 2.2), 'line-opacity': hov(1, 0.9) } },
       { id: 'sel-glow', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 10, 'line-opacity': 0.25, 'line-blur': 4 } },
       { id: 'sel', type: 'line', source: 'sel', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#ffffff', 'line-width': 3.2, 'line-opacity': 0.55 } },
       { id: 'sel-anim', type: 'line', source: 'selAnim', layout: { 'line-cap': 'round', 'line-join': 'round' },
@@ -1947,8 +1965,8 @@ function avyHTML(lat, lon, ft, az) {
   return `<div style="margin-top:8px"><b>AVALANCHE · ${z.name.toUpperCase()}</b>${tag}<br>${[2, 1, 0].map(row).join('<br>')}${probs}</div>`;
 }
 // The problems on a run's aspect and band (for its card).
-function runProblems(r, s) {
-  const z = zoneAt(s.lat, s.lon); if (!z || !dayDanger(z, DAYS.indexOf(day))) return [];
+function runProblems(r, s, iso = day) {
+  const z = zoneAt(s.lat, s.lon); if (!z || !dayDanger(z, DAYS.indexOf(iso))) return [];
   return problemsAt(z, Math.round((((r.aspect % 360) + 360) % 360) / 45) % 8, bandOf(s.zmid / FT));
 }
 
@@ -2050,7 +2068,7 @@ function runScore(r, iso) {
   // loading at once: up to half off, more the more new snow.
   if (depth >= 4) s.q *= 1 - 0.5 * sstep(4, 12, depth) * (1 - tr) * sstep(5500, 8000, r.zt / FT);
   s.visKm = vk; s.trees = r.trees;
-  if (r.slope > 30 && runProblems(r, s).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
+  if (r.slope > 30 && runProblems(r, s, iso).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
   // Enough snow to ski it: NOHRSC's depth along the run (plus the snow forecast by then); bare stretches cut the score.
   s.cover = coverOn(r, iso, s); s.q *= coverFactor(s.cover);
   return s;
@@ -2141,17 +2159,55 @@ function card(r, plan, s, head, foot) {
   else if (plan) h += `<div class="times"><div><span>LEAVE SEATTLE</span><b>${fmtT(plan.depart)}</b></div><div><span>SKIING</span><b>${fmtT(plan.start)} – ${fmtT(plan.finish)}</b></div><div><span>HOME</span><b style="${plan.fits ? '' : `color:${BAD}`}">${fmtT(plan.home)}</b></div></div>`;
   return `${h}<div class="bf">${foot}</div>`;
 }
-function bestRun() {
-  if (!QDAY || !FORCING) { if (!SEL) panel.style.display = 'none'; return; }
+// Every day-trip run scored for a day (the day's state must be in use: useDay). n: how many fit a day.
+function dayRuns(iso) {
   let n = 0; const all = [];
   for (const r of ROUTES) {
     if (r.kind !== 'down' || r.acc == null) continue;
-    const plan = dayPlan(r, day); if (!plan?.fits) continue; n++;
-    const s = runScore(r, day); if (!s) continue;
+    const plan = dayPlan(r, iso); if (!plan?.fits) continue; n++;
+    const s = runScore(r, iso); if (!s) continue;
     // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it.
     s.q *= (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - 4)) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
     all.push({ r, plan, s });
   }
+  return { n, all };
+}
+// ---------- Runs coloured by the day (the RC button in the layer strip, or U, cycles): by the snow on them (the
+// card's snow colour: its type and age, on the run's own aspect), by the run's score (the card's GOOD / FAIR / POOR),
+// or by visibility (the worse of its top and middle: 5 km+ green, 1.5-5 amber, under 1.5 red). Descents only.
+const RC_MODES = ['off', 'snow', 'score', 'vis'], RC_TAG = { off: 'RC', snow: 'RS', score: 'RQ', vis: 'RV' };
+const RC_NAME = { off: 'RUN COLOURS OFF', snow: 'RUNS BY SNOW QUALITY', score: 'RUNS BY SCORE', vis: 'RUNS BY VISIBILITY' };
+let RUN_COL = (() => { try { const v = localStorage.getItem('ski-run-col'); return RC_MODES.includes(v) ? v : 'off'; } catch { return 'off'; } })();
+let rcDone = null, rcBtn = null; const rcSnow = new Map();
+function runSnowCol(r, s) {
+  const W = gridW(s.lat, s.lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING?.[p]; if (!F) return null;
+  const key = `${p}|${Math.round(s.zmid / 100)}|${Math.round(r.aspect / 45) % 8}|${Math.round(r.slope / 10)}`; if (rcSnow.has(key)) return rcSnow.get(key);
+  const i0 = F.time.indexOf(`${day}T00:00`); if (i0 < 0) return null;
+  const sun = sunOf(day, s.lat), b = { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s };
+  const st = SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge });
+  const c = snowCol(snowType(b, s.zmid, st)); rcSnow.set(key, c); return c;
+}
+function colorRuns() {
+  if (!QDAY || !FORCING) return;
+  if (!map.style?._loaded || !map.getSource('routes')) { if (!colorRuns.wait) { colorRuns.wait = true; map.once('load', () => { colorRuns.wait = false; colorRuns(); }); } return; }
+  const key = `${RUN_COL}|${day}|${GEN}`; if (rcDone === key) return; rcDone = key; rcSnow.clear();
+  ROUTES.forEach((r, i) => {
+    if (r.kind !== 'down') return;
+    const s = RUN_COL === 'off' ? null : runScore(r, day);
+    const c = !s ? null : RUN_COL === 'score' ? (s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : runSnowCol(r, s);
+    if (c) map.setFeatureState({ source: 'routes', id: i }, { c }); else map.removeFeatureState({ source: 'routes', id: i }, 'c');
+  });
+}
+function setRunCol(v) {
+  RUN_COL = v; try { localStorage.setItem('ski-run-col', v); } catch { /* fine */ }
+  if (rcBtn) { rcBtn.textContent = RC_TAG[v]; rcBtn.classList.toggle('on', v !== 'off'); }
+  colorRuns(); status(RC_NAME[v] + (v === 'off' ? '' : ' · GREEN GOOD · AMBER FAIR · RED POOR')); setTimeout(() => status(''), 4000);
+}
+addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'u' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); } });
+function bestRun() {
+  colorRuns();
+  if (!QDAY || !FORCING) { if (!SEL) panel.style.display = 'none'; return; }
+  const { n, all } = dayRuns(day);
   // Best first; within a point (0.01) the shorter day (tour + drive).
   const ease = (x) => x.plan.tour + x.plan.drive / 30;
   all.sort((a, b) => (Math.abs(a.s.q - b.s.q) > 0.01 ? b.s.q - a.s.q : ease(a) - ease(b)));
@@ -2167,6 +2223,53 @@ function bestRun() {
   confBars();
   showCard();
 }
+// ---------- Every run on every day (K, or RANK in the layer strip): each day-trip run's score on each forecast day,
+// the same score as the best-run card's, runs by their best day first. Click a score for that run on that day, a name
+// for its best day. Worked out a day at a time (each day's state taken, then the shown day's put back, so the map
+// never paints from another day's), kept until the forecast changes.
+const rankEl = document.createElement('div'); rankEl.id = 'rank'; document.body.append(rankEl);
+draggable(rankEl, '.rh', 'rank');
+let RANK = null, rankBusy = false, rankAllRows = false;
+async function rankAll() {
+  if (!FORCING || rankBusy) return; rankBusy = true;
+  const rows = new Map(), g0 = GEN;
+  for (const iso of DAYS) {
+    useDay(iso);
+    for (const x of dayRuns(iso).all) {
+      let R = rows.get(x.r); if (!R) rows.set(x.r, (R = { r: x.r, q: {}, best: -1, bestDay: null }));
+      R.q[iso] = x.s.q; if (x.s.q > R.best) { R.best = x.s.q; R.bestDay = iso; }
+    }
+    useDay(day); await new Promise((res) => setTimeout(res, 0)); // (the shown day back between days)
+  }
+  RANK = { gen: g0, rows: [...rows.values()].sort((a, b) => b.best - a.best) }; rankBusy = false;
+}
+const qCol = (q) => (q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD);
+function drawRank() {
+  if (!rankEl.classList.contains('on')) return;
+  const head = `<div class="rh"><span>EVERY RUN · EVERY DAY</span><span class="x" title="Close (K)">×</span></div>`;
+  if (!RANK) { rankEl.innerHTML = `${head}<div class="rb">${FORCING ? 'SCORING…' : 'FORECAST LOADING'}</div>`; return; }
+  const list = rankAllRows ? RANK.rows : RANK.rows.slice(0, 40);
+  const dh = DAYS.map((iso) => { const d = new Date(iso + 'T12:00:00Z'); return `<th class="${iso === day ? 'on' : ''}">${d.toLocaleDateString('en-US', { weekday: 'narrow', timeZone: 'UTC' })}<br>${d.getUTCDate()}</th>`; }).join('');
+  const body = list.map((R, k) => `<tr><td class="n">${k + 1}</td><td class="nm" data-k="${k}" title="${R.r.name} · best ${new Date(R.bestDay + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}">${R.r.name.toUpperCase()}</td>${DAYS.map((iso) => {
+    const q = R.q[iso]; return q == null ? `<td class="${iso === day ? 'on' : ''}">·</td>` : `<td class="c${iso === day ? ' on' : ''}${iso === R.bestDay ? ' b' : ''}" data-k="${k}" data-d="${iso}" style="color:${qCol(q)}">${Math.round(q * 100)}</td>`;
+  }).join('')}</tr>`).join('');
+  rankEl.innerHTML = `${head}<div class="rt"><table><thead><tr><th></th><th></th>${dh}</tr></thead><tbody>${body}</tbody></table></div>
+    ${RANK.rows.length > 40 ? `<div class="rm">${rankAllRows ? 'TOP 40' : `ALL ${RANK.rows.length} RUNS`}</div>` : ''}`;
+}
+async function openRank(v = !rankEl.classList.contains('on')) {
+  rankEl.classList.toggle('on', v); stripBtns.rank?.classList.toggle('on', v); if (!v) return;
+  if (RANK?.gen !== GEN) { RANK = null; drawRank(); await rankAll(); }
+  drawRank();
+}
+rankEl.addEventListener('click', (e) => {
+  if (e.target.closest('.x')) { openRank(false); return; }
+  if (e.target.closest('.rm')) { rankAllRows = !rankAllRows; drawRank(); return; }
+  const c = e.target.closest('[data-k]'); if (!c || !RANK) return;
+  const R = (rankAllRows ? RANK.rows : RANK.rows.slice(0, 40))[+c.dataset.k]; if (!R) return;
+  setDay(c.dataset.d ?? R.bestDay, true); selectRun(R.r); drawRank();
+});
+window.rankRefresh = () => { if (!rankEl.classList.contains('on')) return; if (RANK && RANK.gen !== GEN && !rankBusy) openRank(true); else drawRank(); };
+addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); openRank(); } });
 // ---------- Forecast confidence, for a day at a place (the shown best run's middle): how far out it is (skill falls
 // off with lead time), whether the models agree on the day's precipitation (NBM against GFS over the snow window, 2 PM
 // the day before to 2 PM), how sure NBM is that it will precipitate at all, and whether the snow line sits at the run
@@ -2995,6 +3098,8 @@ map.addControl({
       const b = document.createElement('button'); b.textContent = tag; b.title = `${L[1]}${key ? ` (${key.toUpperCase()})` : ''}`;
       b.classList.toggle('on', !!layerState[k]); b.onclick = () => setLayer(k, !layerState[k]); stripBtns[k] = b; strip.append(b);
     }
+    { const b = document.createElement('button'); b.textContent = 'RANK'; b.title = 'Every run on every day (K)'; b.onclick = () => openRank(); stripBtns.rank = b; strip.append(b); }
+    { const b = document.createElement('button'); b.textContent = RC_TAG[RUN_COL]; b.title = 'Colour the runs: off, by snow quality, by score, by visibility (U)'; b.classList.toggle('on', RUN_COL !== 'off'); b.onclick = () => setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); rcBtn = b; strip.append(b); }
     { const b = document.createElement('button'); b.textContent = 'MB'; b.title = 'meteoblue cloud for the main ski zones (G): opens their meteograms one by one'; b.onclick = () => loadMbZones(); mbBtn = b; strip.append(b); }
     requestAnimationFrame(() => draggable(el, '.hd', 'layers-r')); // (-r: the old saved spot is forgotten; it starts at the right, under the map's buttons)
     for (const L of LAYERS) {
