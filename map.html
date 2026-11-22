@@ -78,6 +78,23 @@
   #rank .rmode button:first-child { border-radius: 5px 0 0 5px; } #rank .rmode button:last-child { border-radius: 0 5px 5px 0; }
   #rank .rmode button.on { color: #fff; background: #1a2230; box-shadow: inset 0 0 0 1px #8e9db2; }
   #rank .rmode button:hover { color: #fff; }
+  #rank .rmode button.on2 { color: #e2ccff; background: #1a2230; box-shadow: inset 0 0 0 1px #6d5a92; }
+  #rank .rkey { margin-top: 6px; font: 600 8.5px Inter, sans-serif; letter-spacing: 1.1px; color: #6f7d90; line-height: 1.6; }
+  #rank .rkey b { color: #c9a2ff; font-weight: 600; }
+  #rank .bg { font: 400 15px Inter, sans-serif; line-height: 10px; color: #aab9cd; padding: 0 4px 4px 12px; cursor: pointer; }
+  #rank .bg:hover { color: #fff; }
+  #rank td.two { min-width: 44px; white-space: nowrap; }
+  #rank td.two em { font-style: normal; font-size: 0.85em; margin-left: 4px; opacity: 0.95; }
+  /* Large: fills the window (the map stays behind), bigger type, every run */
+  #rank.big { left: 20px !important; top: 20px !important; right: 20px; bottom: 20px; max-width: none; display: none; flex-direction: column; }
+  #rank.big.on { display: flex; }
+  #rank.big .rt { max-height: none; flex: 1; }
+  #rank.big table { font-size: 13px; width: 100%; }
+  #rank.big th { font-size: 10.5px; min-width: 40px; }
+  #rank.big td { padding: 5px 0; }
+  #rank.big td.nm { max-width: 320px; }
+  #rank.big .rmode button { font-size: 10.5px; padding: 7px 11px; }
+  #rank.big .rkey { font-size: 10px; }
   #rank td { padding: 3px 0; text-align: center; color: #3a4658; border-top: 1px solid #141b26; }
   #rank td.n { color: #6f7d90; text-align: right; padding-right: 8px; min-width: 18px; }
   #rank td.nm { text-align: left; color: #e8eef8; max-width: 190px; padding-right: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
@@ -2372,21 +2389,27 @@ function runCond(R, iso) {
   if (i0 < 0) return (R.cond[k] = null);
   const r = R.r, sun = sunOf(iso, s.lat), b = { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s };
   const st = SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }), ty = snowType(b, s.zmid, st);
-  return (R.cond[k] = { ty, col: snowCol(ty), mph: Math.round(b.windKmh * 0.621) });
+  // slr: the surface snow's snow-to-liquid ratio as it has aged on that aspect by midday (1000 / its density): fresh
+  // light snow 15-20, settled or wind-packed 6-9.
+  return (R.cond[k] = { ty, col: snowCol(ty), mph: Math.round(b.windKmh * 0.621), slr: st?.rho ? Math.round(1000 / Math.max(50, st.rho)) : null });
 }
+const kc = (...xs) => xs.map(([c, t]) => `<span style="color:${c}">${t}</span>`).join(' · '); // (a colour key)
+// key: what the colours mean (shown under the buttons).
 const RANK_M = {
-  score: { label: 'SCORE', f: (s) => ({ v: s.q, t: Math.round(s.q * 100), c: qCol(s.q) }) },
-  snow: { label: 'SNOW', title: 'The snow grade alone (before light, danger, depth and the trip)', f: (s) => ({ v: s.snow, t: Math.round(s.snow * 100), c: qCol(s.snow) }) },
-  type: { label: 'TYPE', title: 'Snow type on its aspect: PW powder, MD medium, HV heavy, WD wind-affected, ST settled, CN corn, CR crust, RN rain, FM firm', f: (s, R, iso) => { const c = runCond(R, iso); return c ? { v: COL_RANK[c.col] + s.q, t: TYPE_TAG[c.ty.key] ?? '?', c: c.col, title: c.ty.label } : null; } },
-  n24: { label: 'NEW', title: 'New snow, 24 hours (in)', f: (s) => ({ v: s.n24, t: Math.round(s.n24), c: s.n24 > 18 ? BAD : s.n24 >= 6 ? GOOD : s.n24 >= 2 ? OKC : DIM }) },
-  nst: { label: 'STORM', title: 'Storm total (in)', f: (s) => ({ v: s.nst, t: Math.round(s.nst), c: s.nst > 30 ? OKC : s.nst >= 6 ? GOOD : DIM }) },
-  wind: { label: 'WIND', title: 'Wind during the snowfall (mph)', f: (s, R, iso) => { const c = runCond(R, iso); return c ? { v: -c.mph, t: c.mph, c: c.mph < 12 ? GOOD : c.mph < 25 ? OKC : BAD } : null; } },
-  vis: { label: 'VIS', title: 'Visibility, the worse of its top and middle (mi)', f: (s) => { const mi = s.visKm / 1.609; return { v: s.visKm, t: mi >= 10 ? '10+' : mi >= 1 ? Math.round(mi) : mi >= 0.25 ? ['¼', '½', '¾'][Math.min(2, Math.round(mi * 4) - 1)] : '<¼', c: s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD }; } },
-  avy: { label: 'AVY', title: 'NWAC danger at its elevation (1 low – 5 extreme)', f: (s) => (s.danger == null ? null : { v: -s.danger, t: s.danger, c: DANGER_COL[s.danger] }) },
-  cover: { label: 'COVER', title: 'Snow cover along the run (%)', f: (s) => (s.cover ? { v: s.cover.cov, t: Math.round(s.cover.cov * 100), c: s.cover.cov >= 0.9 ? GOOD : s.cover.cov >= 0.5 ? OKC : BAD } : null) },
+  score: { label: 'SCORE', key: () => `SCORE 0–100 · ${kc([GOOD, 'GOOD 38+'], [OKC, 'FAIR 22–37'], [BAD, 'POOR UNDER 22'])} · STAY HOME UNDER ${SK.stayQ ?? 5}`, f: (s) => ({ v: s.q, t: Math.round(s.q * 100), c: qCol(s.q) }) },
+  snow: { label: 'SNOW', title: 'The snow grade alone (before light, danger, depth and the trip)', key: () => `SNOW GRADE 0–100 · ${kc([GOOD, 'GOOD 38+'], [OKC, 'FAIR 22–37'], [BAD, 'POOR UNDER 22'])}`, f: (s) => ({ v: s.snow, t: Math.round(s.snow * 100), c: qCol(s.snow) }) },
+  type: { label: 'TYPE', title: 'Snow type on its aspect: PW powder, MD medium, HV heavy, WD wind-affected, ST settled, CN corn, CR crust, RN rain, FM firm', key: () => `SNOW TYPE · ${kc([GOOD, 'PW POWDER · CN CORN'], [OKC, 'MD MEDIUM · HV HEAVY · ST SETTLED · WD WIND'], [BAD, 'CR CRUST · RN RAIN · FM FIRM'])}`, f: (s, R, iso) => { const c = runCond(R, iso); return c ? { v: COL_RANK[c.col] + s.q, t: TYPE_TAG[c.ty.key] ?? '?', c: c.col, title: c.ty.label } : null; } },
+  slr: { label: 'SLR', title: 'Surface snow-to-liquid ratio: the top snow on its aspect as it has aged by midday (1000 / density)', key: () => `SURFACE SLR (X:1) · ${kc([GOOD, '12+ LIGHT'], [OKC, '9–11'], [BAD, 'UNDER 9 DENSE'])}`, f: (s, R, iso) => { const c = runCond(R, iso); return c?.slr ? { v: c.slr, t: c.slr, c: c.slr >= 12 ? GOOD : c.slr >= 9 ? OKC : BAD } : null; } },
+  n24: { label: 'NEW', title: 'New snow, 24 hours (in)', key: () => `NEW SNOW 24 HR (IN) · ${kc([GOOD, '6–18'], [OKC, '2–5'], [BAD, '18+ TOO DEEP'], [DIM, 'UNDER 2'])}`, f: (s) => ({ v: s.n24, t: Math.round(s.n24), c: s.n24 > 18 ? BAD : s.n24 >= 6 ? GOOD : s.n24 >= 2 ? OKC : DIM }) },
+  nst: { label: 'STORM', title: 'Storm total (in)', key: () => `STORM TOTAL (IN) · ${kc([GOOD, '6–30'], [OKC, '30+'], [DIM, 'UNDER 6'])}`, f: (s) => ({ v: s.nst, t: Math.round(s.nst), c: s.nst > 30 ? OKC : s.nst >= 6 ? GOOD : DIM }) },
+  wind: { label: 'WIND', title: 'Wind during the snowfall (mph)', key: () => `WIND WHILE SNOWING (MPH) · ${kc([GOOD, 'UNDER 12'], [OKC, '12–24'], [BAD, '25+'])}`, f: (s, R, iso) => { const c = runCond(R, iso); return c ? { v: -c.mph, t: c.mph, c: c.mph < 12 ? GOOD : c.mph < 25 ? OKC : BAD } : null; } },
+  vis: { label: 'VIS', title: 'Visibility, the worse of its top and middle (mi)', key: () => `VISIBILITY (MI) · ${kc([GOOD, '3+'], [OKC, '1–3'], [BAD, 'UNDER 1'])}`, f: (s) => { const mi = s.visKm / 1.609; return { v: s.visKm, t: mi >= 10 ? '10+' : mi >= 1 ? Math.round(mi) : mi >= 0.25 ? ['¼', '½', '¾'][Math.min(2, Math.round(mi * 4) - 1)] : '<¼', c: s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD }; } },
+  avy: { label: 'AVY', title: 'NWAC danger at its elevation (1 low – 5 extreme)', key: () => `NWAC DANGER · ${kc(...[1, 2, 3, 4, 5].map((d) => [DANGER_COL[d], `${d} ${DANGER[d]}`]))}`, f: (s) => (s.danger == null ? null : { v: -s.danger, t: s.danger, c: DANGER_COL[s.danger] }) },
+  cover: { label: 'COVER', title: 'Snow cover along the run (%)', key: () => `SNOW COVER (%, BY THE GROUND UNDER IT) · ${kc([GOOD, '90+'], [OKC, '50–89'], [BAD, 'UNDER 50'])}`, f: (s) => (s.cover ? { v: s.cover.cov, t: Math.round(s.cover.cov * 100), c: s.cover.cov >= 0.9 ? GOOD : s.cover.cov >= 0.5 ? OKC : BAD } : null) },
 };
-let rankM = 'score';
-const cellOf = (R, iso) => { const s = R.s[iso]; return s ? RANK_M[rankM].f(s, R, iso) : null; };
+// rankM: the measure shown; rankM2: a second one beside it in each cell (Shift+click or right-click a button), or none.
+let rankM = 'score', rankM2 = null, rankBig = false;
+const cellOf = (R, iso, m = rankM) => { const s = R.s[iso]; return s ? RANK_M[m].f(s, R, iso) : null; };
 const rankRows = () => { const key = (R) => (rankSort ? cellOf(R, rankSort)?.v ?? -1e9 : R.best); const all = rankSort || rankM === 'score' ? [...RANK.rows].sort((a, b) => key(b) - key(a)) : RANK.rows; return rankAllRows ? all : all.slice(0, 40); };
 async function rankAll() {
   if (!FORCING || rankBusy) return; rankBusy = true;
@@ -2404,15 +2427,20 @@ async function rankAll() {
 const qCol = (q) => (q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD);
 function drawRank() {
   if (!rankEl.classList.contains('on')) return;
-  const head = `<div class="rh"><span>EVERY RUN · EVERY DAY</span><span class="x" title="Close (K)">×</span></div>`;
+  rankEl.classList.toggle('big', rankBig);
+  const head = `<div class="rh"><span>EVERY RUN · EVERY DAY</span><span><span class="bg" title="${rankBig ? 'Smaller' : 'Fill the screen'}">${rankBig ? '⤡' : '⤢'}</span><span class="x" title="Close (K)">×</span></span></div>`;
   if (!RANK) { rankEl.innerHTML = `${head}<div class="rb">${FORCING ? 'SCORING…' : 'FORECAST LOADING'}</div>`; return; }
   const list = rankRows();
   const dh = DAYS.map((iso) => { const d = new Date(iso + 'T12:00:00Z'); return `<th class="${iso === day ? 'on' : ''}${iso === rankSort ? ' srt' : ''}" data-s="${iso}" title="Sort by this day">${d.toLocaleDateString('en-US', { weekday: 'narrow', timeZone: 'UTC' })}<br>${d.getUTCDate()}${iso === rankSort ? '<br>▾' : ''}</th>`; }).join('');
   const body = list.map((R, k) => `<tr><td class="n">${k + 1}</td><td class="nm" data-k="${k}" title="${R.r.name} · best ${new Date(R.bestDay + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}">${R.r.name.toUpperCase()}</td>${DAYS.map((iso) => {
-    const x = cellOf(R, iso); return x == null ? `<td class="${iso === day ? 'on' : ''}">·</td>` : `<td class="c${iso === day ? ' on' : ''}${iso === R.bestDay ? ' b' : ''}" data-k="${k}" data-d="${iso}" style="color:${x.c}"${x.title ? ` title="${x.title}"` : ''}>${x.t}</td>`;
+    const x = cellOf(R, iso), y = rankM2 ? cellOf(R, iso, rankM2) : null;
+    if (x == null && y == null) return `<td class="${iso === day ? 'on' : ''}">·</td>`;
+    const t1 = x == null ? '·' : `<span style="color:${x.c}">${x.t}</span>`, t2 = rankM2 ? `<em style="color:${y?.c ?? DIM}">${y?.t ?? '·'}</em>` : '';
+    return `<td class="c${iso === day ? ' on' : ''}${iso === R.bestDay ? ' b' : ''}${rankM2 ? ' two' : ''}" data-k="${k}" data-d="${iso}"${x?.title || y?.title ? ` title="${[x?.title, y?.title].filter(Boolean).join(' · ')}"` : ''}>${t1}${t2}</td>`;
   }).join('')}</tr>`).join('');
-  const ms = `<div class="rmode">${Object.entries(RANK_M).map(([k, m]) => `<button data-m="${k}" class="${k === rankM ? 'on' : ''}"${m.title ? ` title="${m.title}"` : ''}>${m.label}</button>`).join('')}</div>`;
-  rankEl.innerHTML = `${head}${ms}<div class="rt"><table><thead><tr><th></th><th class="bst${rankSort ? '' : ' srt'}" data-s="" title="Sort by each run's best day">BEST DAY${rankSort ? '' : ' ▾'}</th>${dh}</tr></thead><tbody>${body}</tbody></table></div>
+  const ms = `<div class="rmode">${Object.entries(RANK_M).map(([k, m]) => `<button data-m="${k}" class="${k === rankM ? 'on' : k === rankM2 ? 'on2' : ''}" title="${m.title ? `${m.title}. ` : ''}Shift+click or right-click: show it second, beside the first">${m.label}</button>`).join('')}</div>`;
+  const key = `<div class="rkey">${RANK_M[rankM].key()}${rankM2 ? `<br><b>2ND</b> ${RANK_M[rankM2].key()}` : ''}</div>`;
+  rankEl.innerHTML = `${head}${ms}${key}<div class="rt"><table><thead><tr><th></th><th class="bst${rankSort ? '' : ' srt'}" data-s="" title="Sort by each run's best day">BEST DAY${rankSort ? '' : ' ▾'}</th>${dh}</tr></thead><tbody>${body}</tbody></table></div>
     ${RANK.rows.length > 40 ? `<div class="rm">${rankAllRows ? 'TOP 40' : `ALL ${RANK.rows.length} RUNS`}</div>` : ''}`;
 }
 async function openRank(v = !rankEl.classList.contains('on')) {
@@ -2422,12 +2450,18 @@ async function openRank(v = !rankEl.classList.contains('on')) {
 }
 rankEl.addEventListener('click', (e) => {
   if (e.target.closest('.x')) { openRank(false); return; }
+  if (e.target.closest('.bg')) { rankBig = !rankBig; if (rankBig) rankAllRows = true; drawRank(); return; }
   if (e.target.closest('.rm')) { rankAllRows = !rankAllRows; drawRank(); return; }
   const th = e.target.closest('th[data-s]'); if (th) { rankSort = th.dataset.s; drawRank(); return; }
-  const mb = e.target.closest('button[data-m]'); if (mb) { rankM = mb.dataset.m; drawRank(); return; }
+  const mb = e.target.closest('button[data-m]');
+  if (mb) { const m = mb.dataset.m; if (e.shiftKey) rankM2 = rankM2 === m || m === rankM ? null : m; else { rankM = m; if (rankM2 === m) rankM2 = null; } drawRank(); return; }
   const c = e.target.closest('[data-k]'); if (!c || !RANK) return;
   const R = rankRows()[+c.dataset.k]; if (!R) return;
   setDay(c.dataset.d ?? R.bestDay, true); selectRun(R.r); drawRank();
+});
+rankEl.addEventListener('contextmenu', (e) => { // right-click a measure: the second one
+  const mb = e.target.closest('button[data-m]'); if (!mb) return; e.preventDefault();
+  const m = mb.dataset.m; rankM2 = rankM2 === m || m === rankM ? null : m; drawRank();
 });
 window.rankRefresh = () => { if (!rankEl.classList.contains('on')) return; if (RANK && RANK.gen !== GEN && !rankBusy) openRank(true); else drawRank(); };
 addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); openRank(); } });
@@ -2554,9 +2588,10 @@ function showConfidence() {
   requestAnimationFrame(count);
   confEl.classList.add('on'); clearTimeout(confT); confT = setTimeout(() => confEl.classList.remove('on'), (SK.confSecs ?? 9) * 1000);
 }
-// Some days the answer is not to go: even the best run scores under 10 (of 100). Why, from the ten best runs: rain on
-// most of them, too little snow on most, whiteout, high avalanche danger - else just poor snow everywhere.
-const STAY_Q = 0.1;
+// Some days the answer is not to go: even the best run scores under 5 (of 100; was 10, which called 7 of 12 days in
+// late November stay-home). Why, from the ten best runs: rain on most of them, too little snow on most, whiteout, high
+// avalanche danger - else just poor snow everywhere.
+const STAY_Q = 0.05;
 function stayReasons(iso) {
   const top = [];
   for (const r of ROUTES) {
@@ -3702,6 +3737,154 @@ async function skiDemo() {
   window.__demoStep = 'done';
 }window.skiDemo = skiDemo;
 window.__TAURI__?.event?.listen('ski-demo', () => skiDemo());
+
+// ---------- Data setup (the desktop app): on start, whatever's missing of the map's local data is fetched or made,
+// with a panel showing progress and time left (HIDE keeps it going, as a chip in the corner):
+//  - lidar close-ups: every tile within 1.5 km of a run at zooms 14-16 from USGS 3DEP (1 m lidar where flown), one
+//    1024-px request per zoom-14 block cut into its 21 tiles, 6 at a time; saved as Terrarium PNGs (lidar-preload.mjs's
+//    layout, so the map reads them before asking USGS); a tile with gaps is marked .none;
+//  - wind grids: WindNinja (if installed) for ~16 km areas round the ski areas and busiest run spots, each forecast day,
+//    from this forecast's 9-3 surface wind (no extra download), two runs at a time sharing the cores (windninja.mjs's
+//    layout). Without WindNinja the map uses its own wind solver, as it does outside the areas.
+const dsEl = document.createElement('div'); dsEl.id = 'dsetup'; document.body.append(dsEl);
+{ const st = document.createElement('style'); st.textContent = `
+  #dsetup { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 30; width: 460px; max-width: calc(100vw - 32px); background: #0b1018f5; border: 1px solid #2c394d; border-radius: 12px; padding: 16px 18px 14px; color: #e8eef8; font: 400 12px/1.45 Inter, sans-serif; box-shadow: 0 16px 50px #000c; display: none; }
+  #dsetup.chip { left: auto; top: auto; right: 16px; bottom: 44px; transform: none; width: auto; padding: 6px 10px; border-radius: 8px; cursor: pointer; font: 600 10px Inter, sans-serif; letter-spacing: 1.5px; }
+  #dsetup h3 { margin: 0 0 10px; font: 600 11px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; }
+  #dsetup .row { margin: 0 0 12px; } #dsetup .row b { font: 600 12px Inter, sans-serif; letter-spacing: 1px; }
+  #dsetup .bar { height: 6px; background: #18212f; border-radius: 3px; margin: 5px 0 3px; overflow: hidden; } #dsetup .bar i { display: block; height: 100%; background: #4deb85; transition: width .4s; }
+  #dsetup .k { color: #8e9db2; font-size: 11px; } #dsetup .nav { display: flex; justify-content: flex-end; gap: 8px; }
+  #dsetup button { background: #18212f; border: 1px solid #2c394d; color: #e8eef8; border-radius: 6px; padding: 5px 12px; font: 600 10px Inter, sans-serif; letter-spacing: 1.5px; cursor: pointer; }`; document.head.append(st); }
+const DSET = { running: false, hidden: false, stop: false, lidar: null, wind: null };
+const fmtLeft = (s) => (!isFinite(s) || s <= 0 ? '' : s < 90 ? '~1 min left' : s < 3600 ? `~${Math.round(s / 60)} min left` : `~${(s / 3600).toFixed(1)} hr left`);
+function dsDraw() {
+  if (!DSET.lidar && !DSET.wind) { dsEl.style.display = 'none'; return; }
+  dsEl.style.display = 'block';
+  const part = (P) => { if (!P) return null; const el = (Date.now() - P.t0) / 1000, rate = P.work / Math.max(1, el); return { pct: P.total ? P.done / P.total : 1, left: P.done < P.total && P.work >= 2 ? (P.total - P.done) / rate : NaN }; };
+  const L = part(DSET.lidar), Wd = part(DSET.wind);
+  if (DSET.hidden) {
+    const parts = [L, Wd].filter(Boolean), pct = parts.reduce((a, p) => a + p.pct, 0) / parts.length, left = Math.max(...parts.map((p) => (isFinite(p.left) ? p.left : 0)));
+    dsEl.className = 'chip'; dsEl.title = 'Map data: show progress'; dsEl.textContent = pct >= 1 ? 'MAP DATA READY' : `MAP DATA ${Math.round(pct * 100)}%${left ? ` · ${fmtLeft(left).replace(' left', '')}` : ''}`;
+    dsEl.onclick = () => { DSET.hidden = false; dsDraw(); }; return;
+  }
+  dsEl.className = ''; dsEl.onclick = null;
+  const row = (name, P, p, unit, note) => !P ? '' : `<div class="row"><b>${name}</b><div class="bar"><i style="width:${(p.pct * 100).toFixed(1)}%"></i></div><span class="k">${note ?? `${P.done.toLocaleString('en-US')} of ${P.total.toLocaleString('en-US')} ${unit}${P.fail ? ` · ${P.fail} failed (retried next start)` : ''}${p.pct >= 1 ? ' · done' : P.work >= 2 ? ` · ${fmtLeft(p.left)}` : ' · working out the time…'}`}</span></div>`;
+  const done = (!DSET.lidar || DSET.lidar.done >= DSET.lidar.total) && (!DSET.wind || DSET.wind.done >= DSET.wind.total || DSET.wind.off);
+  dsEl.innerHTML = `<h3>MAP DATA</h3>${row('LIDAR CLOSE-UPS', DSET.lidar, L, 'tiles')}${row('WIND GRIDS · WINDNINJA', DSET.wind, Wd, 'runs', DSET.wind?.off ? 'WindNinja isn\'t installed: the map uses its own wind solver.' : null)}
+    <div class="nav">${done ? '<button data-a="close">CLOSE</button>' : '<button data-a="stop">STOP</button><button data-a="hide">HIDE</button>'}</div>`;
+  dsEl.querySelector('[data-a=hide]')?.addEventListener('click', () => { DSET.hidden = true; dsDraw(); });
+  dsEl.querySelector('[data-a=stop]')?.addEventListener('click', () => { DSET.stop = true; DSET.lidar = DSET.wind = null; dsDraw(); });
+  dsEl.querySelector('[data-a=close]')?.addEventListener('click', () => { DSET.lidar = DSET.wind = null; dsDraw(); });
+}
+async function dataSetup() {
+  const inv = window.__TAURI__?.core?.invoke; if (!inv || DSET.running || !FORCING) return; DSET.running = true; DSET.stop = false;
+  const save = (rel, bytes) => inv('save_data', bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { headers: { 'x-path': rel } });
+  // ---- Lidar: the tiles wanted, grouped under their zoom-14 blocks, less what's saved.
+  const have = new Set(await inv('list_data', { prefix: 'lidar' }).catch(() => []));
+  const tx = (lon, z) => (lon + 180) / 360 * 2 ** z, ty = (lat, z) => { const s = Math.sin(lat * D2R); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 2 ** z; };
+  const pts = [];
+  for (const r of ROUTES) for (let i = 0; i < r.pts.length; i += 2) {
+    const lon = r.pts[i], lat = r.pts[i + 1]; pts.push([lon, lat]);
+    if (i + 3 < r.pts.length) { const lon2 = r.pts[i + 2], lat2 = r.pts[i + 3], d = Math.hypot((lon2 - lon) * 111.32 * Math.cos(lat * D2R), (lat2 - lat) * 111.32); for (let k = 1; k < d / 0.1; k++) { const u = k * 0.1 / d; pts.push([lon + (lon2 - lon) * u, lat + (lat2 - lat) * u]); } }
+  }
+  const groups = new Map(), KMB = 1.5;
+  for (const z of [14, 15, 16]) { const seen = new Set();
+    for (const [lon, lat] of pts) { const dl = KMB / 111.32 / Math.cos(lat * D2R), dt = KMB / 111.32;
+      for (let x = Math.floor(tx(lon - dl, z)); x <= Math.floor(tx(lon + dl, z)); x++) for (let y = Math.floor(ty(lat + dt, z)); y <= Math.floor(ty(lat - dt, z)); y++) {
+        const k = `${x},${y}`; if (seen.has(k)) continue; seen.add(k);
+        if (have.has(`lidar/${z}/${x}/${y}.png`) || have.has(`lidar/${z}/${x}/${y}.none`)) continue;
+        const f = 2 ** (z - 14), g = `${Math.floor(x / f)},${Math.floor(y / f)}`; if (!groups.has(g)) groups.set(g, []); groups.get(g).push([z, x, y]);
+      } } }
+  const G = [...groups].map(([g, want]) => [g.split(',').map(Number), want]);
+  DSET.lidar = G.length ? { total: G.reduce((a, g) => a + g[1].length, 0), done: 0, fail: 0, work: 0, t0: Date.now() } : null;
+  // ---- Wind: the areas (windninja.mjs's: the ski areas, then the busiest descent clusters 10 km+ apart), the days.
+  const wnOk = await inv('windninja_available').catch(() => false);
+  const S = [[48.857, -121.665], [47.745, -121.089], [47.443, -121.427], [46.935, -121.475], [46.786, -121.735], [46.637, -121.391], [47.293, -120.400], [48.528, -120.734], [46.204, -122.191], [46.853, -121.760], [48.777, -121.814]];
+  const cells = new Map();
+  for (const r of ROUTES) { if (r.kind !== 'down') continue; const m = r.pts.length >> 2 << 1, lon = r.pts[m], lat = r.pts[m + 1], k = `${Math.round(lat * 10)},${Math.round(lon * 7)}`; const c = cells.get(k) ?? { n: 0, lat: 0, lon: 0 }; c.n++; c.lat += lat; c.lon += lon; cells.set(k, c); }
+  const kmq = (a, b) => Math.hypot((a[0] - b[0]) * 111.2, (a[1] - b[1]) * 111.2 * Math.cos(a[0] * D2R));
+  for (const c of [...cells.values()].sort((a, b) => b.n - a.n)) { const p = [c.lat / c.n, c.lon / c.n]; if (c.n >= 2 && S.every((q) => kmq(q, p) > 10)) S.push(p); }
+  const AREAS = S.map(([lat, lon], i) => ({ id: `a${String(i).padStart(2, '0')}`, lat: +lat.toFixed(4), lon: +lon.toFixed(4) }));
+  const haveW = new Set(await inv('list_data', { prefix: 'wind' }).catch(() => []));
+  const WJ = [];
+  for (const A of AREAS) {
+    const Wg = gridW(A.lat, A.lon), p = Wg.length ? Wg.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING[p]; if (!F?.ws10) continue;
+    for (const iso of DAYS) {
+      if (haveW.has(`wind/${iso}/${A.id}.json`)) continue;
+      const i0 = F.time.indexOf(`${iso}T00:00`); if (i0 < 0) continue; let u = 0, v = 0, n = 0;
+      for (let i = i0 + 9; i <= i0 + 15; i++) { const s = F.ws10[i], d = F.wd10?.[i]; if (s == null || d == null) continue; u += s * Math.sin(d * D2R); v += s * Math.cos(d * D2R); n++; }
+      if (n) WJ.push({ A, iso, kph: Math.max(1, Math.hypot(u, v) / n), from: (Math.atan2(u, v) / D2R + 360) % 360 });
+    }
+  }
+  DSET.wind = !wnOk ? { total: 0, done: 0, work: 0, t0: Date.now(), off: true } : WJ.length ? { total: WJ.length, done: 0, fail: 0, work: 0, t0: Date.now() } : null;
+  if (!wnOk && !DSET.lidar) DSET.wind = null; // (nothing to do but say so: only say it with lidar to fetch)
+  dsDraw(); const tick = setInterval(dsDraw, 1000);
+  // ---- Run both at once.
+  const lidarJob = async () => {
+    let next = 0;
+    const one = async ([x, y], want) => {
+      const url = `${LIDAR}?bbox=${merc(x, y, 14).join(',')}&bboxSR=3857&imageSR=3857&size=1024,1024&format=tiff&pixelType=F32&interpolation=RSP_BilinearInterpolation&f=image`;
+      for (let a = 0; a < 4 && !DSET.stop; a++) {
+        try {
+          const r = await fetch(url); if (!r.ok) throw new Error(r.status); const { E, N } = tiffF32(await r.arrayBuffer()); if (N !== 1024) throw new Error('size');
+          for (const [z, tx2, ty2] of want) {
+            const k = 2 ** (z - 14), sz = 1024 / k, step = sz / 256, x0 = (tx2 - x * k) * sz, y0 = (ty2 - y * k) * sz, T = new Float32Array(65536); let gaps = 0;
+            for (let rr = 0; rr < 256; rr++) for (let q = 0; q < 256; q++) { let s = 0, m = 0; for (let aa = 0; aa < step; aa++) for (let b = 0; b < step; b++) { const val = E[(y0 + rr * step + aa) * 1024 + x0 + q * step + b]; if (val > -1000) { s += val; m++; } } T[rr * 256 + q] = m ? s / m : -1e9; if (!m) gaps++; }
+            if (gaps > 65536 * 0.01) await save(`lidar/${z}/${tx2}/${ty2}.none`, new Uint8Array(0)); else await save(`lidar/${z}/${tx2}/${ty2}.png`, await terrariumPNG(T, 256));
+            DSET.lidar.done++;
+          }
+          DSET.lidar.work += want.length; return;
+        } catch { await sleep(2500 * (a + 1)); }
+      }
+      if (DSET.lidar) { DSET.lidar.fail += want.length; DSET.lidar.done += want.length; }
+    };
+    await Promise.all(Array.from({ length: 6 }, async () => { while (!DSET.stop && next < G.length) { const [xy, want] = G[next++]; await one(xy, want); } }));
+  };
+  const windJob = async () => {
+    if (!wnOk || !WJ.length) return;
+    let index = null; try { index = await (await fetch(`${WN_BASE}/index.json`, { cache: 'no-store' })).json(); } catch { index = null; }
+    index ??= { made: new Date().toISOString(), areas: AREAS.length, days: {} };
+    const conc = 2, threads = Math.max(1, Math.floor((navigator.hardwareConcurrency || 8) / conc));
+    let next = 0;
+    const runOne = async (J) => {
+      const { A, iso } = J, dlat = 8 / 111.2, dlon = 8 / (111.2 * Math.cos(A.lat * D2R)), box = { n: A.lat + dlat, s: A.lat - dlat, e: A.lon + dlon, w: A.lon - dlon };
+      const out = await inv('windninja_run', { id: A.id, iso, kph: J.kph, from: J.from, n: box.n, s: box.s, e: box.e, w: box.w, threads });
+      const zone = +((out.prj.match(/UTM zone (\d+)/i) ?? [])[1] ?? 10), V = readAsc(out.vel), Gd = readAsc(out.ang);
+      const ny = Math.round((box.n - box.s) * 111.2 * 10), nx = Math.round((box.e - box.w) * 111.2 * Math.cos(A.lat * D2R) * 10), u = new Array(nx * ny).fill(0), v = new Array(nx * ny).fill(0);
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+        const lat = box.s + (j + 0.5) / ny * (box.n - box.s), lon = box.w + (i + 0.5) / nx * (box.e - box.w), [ux, uy] = toUTM(lat, lon, zone);
+        const c = Math.floor((ux - V.x0) / V.cs), r = V.nr - 1 - Math.floor((uy - V.y0) / V.cs); if (c < 0 || r < 0 || c >= V.nc || r >= V.nr) continue;
+        const s = V.G[r * V.nc + c], fr = Gd.G[r * Gd.nc + c]; if (s === V.nodata || fr === Gd.nodata) continue;
+        const to = (fr + 180) * D2R; u[j * nx + i] = Math.round(s * Math.sin(to) * 10); v[j * nx + i] = Math.round(s * Math.cos(to) * 10);
+      }
+      const bbox = [box.w, box.s, box.e, box.n].map((q) => +q.toFixed(5)), enc = (o) => new TextEncoder().encode(JSON.stringify(o));
+      await save(`wind/${iso}/${A.id}.json`, enc({ bbox, nx, ny, u, v, input: { kph: +J.kph.toFixed(1), from: Math.round(J.from) } }));
+      const list = (index.days[iso] ??= []); if (!list.some((g) => g.id === A.id)) list.push({ id: A.id, bbox });
+      index.made = new Date().toISOString(); await save('wind/index.json', enc(index));
+      WN.index = index; if (windOn && iso === day) solveWind(); // (the map uses it straight away)
+    };
+    await Promise.all(Array.from({ length: conc }, async () => { while (!DSET.stop && next < WJ.length) { const J = WJ[next++]; try { await runOne(J); DSET.wind.work++; } catch { DSET.wind.fail++; } DSET.wind.done++; } }));
+  };
+  await Promise.all([lidarJob(), windJob()]);
+  clearInterval(tick); DSET.running = false; if (!DSET.stop) dsDraw();
+}
+function toUTM(lat, lon, zone) { // WGS84 lat/lon → UTM easting, northing (windninja.mjs's)
+  const a = 6378137, f = 1 / 298.257223563, e2 = f * (2 - f), ep2 = e2 / (1 - e2), k0 = 0.9996, D = Math.PI / 180;
+  const l0 = ((zone - 1) * 6 - 180 + 3) * D, p = lat * D, l = lon * D;
+  const N = a / Math.sqrt(1 - e2 * Math.sin(p) ** 2), T = Math.tan(p) ** 2, C = ep2 * Math.cos(p) ** 2, A = Math.cos(p) * (l - l0);
+  const M = a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * p - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024) * Math.sin(2 * p) + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024) * Math.sin(4 * p) - (35 * e2 ** 3 / 3072) * Math.sin(6 * p));
+  return [k0 * N * (A + (1 - T + C) * A ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * A ** 5 / 120) + 500000, k0 * (M + N * Math.tan(p) * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * A ** 4 / 24 + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * A ** 6 / 720))];
+}
+function readAsc(txt) { // an ESRI ASCII grid
+  const t = txt.split(/\r?\n/), H = {}; let i = 0;
+  for (; i < 6; i++) { const [k, v] = t[i].trim().split(/\s+/); H[k.toLowerCase()] = +v; }
+  const G = new Float32Array(H.ncols * H.nrows); let o = 0;
+  for (; i < t.length && o < G.length; i++) for (const s of t[i].trim().split(/\s+/)) if (s) G[o++] = +s;
+  return { nc: H.ncols, nr: H.nrows, x0: H.xllcorner, y0: H.yllcorner, cs: H.cellsize, nodata: H.nodata_value, G };
+}
+// On start, once the forecast is in (after the first-launch setup and tour).
+if (window.__TAURI__) { const go = () => { if (!FORCING || !QDAY || document.getElementById('skisetup') || document.getElementById('skitour')) { setTimeout(go, 2000); return; } dataSetup().catch(() => { DSET.running = false; }); }; setTimeout(go, 3000); }
+window.dataSetup = dataSetup;
 
 // ---------- Under the hood: a step-through of how the forecast is worked out, each step on the map with the day's
 // own numbers - the skyline and the sun (light), wind over the terrain (lee separation), cloud by aspect, the snow
