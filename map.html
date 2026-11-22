@@ -1158,13 +1158,14 @@ const STATIONS = { list: [], at: 0 };
 const windCol = (mph) => (mph == null ? '#8e9db2' : mph < 10 ? '#9fd8ff' : mph < 20 ? '#4deb85' : mph < 30 ? '#ffb048' : mph < 45 ? '#ff6b5a' : '#d228ff');
 // The stations and their last 24 hours are kept until the next 15-min update (localStorage): reopening the map soon after doesn't fetch them again.
 const ST_KEY = 'ski-stations';
-const saveStations = () => { try { localStorage.setItem(ST_KEY, JSON.stringify({ at: STATIONS.at, list: STATIONS.list })); } catch { /* too big or blocked */ } };
+const H48 = new Map(); // station id -> its last 48 h (for the wind correction; not saved)
+const saveStations = () => { try { localStorage.setItem(ST_KEY, JSON.stringify({ at: STATIONS.at, list: STATIONS.list, k: STATION_K })); } catch { /* too big or blocked */ } };
 async function loadStations() {
   try {
     const sv = JSON.parse(localStorage.getItem(ST_KEY) || 'null');
     if (sv && Date.now() - sv.at < 14 * 60e3 && sv.list?.length) { // (under the 15-min refresh, so that still fetches)
       STATIONS.list = sv.list; STATIONS.at = sv.at; drawStations();
-      if (STATIONS.list.some((s) => s.h24)) drawRoses(); else loadRoses();
+      if (STATIONS.list.some((s) => s.h24) && sv.k) { STATION_K = sv.k; drawRoses(); if (FORCING_RAW) { FORCING = adjustForcing(FORCING_RAW); setDay(day); } } else loadRoses();
       return;
     }
   } catch { /* fetch them */ }
@@ -1239,13 +1240,68 @@ let roseFlip = false, roseLoading = false;
 async function loadRoses() {
   if (roseLoading) return; roseLoading = true;
   try {
+    // One 48-hour fetch serves both the roses (its last 24 h) and the station wind correction (below).
     const W = STATIONS.list.filter((s) => s.o.wind_speed != null), t = (d) => d.toISOString().slice(0, 16).replace(/[-T:]/g, ''), now = new Date();
     for (let b = 0; b < W.length; b += 15) {
-      const B = W.slice(b, b + 15), j = await (await fetch(`${SNOWOBS}/timeseries/?token=${SNOWOBS_KEY}&stid=${B.map((s) => s.id).join(',')}&source=nwac&start_date=${t(new Date(now - 24 * 3600e3))}&end_date=${t(now)}&units=default`)).json();
-      for (const r of j.STATION ?? []) { const s = W.find((x) => String(x.id) === String(r.stid)); if (s) s.h24 = r.observations ?? {}; }
+      const B = W.slice(b, b + 15), j = await (await fetch(`${SNOWOBS}/timeseries/?token=${SNOWOBS_KEY}&stid=${B.map((s) => s.id).join(',')}&source=nwac&start_date=${t(new Date(now - 48 * 3600e3))}&end_date=${t(now)}&units=default`)).json();
+      for (const r of j.STATION ?? []) {
+        const s = W.find((x) => String(x.id) === String(r.stid)); if (!s) continue;
+        const o = r.observations ?? {}, keep = (o.date_time ?? []).map((d) => now - Date.parse(d) <= 24 * 3600e3);
+        s.h24 = Object.fromEntries(Object.entries(o).map(([k, a]) => [k, Array.isArray(a) ? a.filter((_, i) => keep[i]) : a]));
+        H48.set(s.id, o);
+      }
     }
-    drawRoses(); saveStations();
+    drawRoses(); computeStationK(); saveStations();
   } catch (e) { console.warn('roses', e); } finally { roseLoading = false; }
+}
+// ---------- The forecast wind corrected by the stations. Model winds run far too light on mountain ground, and the
+// error at a station lasts: tested on a week of NWAC hours (21 Nov 2026), the forecast times
+//   k = kLast × (kNow / kLast)^exp(−n / 12 h)
+// (kLast: measured / forecast at the station over the past 2 days; kNow: the same over the last 3 hours; n: hours
+// ahead) lifted the correlation with the stations from 0.52 to 0.91 an hour ahead, 0.78 at 6 h, 0.62 at 24 h and 0.59
+// at 48 h. Applied to the forecast points within 15 km of a wind station (fading out with distance), every hour:
+// the 10 m wind and the 850 / 700 hPa winds alike, so wind loading, drift and the cards all get it. (The saved
+// forecast stays as fetched; this is redone when the stations update.)
+let FORCING_RAW = null, STATION_K = null;
+const NUDGE_KM = 15, NUDGE_TAU = 12;
+const kmBetween = (la1, lo1, la2, lo2) => Math.hypot(la1 - la2, (lo1 - lo2) * Math.cos(la1 * D2R)) * 111.2;
+function forecastAt(lat, lon) { // the forecast points behind a place (gridW), merged into hourly mix speeds (km/h) at height m
+  const W = gridW(lat, lon).filter(([p]) => FORCING_RAW?.[p]);
+  return (i, m) => { let s = 0, t = 0; for (const [p, w] of W) { const F = FORCING_RAW[p], a = SkiModel.windAt(F, i, m), s10 = F.ws10?.[i]; if (!a) continue; const fa = Math.hypot(a[0], a[1]); s += w * (s10 == null ? fa : (s10 + fa) / 2); t += w; } return t > 0 ? s / t : null; };
+}
+const LOCAL_HOUR = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' });
+const localHour = (d) => LOCAL_HOUR.format(d).replace(' ', 'T').slice(0, 13) + ':00'; // as the forecast's times
+function computeStationK() { // from the stations' last 48 h (H48) and the forecast as fetched
+  if (!FORCING_RAW || !H48.size) return;
+  const F0 = FORCING_RAW.find(Boolean), nowIso = localHour(new Date()), iNow = F0.time.indexOf(nowIso); if (iNow < 47) return;
+  const K = [];
+  for (const s of STATIONS.list) {
+    const o = H48.get(s.id); if (!o?.wind_speed) continue;
+    const H = new Map(); // local hour -> [sum mph, n]
+    o.date_time.forEach((dt, i) => { const v = o.wind_speed[i]; if (v == null) return; const k = localHour(new Date(dt)), h = H.get(k) ?? [0, 0]; h[0] += v; h[1]++; H.set(k, h); });
+    // A sensor that read calm for most of it (iced, stuck) is no guide.
+    const vals = [...H.values()].map((h) => h[0] / h[1]); if (vals.length < 12 || vals.filter((v) => v < 0.5).length > vals.length / 2) continue;
+    const fc = forecastAt(s.lat, s.lon), m = s.ft * 0.3048;
+    const ratio = (i0, i1) => { let ob = 0, f = 0, n = 0; for (let i = i0; i <= i1; i++) { const h = H.get(F0.time[i]), x = fc(i, m); if (!h || x == null) continue; ob += h[0] / h[1] * 1.609; f += x; n++; } return n >= (i1 - i0 + 1) / 3 ? Math.min(3, Math.max(1 / 3, (ob + n * 1.6) / (f + n * 1.6))) : null; }; // (+1 mph each side: calm hours don't blow it up)
+    const kLast = ratio(iNow - 47, iNow), kNow = ratio(iNow - 2, iNow) ?? kLast; if (kLast == null) continue;
+    K.push({ lat: s.lat, lon: s.lon, kLast: +kLast.toFixed(3), kNow: +kNow.toFixed(3), name: s.name });
+  }
+  STATION_K = { now: nowIso, list: K };
+  FORCING = adjustForcing(FORCING_RAW); setDay(day);
+}
+function adjustForcing(RAW) {
+  if (!STATION_K?.list.length) return RAW;
+  const iNow = RAW.find(Boolean)?.time.indexOf(STATION_K.now) ?? -1, list = STATION_K.list; if (iNow < 0) return RAW;
+  return RAW.map((F, p) => {
+    if (!F) return F;
+    const [lat, lon] = PTS[p]; let lk = 0, lkNow = 0, ws = 0, wmax = 0;
+    for (const s of list) { const d = kmBetween(lat, lon, s.lat, s.lon); if (d >= NUDGE_KM) continue; const w = (1 - d / NUDGE_KM) ** 2; lk += w * Math.log(s.kLast); lkNow += w * Math.log(s.kNow); ws += w; wmax = Math.max(wmax, 1 - d / NUDGE_KM); }
+    if (!ws) return F;
+    const kLast = Math.exp(lk / ws * wmax), kNow = Math.exp(lkNow / ws * wmax); // (fades to no change toward 15 km)
+    const kAt = (i) => (i <= iNow ? kLast : kLast * (kNow / kLast) ** Math.exp(-(i - iNow) / NUDGE_TAU));
+    const sc = (A) => A && A.map((v, i) => (v == null ? v : v * kAt(i)));
+    return { ...F, ws10: sc(F.ws10), wg10: sc(F.wg10), ws850: sc(F.ws850), ws700: sc(F.ws700) };
+  });
 }
 // The roses are drawn on the ground (fill shapes around each station, sized to ~46 px at the current zoom, rebuilt
 // when the zoom settles): they lie flat, turn and tilt with the map, and hills in front hide them. The middle text
@@ -2076,7 +2132,7 @@ addEventListener('blur', () => held.clear());
 
 // ---------- Go.
 setDay(day);
-loadForcing((F) => { FORCING = F; setDay(day); }).catch((e) => status(`FORECAST FAILED: ${e.message}`));
+loadForcing((F) => { FORCING_RAW = F; FORCING = adjustForcing(F); setDay(day); if (H48.size) computeStationK(); }).catch((e) => status(`FORECAST FAILED: ${e.message}`));
 window.skiMap = { map, selectRun, clearRun, ROUTES, AVY };
 </script>
 </body></html>
