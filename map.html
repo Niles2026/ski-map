@@ -1366,6 +1366,17 @@ function drawRoses() {
 }
 setInterval(() => { roseFlip = !roseFlip; if (ready && map.getLayer('rose-text')) map.setLayoutProperty('rose-text', 'text-field', ['get', roseFlip ? 'snow' : 'temp']); }, 3000);
 map.on('zoomend', () => { if (STATIONS.list.length) drawRoses(); });
+// While zooming, the roses' shapes are redrawn every frame (they're ground shapes, sized for the zoom: left alone
+// they'd grow and shrink with the map until the zoom ends). Labels and peak names wait for the end.
+let roseRaf = 0, roseZ = null;
+map.on('zoom', () => {
+  if (roseRaf || !ready || !STATIONS.list.length || layerState.stations === false) return;
+  roseRaf = requestAnimationFrame(() => {
+    roseRaf = 0; const z = map.getZoom(); if (roseZ != null && Math.abs(z - roseZ) < 0.02) return; roseZ = z;
+    const { petals, hubs } = roseFeatures();
+    setData('rosePetals', { type: 'FeatureCollection', features: petals }); setData('roseHubs', { type: 'FeatureCollection', features: hubs });
+  });
+});
 // Click a station: its readings and the last 24 hours as small charts (wind and gusts, temperature, snow depth).
 function spark(vals, times, { color, color2 = null, vals2 = null, unit, w = 330, h = 54, zero = false }) {
   const all = [...vals, ...(vals2 ?? [])].filter((v) => v != null); if (!all.length) return '';
