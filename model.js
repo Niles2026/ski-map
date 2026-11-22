@@ -141,18 +141,28 @@
       const L = levels(F, i), f = snowFrac(F, i, L, mid), s = P * f;
       water += s; rain += P - s;
       if (s > 0 && L) {
-        snowHrs.push([s, tempAt(L, mid), slrAt(F, i, L, mid), i >= i0 + 9 ? 0.3 : 1]);
+        snowHrs.push([s, tempAt(L, mid), slrAt(F, i, L, mid), i]);
         const w = windAt(F, i, mid); if (w) { wu += w[0] * s; wv += w[1] * s; ws += Math.hypot(w[0], w[1]) * s; }
         if (F.pop[i] != null) { popW += F.pop[i] * s; popN += s; }
       }
     }
-    // The ratio you ski: the snow already down by the morning counts in full; snow falling during the ski day (from
-    // 9 am) at 0.3, since most of the day is skied on what fell before it (a dense shower on top of lighter overnight
-    // snow hardly changes the ride).
-    let early = 0, late = 0, ew = 0, lw = 0, acc = 0, slrW = 0, slrN = 0;
-    for (const [s, t, k, wt] of snowHrs) { slrW += k * s * wt; slrN += s * wt; if (acc + s / 2 < water / 2) { early += t * s; ew += s; } else { late += t * s; lw += s; } acc += s; }
+    let early = 0, late = 0, ew = 0, lw = 0, acc = 0;
+    for (const [s, t] of snowHrs) { if (acc + s / 2 < water / 2) { early += t * s; ew += s; } else { late += t * s; lw += s; } acc += s; }
     const rsu = ew > 0 && lw > 0 ? late / lw - early / ew : 0;      // negative: cooled as it snowed (right-side-up)
-    const slr = slrN > 0 ? slrW / slrN : (() => { const L = levels(F, i0 + 12); return L ? kuchera(L, mid) : 10; })();
+    // The ratio you ski: what's in the top RIDE_CM your skis sink through, hour by hour from 9 am to 2 pm, averaged.
+    // At 9 that's the snow that fell by morning; snow falling during the day takes over that layer as it piles up
+    // (a light shower barely; 2 cm an hour is half of it by noon). Where nothing fell by morning, the day's own.
+    const RIDE_CM = 20;
+    let nW = 0, nK = 0; for (const [s, , k, i] of snowHrs) if (i < i0 + 9) { nW += s; nK += k * s; }
+    const kNight = nW > 0 ? nK / nW : null;
+    let slrSum = 0, slrN = 0, dCm = 0, dW = 0, dK = 0;
+    for (let t = i0 + 9; t <= i0 + 14; t++) {
+      const kDay = dW > 0 ? dK / dW : null, f = Math.min(1, dCm / RIDE_CM);
+      const k = kNight == null ? kDay : kDay == null ? kNight : f * kDay + (1 - f) * kNight;
+      if (k != null) { slrSum += k; slrN++; }
+      for (const [s, , kk, i] of snowHrs) if (i === t) { dCm += s * kk / 10; dW += s; dK += kk * s; }
+    }
+    const slr = slrN > 0 ? slrSum / slrN : (() => { const L = levels(F, i0 + 12); return L ? kuchera(L, mid) : 10; })();
     let depth = 0; for (const [s, , k] of snowHrs) depth += s * k / 10; // cm, each hour at its own ratio
     let cloud = 0, cn = 0, dayP = 0, dayFl = -1e9;
     for (let i = i0 + 9; i < i0 + 15; i++) { const c = F.cloud[i]; if (c != null) { cloud += c; cn++; } dayP += F.P[i] ?? 0; dayFl = Math.max(dayFl, F.fl[i] ?? -1e9); }
