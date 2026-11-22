@@ -69,6 +69,9 @@
   #rank table { border-collapse: collapse; font: 600 10px Inter, sans-serif; letter-spacing: 0.8px; }
   #rank th { position: sticky; top: 0; background: #0b1018; color: #6f7d90; font-weight: 600; font-size: 8.5px; letter-spacing: 1px; padding: 0 0 4px; min-width: 26px; line-height: 1.25; }
   #rank th.on { color: #fff; }
+  #rank th[data-s] { cursor: pointer; } #rank th[data-s]:hover { color: #cfd8e6; }
+  #rank th.srt { color: #c9a2ff; }
+  #rank th.bst { text-align: left; vertical-align: bottom; }
   #rank td { padding: 3px 0; text-align: center; color: #3a4658; border-top: 1px solid #141b26; }
   #rank td.n { color: #6f7d90; text-align: right; padding-right: 8px; min-width: 18px; }
   #rank td.nm { text-align: left; color: #e8eef8; max-width: 190px; padding-right: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
@@ -187,7 +190,7 @@
 <div id="legend">
   <div data-k="grades"><i style="background:#4deb85"></i>GOOD <i style="background:#ffb048"></i>FAIR</div>
   <div data-k="snow"><i style="background:#dfe6f2"></i>SNOW ≥20″</div>
-  <div data-k="cloud"><i style="background:#8f99a8"></i>LOW CLOUD</div>
+  <div data-k="cloud"><i style="background:#8f99a8"></i>LOW CLOUD <i style="background:#3a4a78"></i>SHADE (FLAT LIGHT)</div>
   <div data-k="avy" id="avyleg"></div>
   <div data-k="slope" id="slopeleg"><i style="background:#f5dc28"></i>27° <i style="background:#fa8c1e"></i>30° <i style="background:#eb322d"></i>35° <i style="background:#aa5ae6"></i>45°+</div>
   <div data-k="windload" id="loadleg"><i style="background:#9646ff"></i>LOADED <i style="background:#d228ff"></i>SLAB <i style="background:#96e1ff"></i>SCOURED</div>
@@ -426,10 +429,10 @@ function useDay(iso) { // the day's state as the page's own (cards, wind, popups
   ({ Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, MOV, WDIR, MSPD, WINDU, WINDV, SURFU, SURFV, SURF, HAS } = S);
   poolState(S); return S;
 }
-// go: picked by the user (a day button or Alt+key): the selected run closes and the view pans to the day's best run.
+// go: picked by the user (a day button or Alt+key): a selected run stays selected (its card shows the new day, with
+// the day's best runs under it); with none selected, the view pans to the day's best run.
 function setDay(iso, go = false) {
   day = iso; try { localStorage.setItem('ski-map-day', iso); } catch { /* fine */ }
-  if (go) clearRun();
   btns.forEach((b, i) => b.classList.toggle('on', DAYS[i] === iso));
   const d = new Date(iso + 'T12:00:00Z');
   document.getElementById('wd').textContent = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
@@ -437,7 +440,7 @@ function setDay(iso, go = false) {
   if (FORCING) { useDay(iso); refreshTiles(false); bestRun(); prefetchSoon(); window.rankRefresh?.(); }
   popup.remove(); avyRefresh(false);
   if (go) { updateKey(DAY_LAYERS); showConfidence(); } // (the day's layers changed: flash them in the key)
-  const r = go && bestShown?.r;
+  const r = go && !SEL && bestShown?.r;
   if (r) {
     const P = co(r.pts); let w = 180, s = 90, e = -180, n = -90;
     for (const [x, y] of P) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
@@ -802,17 +805,48 @@ function paintCore(job) {
   }
   return px;
 }
-// The low cloud deck for the day (9 am–3 pm): ground inside it greyed out, as thick as the cloud is.
+// The low cloud deck for the day (9 am–3 pm): ground inside it greyed out, as thick as the cloud is. By the slope's
+// aspect (as the runs' light, model.js lightHour): windward faces sit in it more (the deck ~250 m lower there in a
+// 40 km/h wind), lee faces less. And flat light from shade: where the sky is clear enough for shadows, ground the
+// sun doesn't reach (facing away from the low sun, or behind a ridge up to ~3 km off) is tinted blue, by how much of
+// the day (9, 11, 1, 3) it's in shade.
 function cloudCore(job) {
-  const { c, E, N } = job, px = new Uint8ClampedArray(N * N * 4);
+  const { c, E: EP, N, P = 0, sun = [] } = job, px = new Uint8ClampedArray(N * N * 4);
   if (!INC) return px;
+  const NP = N + 2 * P, at = (r, k) => EP[(r + P) * NP + (k + P)];
+  const lat0 = tile2lat(c.y + 0.5, c.z), cell = WORLD * Math.cos(lat0 * D2R) / (N * 2 ** c.z);
+  // Toward each hour's sun: unit steps in the grid (east = +k, north = −r) and the rise per cell the terrain must beat.
+  const S = sun.filter((s) => s.alt > 1).map((s) => ({ dk: Math.sin(s.az * D2R), dr: -Math.cos(s.az * D2R), tan: Math.tan(s.alt * D2R) * cell, sx: Math.cos(s.alt * D2R) * Math.sin(s.az * D2R), sy: Math.cos(s.alt * D2R) * Math.cos(s.az * D2R), sz: Math.sin(s.alt * D2R) }));
+  const STEPS = [1, 2, 3, 5, 8, 12, 18, 27, 40, 60, 90, 135, 200, 256].filter((d) => d <= P);
+  const st = N > 256 ? 2 : 1;
   for (let r = 0; r < N; r++) {
-    const lat = tile2lat(c.y + (r + 0.5) / N, c.z); let W = null, wLon = -999;
+    const lat = tile2lat(c.y + (r + 0.5) / N, c.z); let W = null, wLon = -999, wfrom = 0, wsp = 0;
     for (let k = 0; k < N; k++) {
-      const lon = tile2lon(c.x + (k + 0.5) / N, c.z);
-      if (!W || Math.abs(lon - wLon) > 0.002) { W = gridW(lat, lon); wLon = lon; }
-      const ci = skyAt(W, E[r * N + k] / FT)[0] * gridFade(lat, lon); if (ci < 0.03) continue;
-      const o = (r * N + k) * 4; px[o] = 143; px[o + 1] = 153; px[o + 2] = 168; px[o + 3] = 255 * sstep(0.05, 0.9, ci) * 0.82;
+      const lon = tile2lon(c.x + (k + 0.5) / N, c.z), e = at(r, k);
+      if (!W || Math.abs(lon - wLon) > 0.002) {
+        W = gridW(lat, lon); wLon = lon; wsp = 0;
+        if (WINDU) { const fl = Math.max(0, Math.min(NL - 1.001, (e / FT - L0) / LD)), l = Math.floor(fl); let wu = 0, wv = 0, ww = 0; for (const [p, w] of W) { if (!w) continue; wu += w * WINDU[p * NL + l]; wv += w * WINDV[p * NL + l]; ww += w; } if (ww > 0) { wu /= ww; wv /= ww; wsp = Math.hypot(wu, wv); wfrom = Math.atan2(-wu, -wv); } }
+      }
+      const fade = gridFade(lat, lon); if (fade <= 0.02) continue;
+      // The slope here (over ±st cells): its normal, aspect, angle.
+      const gx = (at(r, Math.min(N - 1 + P, k + st)) - at(r, Math.max(-P, k - st))) / (2 * st * cell), gy = (at(Math.min(N - 1 + P, r + st), k) - at(Math.max(-P, r - st), k)) / (2 * st * cell);
+      const slope = Math.atan(Math.hypot(gx, gy)), aspect = Math.atan2(-gx, gy);
+      let wf = 0; if (wsp > 0 && slope > 0.09) { let d = Math.abs(aspect - wfrom) % (2 * Math.PI); if (d > Math.PI) d = 2 * Math.PI - d; wf = Math.cos(d) * Math.min(1, wsp / 40) * Math.min(1, Math.max(0.3, slope / 0.52)); }
+      const [ci0, shd] = skyAt(W, (e + 250 * wf) / FT), ci = ci0 * fade;
+      // Shade: hours the sun is off this face or behind terrain toward it.
+      let shaded = 0;
+      if (S.length && shd > 0.15) {
+        const nl = Math.hypot(gx, gy, 1), nx = -gx / nl, ny = gy / nl, nz = 1 / nl; // (gy: per row, i.e. southward; north = −gy)
+        for (const s of S) {
+          if (nx * s.sx + ny * s.sy + nz * s.sz < 0.05) { shaded++; continue; }
+          for (const d of STEPS) { const rr = Math.round(r + s.dr * d), kk = Math.round(k + s.dk * d); if (rr < -P || kk < -P || rr >= N + P || kk >= N + P) break; if (at(rr, kk) - e > d * s.tan) { shaded++; break; } }
+        }
+      }
+      const sh = S.length ? shaded / S.length * shd * fade : 0;
+      const ac = sstep(0.05, 0.9, ci) * 0.82, as = sstep(0.1, 1, sh) * 0.5;
+      if (ac < 0.01 && as < 0.01) continue;
+      const o = (r * N + k) * 4;
+      if (ac >= as) { px[o] = 143; px[o + 1] = 153; px[o + 2] = 168; px[o + 3] = 255 * ac; } else { px[o] = 58; px[o + 1] = 74; px[o + 2] = 120; px[o + 3] = 255 * as; }
     }
   }
   return px;
@@ -933,13 +967,13 @@ let jobSeq = 0;
 const pending = new Map();
 try {
   const src = [
-    `let QDAY = null, NEW24 = null, STORM = null, INC = null, SHD = null, HAS = null, MOV = null, WDIR = null, MSPD = null; const STS = new Map(); const SPOTS = ${JSON.stringify(SPOTS)}, NG = ${NG}, G = ${JSON.stringify(G)}, NL = ${NL}, L0 = ${L0}, LD = ${LD}, NB = ${NB}, FT = ${FT}, WORLD = ${WORLD}, D2R = ${D2R};`,
+    `let QDAY = null, NEW24 = null, STORM = null, INC = null, SHD = null, HAS = null, MOV = null, WDIR = null, MSPD = null, WINDU = null, WINDV = null; const STS = new Map(); const SPOTS = ${JSON.stringify(SPOTS)}, NG = ${NG}, G = ${JSON.stringify(G)}, NL = ${NL}, L0 = ${L0}, LD = ${LD}, NB = ${NB}, FT = ${FT}, WORLD = ${WORLD}, D2R = ${D2R};`,
     `const SUN = ${JSON.stringify(SUN)}, GREEN = ${JSON.stringify(GREEN)}, AMBER = ${JSON.stringify(AMBER)};`,
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
     gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
     `onmessage = async (m) => { const d = m.data; if (d.state) { STS.set(d.key, d.state); if (STS.size > 8) STS.delete(STS.keys().next().value); return; }
-       const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; }
+       const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; WINDU = s.WINDU; WINDV = s.WINDV; }
        const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : paintCore(j);
        const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
   ].join('\n');
@@ -955,7 +989,7 @@ try {
 function poolState(S) {
   for (const w of POOL) {
     w.sent ??= []; if (w.sent.includes(S.key)) continue;
-    w.postMessage({ key: S.key, state: { Q: S.Q, N24: S.N24, ST: S.ST, IC: S.IC, SH: S.SH, HAS: S.HAS, MOV: S.MOV, WDIR: S.WDIR, MSPD: S.MSPD } });
+    w.postMessage({ key: S.key, state: { Q: S.Q, N24: S.N24, ST: S.ST, IC: S.IC, SH: S.SH, HAS: S.HAS, MOV: S.MOV, WDIR: S.WDIR, MSPD: S.MSPD, WINDU: S.WINDU, WINDV: S.WINDV } });
     w.sent.push(S.key); if (w.sent.length > 8) w.sent.shift();
   }
 }
@@ -977,10 +1011,10 @@ function pump() {
 }
 function runJob(job, signal, bg = false) {
   if (!POOL.length) { // no workers: here, with the job's day as the page's state for the moment
-    const keep = [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS], S = [...DS.values()].find((x) => x.key === job.sk);
-    if (S) ({ Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, MOV, WDIR, MSPD, HAS } = S);
+    const keep = [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV], S = [...DS.values()].find((x) => x.key === job.sk);
+    if (S) ({ Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV } = S);
     const px = job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : job.kind === 'cloud' ? cloudCore(job) : job.kind === 'load' ? loadCore(job) : paintCore(job);
-    [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS] = keep;
+    [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV] = keep;
     return encode(px, job.N, job.kind === 'grade' ? 'jpeg' : 'png');
   }
   return new Promise((resolve, reject) => { QUEUE.push({ seq: ++jobSeq, job, signal, bg, resolve, reject }); pump(); });
@@ -1126,8 +1160,11 @@ maplibregl.addProtocol('slope', async (p, ac) => {
 // cloud:// the low cloud deck (see cloudCore).
 async function cloudTile(c, iso, ac, bg = false) {
   if (!FORCING) return encode(new Uint8ClampedArray(256 * 256 * 4), 256, 'png');
-  const sk = stateFor(iso).key, t = await elevation(c); gone(ac);
-  return runJob({ kind: 'cloud', sk, c, E: t.E, N: t.N }, ac?.signal, bg);
+  // Padded (ridges up to ~3 km off the tile's edge cast shade into it), and the sun at 9, 11, 1 and 3 that day.
+  const N = c.z < 15 ? 512 : 256, lat0 = tile2lat(c.y + 0.5, c.z), lon0 = tile2lon(c.x + 0.5, c.z), cell = WORLD * Math.cos(lat0 * D2R) / (N * 2 ** c.z);
+  const sun = [9, 11, 13, 15].map((h) => SkiModel.sunPos(`${iso}T${String(h).padStart(2, '0')}:00`, lat0, lon0));
+  const sk = stateFor(iso).key, t = await elevationPad(c, Math.min(256, Math.max(4, Math.round(3000 / cell)))); gone(ac);
+  return runJob({ kind: 'cloud', sk, c, E: t.E, N: t.N, P: t.P, sun }, ac?.signal, bg);
 }
 maplibregl.addProtocol('cloud', (p, ac) => cachedData(p.url, () => cloudTile(tileOf(p.url, 'cloud'), urlDay(p.url), ac)));
 // avy:// avalanche danger by aspect and elevation (see avyCore).
@@ -2206,7 +2243,7 @@ function dayRuns(iso) {
 const RC_MODES = ['off', 'snow', 'score', 'vis'], RC_TAG = { off: 'RC', snow: 'RS', score: 'RQ', vis: 'RV' };
 const RC_NAME = { off: 'RUN COLOURS OFF', snow: 'RUNS BY SNOW QUALITY', score: 'RUNS BY SCORE', vis: 'RUNS BY VISIBILITY' };
 let RUN_COL = (() => { try { const v = localStorage.getItem('ski-run-col'); return RC_MODES.includes(v) ? v : 'off'; } catch { return 'off'; } })();
-let rcDone = null, rcBtn = null; const rcSnow = new Map();
+let rcDone = null, rcBtn = null; const rcSnow = new Map(), rcSet = new Set();
 function runSnowCol(r, s) {
   const W = gridW(s.lat, s.lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING?.[p]; if (!F) return null;
   const key = `${p}|${Math.round(s.zmid / 100)}|${Math.round(r.aspect / 45) % 8}|${Math.round(r.slope / 10)}`; if (rcSnow.has(key)) return rcSnow.get(key);
@@ -2223,7 +2260,9 @@ function colorRuns() {
     if (r.kind !== 'down') return;
     const s = RUN_COL === 'off' ? null : runScore(r, day);
     const c = !s ? null : RUN_COL === 'score' ? (s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : runSnowCol(r, s);
-    if (c) map.setFeatureState({ source: 'routes', id: i }, { c }); else map.removeFeatureState({ source: 'routes', id: i }, 'c');
+    // (Only clear a colour that was set: removeFeatureState on a run with no state breaks MapLibre 4.7's render -
+    // it throws in coalesceChanges on every frame, silently, and the map stays blank.)
+    if (c) { map.setFeatureState({ source: 'routes', id: i }, { c }); rcSet.add(i); } else if (rcSet.has(i)) { map.setFeatureState({ source: 'routes', id: i }, { c: null }); rcSet.delete(i); }
   });
 }
 function setRunCol(v) {
@@ -2257,7 +2296,8 @@ function bestRun() {
 // never paints from another day's), kept until the forecast changes.
 const rankEl = document.createElement('div'); rankEl.id = 'rank'; document.body.append(rankEl);
 draggable(rankEl, '.rh', 'rank');
-let RANK = null, rankBusy = false, rankAllRows = false;
+let RANK = null, rankBusy = false, rankAllRows = false, rankSort = ''; // rankSort: a day to sort by ('' : each run's best day)
+const rankRows = () => { const all = rankSort ? [...RANK.rows].sort((a, b) => (b.q[rankSort] ?? -1) - (a.q[rankSort] ?? -1)) : RANK.rows; return rankAllRows ? all : all.slice(0, 40); };
 async function rankAll() {
   if (!FORCING || rankBusy) return; rankBusy = true;
   const rows = new Map(), g0 = GEN;
@@ -2276,12 +2316,12 @@ function drawRank() {
   if (!rankEl.classList.contains('on')) return;
   const head = `<div class="rh"><span>EVERY RUN · EVERY DAY</span><span class="x" title="Close (K)">×</span></div>`;
   if (!RANK) { rankEl.innerHTML = `${head}<div class="rb">${FORCING ? 'SCORING…' : 'FORECAST LOADING'}</div>`; return; }
-  const list = rankAllRows ? RANK.rows : RANK.rows.slice(0, 40);
-  const dh = DAYS.map((iso) => { const d = new Date(iso + 'T12:00:00Z'); return `<th class="${iso === day ? 'on' : ''}">${d.toLocaleDateString('en-US', { weekday: 'narrow', timeZone: 'UTC' })}<br>${d.getUTCDate()}</th>`; }).join('');
+  const list = rankRows();
+  const dh = DAYS.map((iso) => { const d = new Date(iso + 'T12:00:00Z'); return `<th class="${iso === day ? 'on' : ''}${iso === rankSort ? ' srt' : ''}" data-s="${iso}" title="Sort by this day">${d.toLocaleDateString('en-US', { weekday: 'narrow', timeZone: 'UTC' })}<br>${d.getUTCDate()}${iso === rankSort ? '<br>▾' : ''}</th>`; }).join('');
   const body = list.map((R, k) => `<tr><td class="n">${k + 1}</td><td class="nm" data-k="${k}" title="${R.r.name} · best ${new Date(R.bestDay + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}">${R.r.name.toUpperCase()}</td>${DAYS.map((iso) => {
     const q = R.q[iso]; return q == null ? `<td class="${iso === day ? 'on' : ''}">·</td>` : `<td class="c${iso === day ? ' on' : ''}${iso === R.bestDay ? ' b' : ''}" data-k="${k}" data-d="${iso}" style="color:${qCol(q)}">${Math.round(q * 100)}</td>`;
   }).join('')}</tr>`).join('');
-  rankEl.innerHTML = `${head}<div class="rt"><table><thead><tr><th></th><th></th>${dh}</tr></thead><tbody>${body}</tbody></table></div>
+  rankEl.innerHTML = `${head}<div class="rt"><table><thead><tr><th></th><th class="bst${rankSort ? '' : ' srt'}" data-s="" title="Sort by each run's best day">BEST DAY${rankSort ? '' : ' ▾'}</th>${dh}</tr></thead><tbody>${body}</tbody></table></div>
     ${RANK.rows.length > 40 ? `<div class="rm">${rankAllRows ? 'TOP 40' : `ALL ${RANK.rows.length} RUNS`}</div>` : ''}`;
 }
 async function openRank(v = !rankEl.classList.contains('on')) {
@@ -2292,8 +2332,9 @@ async function openRank(v = !rankEl.classList.contains('on')) {
 rankEl.addEventListener('click', (e) => {
   if (e.target.closest('.x')) { openRank(false); return; }
   if (e.target.closest('.rm')) { rankAllRows = !rankAllRows; drawRank(); return; }
+  const th = e.target.closest('th[data-s]'); if (th) { rankSort = th.dataset.s; drawRank(); return; }
   const c = e.target.closest('[data-k]'); if (!c || !RANK) return;
-  const R = (rankAllRows ? RANK.rows : RANK.rows.slice(0, 40))[+c.dataset.k]; if (!R) return;
+  const R = rankRows()[+c.dataset.k]; if (!R) return;
   setDay(c.dataset.d ?? R.bestDay, true); selectRun(R.r); drawRank();
 });
 window.rankRefresh = () => { if (!rankEl.classList.contains('on')) return; if (RANK && RANK.gen !== GEN && !rankBusy) openRank(true); else drawRank(); };
@@ -2462,6 +2503,15 @@ function stayReasons(iso) {
 // Today's Best Run can be hidden (×) down to a small tab that brings it back; remembered. A selected run always shows.
 let BEST_HIDDEN = (() => { try { return localStorage.getItem('ski-map-best-hidden') === '1'; } catch { return false; } })();
 const hideBest = (v) => { BEST_HIDDEN = v; try { localStorage.setItem('ski-map-best-hidden', v ? '1' : ''); } catch { /* fine */ } showCard(); };
+// Runs listed under a card (the day's 2nd and 3rd; under a selected run, the day's best ones), clickable.
+let ALT_ROWS = [];
+function altRows(list, labels) {
+  ALT_ROWS = list.slice(0, labels.length); if (!ALT_ROWS.length) return '';
+  return `<div class="alts">${ALT_ROWS.map((x, i) => {
+    const q = x.s.q, c = q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD, t = q >= 0.38 ? 'GOOD' : q >= 0.22 ? 'FAIR' : 'POOR';
+    return `<div class="alt" data-i="${i}"><span>${labels[i]}</span><b>${x.r.name.toUpperCase()}</b><em>${Math.round((x.r.zt - x.r.zb) / FT).toLocaleString('en-US')} FT DOWN · ${hm(x.plan.drive)} DRIVE</em><i style="color:${c}">${t} · ${Math.round(q * 100)}</i></div>`;
+  }).join('')}</div>`;
+}
 function showCard() {
   panel.classList.toggle('sel', !!SEL);
   panel.classList.toggle('tab', !SEL && BEST_HIDDEN);
@@ -2472,7 +2522,8 @@ function showCard() {
   if (SEL) {
     const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day);
     const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
-    panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot);
+    const others = bestShown ? [bestShown, ...(bestShown.alts ?? [])].filter((x) => x.r !== r) : [];
+    panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot) + altRows(others, bestShown && bestShown.r !== r ? ["DAY'S BEST", '2ND', '3RD'] : ['2ND', '3RD']);
   } else if (bestShown?.stay) {
     const { r, s } = bestShown, who = bestTitle().replace(/'S BEST RUN$/, '');
     panel.innerHTML = `<div class="bh"><span>${who}</span><span class="x" title="Hide">×</span></div>
@@ -2482,16 +2533,13 @@ function showCard() {
   } else if (bestShown) {
     const { r, plan, s, n, alts } = bestShown;
     panel.innerHTML = card(r, plan, s, bestTitle(), `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)} · ${n} RUNS FIT THE DAY · CLICK TO FLY IT`)
-      + (alts?.length ? `<div class="alts">${alts.map((x, i) => {
-        const q = x.s.q, c = q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD, t = q >= 0.38 ? 'GOOD' : q >= 0.22 ? 'FAIR' : 'POOR';
-        return `<div class="alt" data-i="${i}"><span>${i ? '3RD' : '2ND'}</span><b>${x.r.name.toUpperCase()}</b><em>${Math.round((x.r.zt - x.r.zb) / FT).toLocaleString('en-US')} FT DOWN · ${hm(x.plan.drive)} DRIVE</em><i style="color:${c}">${t} · ${Math.round(q * 100)}</i></div>`;
-      }).join('')}</div>` : '');
+      + altRows(alts ?? [], ['2ND', '3RD']);
   } else if (QDAY) {
     panel.innerHTML = `<div class="bh"><span>${bestTitle()}</span><span class="x" title="Hide">×</span></div><div class="bn" style="font-size:15px">No run fits a 4 AM – 8 PM day this date</div>`;
   } else { panel.style.display = 'none'; return; }
   panel.style.display = 'block';
   panel.querySelector('.x')?.addEventListener('click', (e) => { e.stopPropagation(); if (SEL) clearRun(); else hideBest(true); });
-  panel.querySelectorAll('.alt').forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); const x = bestShown?.alts?.[+el.dataset.i]; if (x) selectRun(x.r); }));
+  panel.querySelectorAll('.alt').forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); const x = ALT_ROWS[+el.dataset.i]; if (x) selectRun(x.r); }));
 }
 panel.onclick = () => { if (!SEL && BEST_HIDDEN) { hideBest(false); return; } const r = SEL ?? bestShown?.r; if (r) selectRun(r); };
 
