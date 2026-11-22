@@ -4140,17 +4140,26 @@ function dsDraw() {
   if (DSET.hidden) {
     const parts = [L, Wd, Nd].filter(Boolean), pct = parts.reduce((a, p) => a + p.pct, 0) / parts.length, left = Math.max(...parts.map((p) => (isFinite(p.left) ? p.left : 0)));
     dsEl.className = 'chip'; dsEl.title = 'Map data: show progress'; dsEl.textContent = pct >= 1 ? 'MAP DATA READY' : `MAP DATA ${Math.round(pct * 100)}%${left ? ` · ${fmtLeft(left).replace(' left', '')}` : ''}`;
-    dsEl.onclick = () => { DSET.hidden = false; dsDraw(); }; return;
+    return;
   }
-  dsEl.className = ''; dsEl.onclick = null;
+  dsEl.className = '';
   const row = (name, P, p, unit, note) => !P ? '' : `<div class="row"><b>${name}</b><div class="bar"><i style="width:${(p.pct * 100).toFixed(1)}%"></i></div><span class="k">${note ?? `${P.done.toLocaleString('en-US')} of ${P.total.toLocaleString('en-US')} ${unit}${P.fail ? ` · ${P.fail} failed (retried next start)` : ''}${p.pct >= 1 ? ' · done' : P.work >= 2 ? ` · ${fmtLeft(p.left)}` : ' · working out the time…'}`}</span></div>`;
   const done = (!DSET.lidar || DSET.lidar.done >= DSET.lidar.total) && (!DSET.naip || DSET.naip.done >= DSET.naip.total) && (!DSET.wind || DSET.wind.done >= DSET.wind.total || DSET.wind.off);
   dsEl.innerHTML = `<h3>MAP DATA</h3>${row('LIDAR CLOSE-UPS', DSET.lidar, L, 'tiles')}${row('AERIAL IMAGERY · NAIP', DSET.naip, Nd, 'tiles')}${row('WIND GRIDS · WINDNINJA', DSET.wind, Wd, 'runs', DSET.wind?.off ? 'WindNinja isn\'t installed: the map uses its own wind solver.' : null)}
     <div class="nav">${done ? '<button data-a="close">CLOSE</button>' : '<button data-a="stop">STOP</button><button data-a="hide">HIDE</button>'}</div>`;
-  dsEl.querySelector('[data-a=hide]')?.addEventListener('click', () => { DSET.hidden = true; dsDraw(); });
-  dsEl.querySelector('[data-a=stop]')?.addEventListener('click', () => { DSET.stop = true; DSET.lidar = DSET.wind = DSET.naip = null; dsDraw(); });
-  dsEl.querySelector('[data-a=close]')?.addEventListener('click', () => { DSET.lidar = DSET.wind = DSET.naip = null; dsDraw(); });
 }
+// One handler for the panel's buttons and the chip, on press: the panel redraws every second (a click could start on
+// one button and end on its replacement), and a click on HIDE used to reach the panel as a click on the new chip and
+// open it again straight away.
+dsEl.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return; e.stopPropagation();
+  if (dsEl.classList.contains('chip')) { DSET.hidden = false; dsDraw(); return; }
+  const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return; e.preventDefault();
+  if (a === 'hide') DSET.hidden = true;
+  else if (a === 'stop') { DSET.stop = true; DSET.lidar = DSET.wind = DSET.naip = null; }
+  else if (a === 'close') DSET.lidar = DSET.wind = DSET.naip = null;
+  dsDraw();
+});
 async function dataSetup() {
   const inv = window.__TAURI__?.core?.invoke; if (!inv || DSET.running || !FORCING) return; DSET.running = true; DSET.stop = false;
   const save = (rel, bytes) => inv('save_data', bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { headers: { 'x-path': rel } });
