@@ -3780,7 +3780,9 @@ async function dataSetup() {
   const inv = window.__TAURI__?.core?.invoke; if (!inv || DSET.running || !FORCING) return; DSET.running = true; DSET.stop = false;
   const save = (rel, bytes) => inv('save_data', bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), { headers: { 'x-path': rel } });
   // ---- Lidar: the tiles wanted, grouped under their zoom-14 blocks, less what's saved.
-  const have = new Set(await inv('list_data', { prefix: 'lidar' }).catch(() => []));
+  // (An app without the data commands - an older build running newer published pages - does nothing: it couldn't save.)
+  const listed = await inv('list_data', { prefix: 'lidar' }).catch(() => null); if (!listed) { DSET.running = false; return; }
+  const have = new Set(listed);
   const tx = (lon, z) => (lon + 180) / 360 * 2 ** z, ty = (lat, z) => { const s = Math.sin(lat * D2R); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * 2 ** z; };
   const pts = [];
   for (const r of ROUTES) for (let i = 0; i < r.pts.length; i += 2) {
