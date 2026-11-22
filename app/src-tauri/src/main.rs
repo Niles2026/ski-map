@@ -302,7 +302,48 @@ fn save_data(request: tauri::ipc::Request<'_>) -> Result<(), String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("expected raw bytes".into()) };
     let f = data_dir()?.join(&rel); std::fs::create_dir_all(f.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
     let tmp = f.with_extension(format!("{}.tmp", f.extension().and_then(|e| e.to_str()).unwrap_or("")));
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?; std::fs::rename(&tmp, &f).map_err(|e| e.to_string())
+    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?; std::fs::rename(&tmp, &f).map_err(|e| e.to_string())?;
+    if rel.starts_with("lidar/") { if request.headers().get("x-pulled").is_some() { pulled_touch(&rel); } else { with_pulled(|m, ch| { if m.remove(&rel).is_some() { *ch = true; } }); } } // (a tile near a run: never pared back)
+    Ok(())
+}
+
+// ---------- Lidar fetched while browsing (map.html's dem tiles, saved with x-pulled): kept, each with the day it was
+// last used (lidar-pulled.json in the data folder, {path: day}). While the app goes unused - no map window in front for
+// 7 days or more - the least recently used tenth of them is deleted each day, so the space comes back slowly; using the
+// map stops it. (The tiles round the runs, fetched by the start-up data setup, aren't touched: they'd only come back.)
+const PRUNE_IDLE_DAYS: u64 = 7;
+static PULLED: std::sync::Mutex<Option<(std::collections::HashMap<String, u64>, bool)>> = std::sync::Mutex::new(None); // (paths -> day, changed)
+fn today_n() -> u64 { now_ms() / 86_400_000 }
+fn pulled_file() -> Option<std::path::PathBuf> { data_dir().ok().map(|d| d.join("lidar-pulled.json")) }
+fn with_pulled<T>(f: impl FnOnce(&mut std::collections::HashMap<String, u64>, &mut bool) -> T) -> T {
+    let mut g = PULLED.lock().unwrap_or_else(|e| e.into_inner());
+    let (m, ch) = g.get_or_insert_with(|| (pulled_file().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(), false));
+    f(m, ch)
+}
+fn pulled_touch(rel: &str) { let d = today_n(); with_pulled(|m, ch| { if m.get(rel) != Some(&d) { m.insert(rel.to_string(), d); *ch = true; } }); }
+fn pulled_used(rel: &str) { let d = today_n(); with_pulled(|m, ch| { if let Some(v) = m.get_mut(rel) { if *v != d { *v = d; *ch = true; } } }); }
+fn pulled_save() { with_pulled(|m, ch| { if *ch { if let (Some(p), Ok(b)) = (pulled_file(), serde_json::to_vec(m)) { let _ = std::fs::write(p, b); } *ch = false; } }); }
+/// The day the map was last in front of you (config folder's last-used).
+fn mark_used(app: &tauri::AppHandle) { if let Ok(d) = app.path().app_config_dir() { let _ = std::fs::create_dir_all(&d); let _ = std::fs::write(d.join("last-used"), today_n().to_string()); } }
+fn prune_runner(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(600));
+        pulled_save();
+        let Ok(cfg) = app.path().app_config_dir() else { continue };
+        let read = |f: &str| std::fs::read_to_string(cfg.join(f)).ok().and_then(|s| s.trim().parse::<u64>().ok());
+        let today = today_n(); let used = read("last-used").unwrap_or(today);
+        if today.saturating_sub(used) < PRUNE_IDLE_DAYS || read("last-prune") == Some(today) { continue; }
+        let _ = std::fs::write(cfg.join("last-prune"), today.to_string());
+        let Ok(base) = data_dir() else { continue };
+        let gone: Vec<String> = with_pulled(|m, ch| {
+            let mut v: Vec<(String, u64)> = m.iter().map(|(k, d)| (k.clone(), *d)).collect(); v.sort_by_key(|x| x.1);
+            let n = (v.len() + 9) / 10; let out: Vec<String> = v.into_iter().take(n).map(|x| x.0).collect();
+            for k in &out { m.remove(k); } if !out.is_empty() { *ch = true; } out
+        });
+        let mut freed = 0u64; for k in &gone { let f = base.join(k); freed += std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0); let _ = std::fs::remove_file(f); }
+        pulled_save();
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(cfg.join("mb-morning.log")) { use std::io::Write; let _ = writeln!(f, "{} ms: unused {} days: {} browsed lidar tiles removed ({:.1} MB)", now_ms(), today - used, gone.len(), freed as f64 / 1048576.0); }
+    });
 }
 /// What's already there under lidar/ or wind/ (relative paths, '/'), so the setup only does what's missing.
 #[tauri::command]
@@ -375,6 +416,7 @@ fn main() {
         .on_window_event(|window, event| {
             // The meteogram window getting focus during or after a morning run: you're using it (it stays open).
             if window.label() == "meteogram" && matches!(event, tauri::WindowEvent::Focused(true)) { MB_TOUCHED.store(true, Ordering::SeqCst); }
+            if window.label() == "ski-map" && matches!(event, tauri::WindowEvent::Focused(true)) { mark_used(window.app_handle()); } // (in use: no paring back)
             if window.label() == "ski-map" && matches!(event, tauri::WindowEvent::Destroyed) {
                 if let Ok(dir) = window.app_handle().path().app_config_dir() { let _ = std::fs::remove_file(dir.join("map-open")); }
             }
@@ -391,6 +433,7 @@ fn main() {
             let key = if path.starts_with("wind/") || path == "meteoblue/captures.json" { path.clone() } else { format!("lidar/{path}") };
             let file = std::env::var("USERPROFILE").ok().filter(|_| safe).map(|h| std::path::PathBuf::from(h).join("Ski map data").join(&key));
             // (the folder first; else what's packed in the exe)
+            if safe && key.starts_with("lidar/") { pulled_used(&key); } // (a browsed tile in use: kept longer)
             match file.and_then(|f| std::fs::read(f).ok()).or_else(|| if safe { pack_read(&key) } else { None }) {
                 Some(bytes) => res.status(200).header("Content-Type", if path.ends_with(".png") { "image/png" } else if path.ends_with(".json") { "application/json" } else { "application/octet-stream" }).body(bytes).unwrap(),
                 None => res.status(404).body(Vec::new()).unwrap(),
@@ -398,6 +441,7 @@ fn main() {
         })
         .setup(|app| {
             morning_runner(app.handle().clone());
+            prune_runner(app.handle().clone());
             if std::env::var("MAP_PREP_NOW").is_ok() { let h = app.handle().clone(); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(3)); prep_map(&h); }); }
 
             // The map at start: always, unless started with Windows into the tray (--tray), and then only if it was
@@ -449,5 +493,5 @@ fn main() {
         .build(ctx)
         .expect("error while starting Ski Map");
     // Closing the map leaves the app in the tray (for the morning meteoblue update); Quit ends it.
-    app.run(|_, ev| { if let tauri::RunEvent::ExitRequested { code: None, api, .. } = ev { api.prevent_exit(); } });
+    app.run(|_, ev| { if let tauri::RunEvent::ExitRequested { code: None, api, .. } = ev { api.prevent_exit(); } else if let tauri::RunEvent::Exit = ev { pulled_save(); } });
 }
