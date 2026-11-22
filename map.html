@@ -2314,6 +2314,7 @@ function solvedAt(lat, lon) { // the solved wind (km/h toward east, north) at a 
 // solved field (WindNinja where it has run, else the layer solve; with the lee rotors and tumbling) where it covers,
 // else WindNinja, else the forecast surface wind (~25 km grain: it fades out from zoom 11.5 to 13).
 const TRAIL = 11; // points kept behind each streak
+const EDDIES = []; let EDDY_SIGN = 1; // eddies shed in the lee pockets (windFrame)
 function buildWindField() { // (now only the canvas size; the field lives on the ground)
   windFieldDirty = false;
   const w = map.getCanvas().clientWidth, h = map.getCanvas().clientHeight, dpr = devicePixelRatio || 1;
@@ -2374,7 +2375,7 @@ function seedPart(p, w, h, first = false) {
     Object.assign(p, { lng: ll.lng, lat: ll.lat, el, tr: [[ll.lng, ll.lat, el]], ok: true });
     p.life = 90 + Math.random() * 120; p.age = first ? Math.random() * p.life : 0;
     p.snow = Math.random() < 0.8 * sstep(0.2, 2.5, snowMovedAt(ll.lng, ll.lat, el));
-    p.dep = false; p.zmax = el; p.sp0 = Math.hypot(f.u, f.v); p.ph = Math.random() * 6.3; p.drop = 15 + Math.random() * 30; p.sw = 0; p.swT = 0; p.n = 0; p.hx = null; p.hy = null; p.sep = false; p.ptb = null; p.lastSp = null;
+    p.dep = false; p.zmax = el; p.sp0 = Math.hypot(f.u, f.v); p.ph = Math.random() * 6.3; p.drop = 15 + Math.random() * 30; p.sw = 0; p.swT = 0; p.n = 0; p.hx = null; p.hy = null; p.sep = false; p.ptb = null; p.lastSp = null; p.eddy = false;
     return p;
   }
   p.age = 0; p.life = 20; return p; // (none found: try again in a bit)
@@ -2403,25 +2404,81 @@ function windFrame() {
     }
   };
   const now = performance.now();
+  // Eddies: in separated lee pockets the flow rolls up into vortices that spin and drift away downstream (as behind a
+  // stalled wing, or the vortex street off an island peak). A few live at a time, spawned at random strongly tumbling
+  // spots in view (alternating spin), 60–180 m across, drifting at ~a third of the wind there, gone after 3–6 s.
+  if (WSOL?.T && EDDIES.length < 14 && map.getZoom() > 12.5) {
+    const S = WSOL;
+    for (let k = 0; k < 4; k++) {
+      const i = 1 + Math.floor(Math.random() * (S.n - 2)), j = 1 + Math.floor(Math.random() * (S.n - 2)), o = j * S.n + i; if (S.T[o] < 0.35) continue;
+      const lat = S.lat0 + (j + 0.5) / S.n * (S.lat1 - S.lat0), lng = S.lon0 + (i + 0.5) / S.n * (S.lon1 - S.lon0), el = groundAt(lng, lat); if (el == null) continue;
+      const s = screenAt(lng, lat, el * exg + 10); if (!s || s[0] < 0 || s[1] < 0 || s[0] > w || s[1] > h) continue;
+      // drift: downstream - the wind over the pocket (its mean direction nearby, not the reversed rotor at the ground)
+      let du = 0, dv = 0; for (let b = -3; b <= 3; b++) for (let a2 = -3; a2 <= 3; a2++) { const q = clamp(j + b, 0, S.n - 1) * S.n + clamp(i + a2, 0, S.n - 1); if (S.T[q] < 0.1) { du += S.U[q]; dv += S.V[q]; } }
+      const dl = Math.hypot(du, dv) || 1, e = { lng, lat, R: 60 + Math.random() * 120, spin: (EDDY_SIGN = -EDDY_SIGN), born: now, life: 3000 + Math.random() * 3000, du: du / dl, dv: dv / dl, ds: 0.35 };
+      EDDIES.push(e);
+      // a ring of streaks around it, so its spiral shows
+      for (let q = 0, done = 0; q < windParts.length && done < 14; q++) {
+        const p = windParts[(q * 37 + Math.floor(now)) % windParts.length]; if (p.snow || p.sep) continue;
+        const ang = Math.random() * 6.3, r = e.R * (0.4 + 0.7 * Math.random()), kx = 111320 * Math.cos(lat * D2R);
+        const pl = lng + Math.cos(ang) * r / kx, pa = lat + Math.sin(ang) * r / 110540, pe = groundAt(pl, pa); if (pe == null) continue;
+        Object.assign(p, { lng: pl, lat: pa, el: pe, tr: [[pl, pa, pe]], ok: true, age: 0, life: 150 + Math.random() * 90, hx: null, hy: null, ptb: 1, sep: false, eddy: true }); done++;
+      }
+      break;
+    }
+  }
+  // Keep ~40 streaks inside the bubbles near the ground (few wander in by chance), so the recirculation shows: each
+  // runs back up the reverse flow, then loops (windFrame below).
+  if (WSOL?.T && map.getZoom() > 12.5 && windParts.filter((p) => p.ok && !p.sep && (p.ptb ?? 0) > 0.3).length < 40) {
+    const S = WSOL;
+    for (let k = 0; k < 6; k++) {
+      const i = Math.floor(Math.random() * S.n), j = Math.floor(Math.random() * S.n); if (S.T[j * S.n + i] < 0.4) continue;
+      const lat = S.lat0 + (j + 0.5) / S.n * (S.lat1 - S.lat0), lng = S.lon0 + (i + 0.5) / S.n * (S.lon1 - S.lon0), el = groundAt(lng, lat); if (el == null) continue;
+      const s = screenAt(lng, lat, el * exg + 10); if (!s || s[0] < 0 || s[1] < 0 || s[0] > w || s[1] > h) continue;
+      const p = windParts[Math.floor(Math.random() * windParts.length)]; if (!p || p.snow || p.sep || p.eddy) continue;
+      Object.assign(p, { lng, lat, el, tr: [[lng, lat, el]], ok: true, age: 0, life: 200 + Math.random() * 100, hx: null, hy: null, ptb: 1, sep: false }); break;
+    }
+  }
+  for (let k = EDDIES.length - 1; k >= 0; k--) { const e = EDDIES[k]; if (now - e.born > e.life) { EDDIES.splice(k, 1); continue; } const kx = 111320 * Math.cos(e.lat * D2R), m = e.ds * 1.4 * mpp; e.lng += e.du * m / kx; e.lat += e.dv * m / 110540; }
+  // The swirl an eddy adds at a place (m this frame, east/north): a vortex - strongest at its edge, calm at the centre,
+  // fading beyond (Lamb–Oseen-like), one turn in ~2.5 s at its edge.
+  const swirl = (lng, lat) => {
+    let sx = 0, sy = 0, wt = 0;
+    for (const e of EDDIES) {
+      const kx = 111320 * Math.cos(e.lat * D2R), rx = (lng - e.lng) * kx, ry = (lat - e.lat) * 110540, r = Math.hypot(rx, ry); if (r > e.R * 2.2 || r < 1) continue;
+      const age = (now - e.born) / e.life, grow = sstep(0, 0.15, age) * (1 - sstep(0.7, 1, age)); // (spins up, then dies)
+      const v = grow * (2 * Math.PI * e.R / 150) * (e.R / r) * (1 - Math.exp(-((r / e.R) ** 2) * 1.26)); // m per frame
+      sx += -ry / r * v * e.spin; sy += rx / r * v * e.spin; wt = Math.max(wt, grow * Math.exp(-((r / (e.R * 1.6)) ** 2)));
+    }
+    return [sx, sy, wt];
+  };
   for (const p of windParts) {
     if (!p.ok || p.age++ > p.life) { seedPart(p, w, h); continue; }
-    // Separated: past the crest the flow has left the slope. The streak goes on straight at the crest's height - out
-    // over the lee, the ground dropping away beneath it - and fades out within 2 s (it ends where the ground rises to it).
+    // A separation bubble in the lee (as in the textbook picture):
+    //  - outer flow ('over'): from the crest it follows the dividing streamline - out level, then arcing down over the
+    //    bubble to the reattachment point on the slope (where the pocket ends) - and carries on downstream, attached;
+    //  - inner flow ('loop'): inside the bubble, the reverse flow runs back up along the ground to the separation point,
+    //    lifts there, returns downstream at about half the bubble's height under the dividing streamline, then drops
+    //    back to the ground and runs back up again: the recirculation.
     if (p.sep) {
-      // A rotor, as a loop: out level from the crest (~0.5 s), sinking onto the lee slope where the flow reattaches,
-      // then turned back and running up along the ground toward the crest - the curl - until it fades at 2 s.
-      const tS = now - p.sepT; if (tS > 2000) { seedPart(p, w, h); continue; }
-      const kx = 111320 * Math.cos(p.lat * D2R), ge = groundAt(p.lng, p.lat) ?? p.z;
-      let m = (0.45 + 1.1 * Math.sqrt(p.sepSp / 40)) * 1.4 * mpp;
-      if (!p.back) {
-        p.z = p.zsep - (p.zsep - ge) * sstep(450, 1100, tS); // (level, then down to the slope)
-        if (tS > 450 && p.z - ge < 15) { p.back = true; p.hx = -p.hx; p.hy = -p.hy; } // reattached: the return flow
-      } else { p.z = ge; m *= 0.6; }
-      if (!p.back && ge > p.z + 5) { seedPart(p, w, h); continue; } // (rising ground met it)
+      const tS = now - p.sepT, kx = 111320 * Math.cos(p.lat * D2R), ge = groundAt(p.lng, p.lat) ?? p.z;
+      if (tS > 3500) { seedPart(p, w, h); continue; }
+      let m = (0.45 + 1.1 * Math.sqrt(p.sepSp / 40)) * 1.4 * mpp, done = false;
+      if (p.mode === 'over') {
+        const inPocket = (solvedAt(p.lat, p.lng)?.[2] ?? 0) > 0.1;
+        p.z = Math.max(ge + 12, p.zsep - (p.zsep - ge) * sstep(250, 1500, tS)); // (level, then arcing down)
+        if (!inPocket && p.z - ge < 25) done = true; // reattached past the pocket: on downstream, attached
+      } else { // 'loop'
+        m *= 0.55;
+        p.z = ge + (p.zsep - ge) * 0.5 * sstep(0, 300, tS) * (1 - sstep(900, 1400, tS)); // (up, along, back down)
+        if (tS > 1400) { done = true; p.hx = -p.hx; p.hy = -p.hy; } // on the ground again: back up the slope
+      }
+      if (done) { p.sep = false; p.el = ge; p.ptb = p.mode === 'loop' ? 1 : 0; continue; }
+      if (ge > p.z + 5) { seedPart(p, w, h); continue; } // (rising ground met it)
       p.lng += p.hx * m / kx; p.lat += p.hy * m / 110540;
-      p.tr.push([p.lng, p.lat, p.z]); if (p.tr.length > TRAIL + 4) p.tr.shift();
+      p.tr.push([p.lng, p.lat, p.z]); if (p.tr.length > TRAIL + 6) p.tr.shift();
       const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
-      addTrail(p, p.sepSp, (0.42 + 0.45 * sstep(5, 60, p.sepSp)) * (1 - tS / 2000));
+      addTrail(p, p.sepSp * (p.mode === 'loop' ? 0.5 : 1), (0.42 + 0.45 * sstep(5, 60, p.sepSp)) * (1 - sstep(2800, 3500, tS)));
       continue;
     }
     const f = windWorld(p.lng, p.lat, p.el); if (!f) { seedPart(p, w, h); continue; }
@@ -2435,8 +2492,9 @@ function windFrame() {
     if (p.hx != null && !p.snow) {
       const dot = dx * p.hx + dy * p.hy;
       // (crossing into the pocket: its edge, where the tumble rises past 0.1)
-      if ((f.tb > 0.1 && !wasIn) || (dot < -0.3 && !wasIn)) { p.sep = true; p.back = false; p.sepT = now; p.sepSp = Math.max(sp, p.lastSp ?? sp); p.zsep = p.el; p.z = p.el; continue; }
-      if (dot < -0.3) { seedPart(p, w, h); continue; }
+      if ((f.tb > 0.1 && !wasIn) || (dot < -0.3 && !wasIn)) { p.sep = true; p.mode = 'over'; p.sepT = now; p.sepSp = Math.max(sp, p.lastSp ?? sp); p.zsep = p.el; p.z = p.el; continue; }
+      // a reverse-flow streak reaching the separation point (meeting the flow over the crest): it lifts and loops
+      if (dot < -0.3) { p.sep = true; p.mode = 'loop'; p.sepT = now; p.sepSp = Math.max(sp, p.lastSp ?? sp); p.zsep = p.el + 60; p.z = p.el; p.hx = -p.hx; p.hy = -p.hy; continue; }
       if (!tumbling) { const ang = Math.atan2(p.hx * dy - p.hy * dx, dot), lim = clamp(ang, -0.3, 0.3), cs = Math.cos(lim), sn = Math.sin(lim); [dx, dy] = [p.hx * cs - p.hy * sn, p.hx * sn + p.hy * cs]; }
     } else if (p.hx != null && dx * p.hx + dy * p.hy < -0.3) { seedPart(p, w, h); continue; } // (drifting snow: it settles; just ends)
     p.hx = dx; p.hy = dy; p.lastSp = sp;
@@ -2463,9 +2521,12 @@ function windFrame() {
       m *= p.dep ? 0.12 : 0.9; wob = Math.sin(p.age * 0.8 + p.ph) * 0.35 * mpp * 1.4; if (p.dep) p.age += 1;
     }
     const kx = 111320 * Math.cos(p.lat * D2R);
-    p.lng += (dx * m - dy * wob) / kx; p.lat += (dy * m + dx * wob) / 110540;
+    // Near an eddy: its swirl added (the streak's own flow giving way to it toward the eddy), so it spirals round.
+    const [ex, ey, ew] = EDDIES.length ? swirl(p.lng, p.lat) : [0, 0, 0];
+    p.lng += ((dx * m - dy * wob) * (1 - 0.8 * ew) + ex) / kx; p.lat += ((dy * m + dx * wob) * (1 - 0.8 * ew) + ey) / 110540;
+    if (ew > 0.2) p.eddy = true;
     p.n++; const ge = groundAt(p.lng, p.lat); if (ge != null) p.el = ge; // (on the ground every step; kept where the terrain isn't loaded)
-    p.tr.push([p.lng, p.lat, p.el]); if (p.tr.length > (p.snow && p.dep ? 2 : TRAIL)) p.tr.shift();
+    p.tr.push([p.lng, p.lat, p.el]); if (p.tr.length > (p.snow && p.dep ? 2 : p.eddy ? TRAIL * 3 : TRAIL)) p.tr.shift(); // (in an eddy, a longer trail: its spiral shows)
     // Draw: the trail, brightest at the head; off screen or behind the camera, it starts again elsewhere.
     const a = (0.42 + 0.45 * sstep(5, 60, sp)) * Math.sin(Math.PI * clamp(p.age / p.life, 0, 1)) * f.show * sstep(0, 1, gridFade(p.lat, p.lng));
     const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
