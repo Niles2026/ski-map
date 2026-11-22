@@ -671,9 +671,20 @@ async function snowDepth(c, n = 256) { // inches, n×n over the tile; null if NO
 }
 // Snow cover along a run: today's NOHRSC depth (the same terrain-fitted areas the snow layer uses, one request per
 // ~50 km area, shared with the map tiles), sampled every ~200 m down the run at its height there (heights between the
-// run's top and bottom by distance). Covered: ≥ 20″. Kept per run for the session.
+// run's top and bottom by distance). Covered: deep enough for the ground under it (NEED_IN: grass and meadow 10″, a
+// glacier 6″, forest floor 24″, brush 30″, rock and talus 36″; the run's ground every 50 m from ESA WorldCover,
+// routefacts.mjs), 20″ where it isn't known. Kept per run for the session.
 const COVER = new Map(); // run -> { cov (share of the length covered), top (covered share from the top down), base (in at the bottom) } | 'pending'
-const SKIABLE_IN = 20;
+const SKIABLE_IN = 20, NEED_IN = { G: 10, I: 6, T: 24, S: 30, R: 36, B: 8, W: 20 };
+// The depth each of n samples down a run needs (by the ground under it).
+const needOf = (r, n) => Array.from({ length: n }, (_, k) => (r.gnd ? NEED_IN[r.gnd[Math.round(k / Math.max(1, n - 1) * (r.gnd.length - 1))]] ?? SKIABLE_IN : SKIABLE_IN));
+const GROUND = { G: 'MEADOW', I: 'GLACIER', T: 'FOREST', S: 'BRUSH', R: 'ROCK', B: 'ROAD', W: 'WATER' };
+// The run's main ground (one or two kinds, a fifth of it or more) and the depth each needs: "ROCK 36″ · MEADOW 10″".
+function groundTxt(r) {
+  if (!r.gnd) return `≥${SKIABLE_IN}″`; const n = {}; for (const ch of r.gnd) n[ch] = (n[ch] ?? 0) + 1;
+  return Object.entries(n).sort((a, b) => b[1] - a[1]).filter(([, c], i) => i === 0 || c >= r.gnd.length / 5).slice(0, 2).map(([ch]) => `${GROUND[ch] ?? ch} ${NEED_IN[ch] ?? SKIABLE_IN}″`).join(' · ');
+}
+const coverStats = (D, N) => { const ok = D.map((d, k) => d >= N[k]); let top = 0; while (top < D.length && ok[top]) top++; return { cov: ok.filter(Boolean).length / D.length, top: top / D.length, base: D[D.length - 1], D, N }; };
 function coverOf(r) { // the run's cover now, or null while it loads (asks for it once)
   const c = COVER.get(r); if (c === 'pending') return null; if (c?.none) { if (Date.now() - c.at < 600e3) return null; } else if (c) return c;
   COVER.set(r, 'pending');
@@ -696,8 +707,7 @@ function coverOf(r) { // the run's cover now, or null while it loads (asks for i
     });
   })), Promise.all(S.map((s) => exposureAt(s.lat, s.lon).catch(() => 0)))]).then(([D, X]) => {
     if (D.some((d) => d == null)) { COVER.set(r, { none: true, at: Date.now() }); return; } // no NOAA data there: no judgment (asked again in 10 min, not on every re-pick)
-    const cov = D.filter((d) => d >= SKIABLE_IN).length / D.length; let top = 0; while (top < D.length && D[top] >= SKIABLE_IN) top++;
-    COVER.set(r, { cov, top: top / D.length, base: D[D.length - 1], D, X });
+    COVER.set(r, { ...coverStats(D, needOf(r, D.length)), X });
     clearTimeout(coverT); coverT = setTimeout(() => { bestRun(); }, 400); // (re-pick once a batch is in)
   }, () => COVER.set(r, { none: true, at: Date.now() }));
   return null;
@@ -753,8 +763,7 @@ function coverOn(r, iso, s) {
     let d = d0; for (let h = 0, e = i2 - w.i1; h < e; h++) d = Math.max(0, d + w.add[h] - w.loss[h]);
     return d;
   });
-  const cov = D.filter((d) => d >= SKIABLE_IN).length / D.length; let top = 0; while (top < D.length && D[top] >= SKIABLE_IN) top++;
-  return { cov, top: top / D.length, base: D[D.length - 1], D };
+  return coverStats(D, c.N ?? needOf(r, D.length));
 }
 // How much the cover lets you ski it: fully covered 1; under half covered falls fast toward 0.
 const coverFactor = (c) => (!c ? 1 : c.cov >= 0.9 ? 1 : c.cov >= 0.5 ? 0.45 + 0.55 * (c.cov - 0.5) / 0.4 : 0.45 * (c.cov / 0.5) ** 2);
@@ -2225,7 +2234,7 @@ function card(r, plan, s, head, foot) {
         const endFt = n > 1 ? Math.round((r.zt + (r.zb - r.zt) * k / (n - 1)) / FT / 100) * 100 : null, bareMi = (r.len ?? 0) * 0.6214 * (1 - c.top);
         const ends = endFt != null ? `SKIABLE TO ~${endFt.toLocaleString('en-US')} FT${bareMi >= 0.1 ? ` · LAST ${bareMi.toFixed(1)} MI BARE` : ''}` : `TOP ${Math.round(c.top * 100)}%`;
         const txt = c.cov >= 0.9 ? `FULL · ${base}` : c.cov < 0.1 ? 'BARE' : c.top >= c.cov - 0.05 && c.top >= 0.2 ? ends : c.cov >= 0.5 ? `PATCHY · ${Math.round(c.cov * 100)}% · ${base}` : `THIN · ${Math.round(c.cov * 100)}%`;
-        return stat('SNOW COVER (≥20″)', txt, c.cov >= 0.9 ? GOOD : c.cov >= 0.5 ? OKC : BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
+        return stat(`SNOW COVER · ${groundTxt(r)}`, txt, c.cov >= 0.9 ? GOOD : c.cov >= 0.5 ? OKC : BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
       ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
       ${stat('SLR', b ? `${b.slr}:1` : '–', b ? (b.slr >= 12 ? GOOD : b.slr >= 9 ? OKC : BAD) : DIM)}
@@ -3651,6 +3660,124 @@ async function skiDemo() {
   window.__demoStep = 'done';
 }window.skiDemo = skiDemo;
 window.__TAURI__?.event?.listen('ski-demo', () => skiDemo());
+
+// ---------- Under the hood: a step-through of how the forecast is worked out, each step on the map with the day's
+// own numbers - the skyline and the sun (light), wind over the terrain (lee separation), cloud by aspect, the snow
+// ratio hour by hour, and the weather stations correcting the forecast. Offered once on first open; the UH button in
+// the layer strip opens it again.
+const uthEl = document.createElement('div'); uthEl.id = 'uth'; document.body.append(uthEl);
+{ const st = document.createElement('style'); st.textContent = `
+  #uth { position: absolute; left: 28px; bottom: 54px; z-index: 8; width: 430px; max-width: calc(100vw - 56px); background: #0b1018f2; border: 1px solid #222d3d; border-radius: 10px; padding: 12px 14px 10px; color: #e8eef8; font: 400 12px/1.45 Inter, sans-serif; box-shadow: 0 8px 30px #000a; display: none; }
+  #uth .uh { display: flex; justify-content: space-between; align-items: baseline; font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; }
+  #uth h3 { margin: 4px 0 6px; font: 600 15px Inter, sans-serif; letter-spacing: 1px; color: #fff; }
+  #uth .ux { cursor: pointer; padding: 0 4px; font-size: 14px; }
+  #uth .nav { display: flex; justify-content: space-between; margin-top: 8px; }
+  #uth .nav button { background: #18212f; border: 1px solid #2c394d; color: #e8eef8; border-radius: 6px; padding: 4px 12px; font: 600 10px Inter, sans-serif; letter-spacing: 1.5px; cursor: pointer; }
+  #uth .nav button:disabled { opacity: .35; cursor: default; }
+  #uth table { border-collapse: collapse; width: 100%; font-size: 11px; } #uth td, #uth th { padding: 1px 4px; text-align: right; } #uth th { color: #8e9db2; font-weight: 600; } #uth td:first-child, #uth th:first-child { text-align: left; }
+  #uth .k { color: #8e9db2; } #uth b { color: #fff; }
+  #uthOffer { position: absolute; left: 50%; bottom: 70px; transform: translateX(-50%); z-index: 9; background: #0b1018f2; border: 1px solid #2c394d; border-radius: 8px; padding: 8px 10px 8px 14px; display: flex; gap: 10px; align-items: center; font: 600 10px Inter, sans-serif; letter-spacing: 2px; color: #cfd8e6; }
+  #uthOffer button { background: #2a6df0; border: 0; color: #fff; border-radius: 5px; padding: 5px 12px; font: 600 10px Inter, sans-serif; letter-spacing: 1.5px; cursor: pointer; } #uthOffer .ux { cursor: pointer; color: #8e9db2; font-size: 14px; }`; document.head.append(st); }
+let uthStep = 0, uthKeep = null;
+const uthRun = () => SEL ?? bestShown?.r ?? ROUTES.find((r) => /coleman pinnacle/i.test(r.name)) ?? ROUTES.find((r) => r.kind === 'down' && r.hz);
+const uthF = (lat, lon) => { const W = gridW(lat, lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1; return FORCING?.[p]; };
+const UTH = [
+  { // 1. The skyline and the sun.
+    title: 'LIGHT: THE SKYLINE AND THE SUN', go(r) { setLayer('cloud', true); const m = rco(r)[rco(r).length >> 1]; map.flyTo({ center: m, zoom: 12.6, pitch: 60, bearing: (r.aspect + 180) % 360, duration: 3000, essential: true }); },
+    body(r) {
+      const P = rco(r), [lon, lat] = P[Math.round(P.length * 0.4)] ?? P[0], F = uthF(lat, lon), zmid = r.zt * 0.6 + r.zb * 0.4;
+      const hz = r.hz ?? new Array(24).fill(0), sun = []; for (let h = 7; h <= 17; h++) sun.push({ h, ...SkiModel.sunPos(`${day}T${String(h).padStart(2, '0')}:00`, lat, lon) });
+      const X = (az) => 10 + (az - 90) / 180 * 390, Y = (a) => 110 - a * 2.2, hzAt = (az) => { const a = ((az % 360) + 360) % 360 / 15, k = Math.floor(a) % 24, f = a - Math.floor(a); return hz[k] * (1 - f) + hz[(k + 1) % 24] * f; };
+      let poly = `M${X(90)},${Y(0)}`; for (let az = 90; az <= 270; az += 5) poly += ` L${X(az).toFixed(1)},${Y(hzAt(az)).toFixed(1)}`; poly += ` L${X(270)},${Y(0)} Z`;
+      const dots = sun.filter((s) => s.alt > -2 && s.az >= 90 && s.az <= 270).map((s) => { const lit = s.alt > hzAt(s.az); return `<circle cx="${X(s.az).toFixed(1)}" cy="${Y(Math.max(0, s.alt)).toFixed(1)}" r="4" fill="${lit ? '#ffd24d' : '#3a4a78'}" stroke="#0b1018"/><text x="${X(s.az).toFixed(1)}" y="${(Y(Math.max(0, s.alt)) - 7).toFixed(1)}" fill="#8e9db2" font-size="8" text-anchor="middle">${((s.h + 11) % 12) + 1}</text>`; }).join('');
+      const lit = sun.filter((s) => s.h >= 9 && s.h <= 15 && s.alt > hzAt(s.az)).length;
+      const i0 = F?.time.indexOf(`${day}T00:00`) ?? -1, Lh = i0 >= 0 ? lightDay(F, i0, zmid, { az: r.aspect, slope: r.slope, hz: r.hz }) : null, Lo = i0 >= 0 ? lightDay(F, i0, zmid) : null;
+      return `<b>${r.name}</b> <span class="k">faces ${comp(r.aspect)}, ${Math.round(r.slope)}°.</span> The skyline seen from 40% down the run (24 directions, out to 12 km, from the elevation data) against ${day.slice(5)}'s sun:
+        <svg width="410" height="122" style="display:block;margin:6px 0"><path d="${poly}" fill="#2a3346" stroke="#8e9db2" stroke-width="1"/>${['E', 'SE', 'S', 'SW', 'W'].map((t, k) => `<text x="${X(90 + k * 45)}" y="120" fill="#6f7d90" font-size="8" text-anchor="middle">${t}</text>`).join('')}${dots}</svg>
+        Sun clear of the skyline <b>${lit} of 7</b> ski hours (9–3); a face turned away from a low sun counts as shade too. Open sky here: shadow ${Lo ? Math.round(Lo.shadow * 100) : '–'}% of the day; on this run: <b>${Lh ? Math.round(Lh.shadow * 100) : '–'}%</b> (${Lh?.label ?? '–'}). On the map, shade is the blue of the low-cloud layer.`;
+    } },
+  { // 2. Wind over the terrain.
+    title: 'WIND: LEE SEPARATION', go() { setLayer('wind', true); map.flyTo({ center: [-121.705, 46.846], zoom: 13.4, pitch: 66, bearing: 60, duration: 3500, essential: true }); },
+    body() {
+      const W = gridW(46.849, -121.712), ft = 9000, fl = clamp((ft - L0) / LD, 0, NL - 1.001), l = Math.floor(fl); let wu = 0, wv = 0, ww = 0;
+      for (const [p, w] of W) { if (!w || !WINDU) continue; wu += w * WINDU[p * NL + l]; wv += w * WINDV[p * NL + l]; ww += w; }
+      const sp = ww ? Math.hypot(wu, wv) / ww : 0, from = ww ? (Math.atan2(-wu, -wv) / D2R + 360) % 360 : 0, sep = sstep(20, 35, sp);
+      return `Little Tahoma, ${day.slice(5)}: <b>${comp(from)} ${Math.round(sp * 0.621)} mph</b> at 9,000 ft.
+        <svg width="410" height="96" style="display:block;margin:6px 0"><path d="M0,92 L150,30 L170,26 L200,70 L260,88 L410,92 Z" fill="#2a3346" stroke="#8e9db2"/>
+        <path d="M0,40 C80,22 140,12 175,14 C240,16 300,40 410,54" fill="none" stroke="#9fe3ff" stroke-width="1.6"/>
+        ${sep > 0.1 ? `<path d="M178,30 C210,40 228,62 222,74 C214,84 196,70 194,56" fill="none" stroke="#ffb048" stroke-width="1.6" opacity="${(0.3 + 0.7 * sep).toFixed(2)}"/><path d="M194,56 l-3,6 l6,-2z" fill="#ffb048" opacity="${(0.3 + 0.7 * sep).toFixed(2)}"/>` : ''}
+        <text x="6" y="12" fill="#8e9db2" font-size="9">wind →</text><text x="230" y="20" fill="#9fe3ff" font-size="9">flow over the crest</text>${sep > 0.1 ? '<text x="232" y="74" fill="#ffb048" font-size="9">rotor (back up the lee)</text>' : ''}</svg>
+        The wind is solved over the terrain each time the map settles: a layer of air ~U/N deep (deep in strong wind, so it goes over ridges; shallow in light, stable air, so it bends round peaks and funnels through passes), mass kept. Past a steep crest, wind of 20–35 mph+ separates (here: <b>${Math.round(sep * 100)}%</b>): below the crest the air turns back up the slope and tumbles; the streaks show it. Snow it moves lands in the lee (the wind-loading layer).`;
+    } },
+  { // 3. Cloud by aspect.
+    title: 'CLOUD: WINDWARD AND LEE', go() { setLayer('wind', false); setLayer('cloud', true); map.flyTo({ center: [-121.76, 46.853], zoom: 10.6, pitch: 55, bearing: 0, duration: 3500, essential: true }); },
+    body() {
+      const F = uthF(46.853, -121.76), i0 = F?.time.indexOf(`${day}T00:00`) ?? -1; if (i0 < 0) return 'No forecast for this day here.';
+      let w = null; for (let i = i0 + 9; i <= i0 + 15 && !w; i++) w = SkiModel.windAt(F, i, 2000);
+      const from = w ? (Math.atan2(w[0], w[1]) / D2R + 360) % 360 : 0, sp = w ? Math.hypot(w[0], w[1]) : 0;
+      const at = (az) => lightDay(F, i0, 2000, { az, slope: 30 }), Wd = at(from), Le = at((from + 180) % 360), Fl = lightDay(F, i0, 2000);
+      const row = (n, L) => `<tr><td>${n}</td><td>${L ? Math.round(L.inCloud * 100) : '–'}%</td><td>${L ? visTxt(L.visKm) : '–'}</td><td>${L ? Math.round(L.shadow * 100) : '–'}%</td></tr>`;
+      return `Rainier at 6,600 ft, ${day.slice(5)}, wind ${comp(from)} ${Math.round(sp * 0.621)} mph. Air pushed up a windward slope cools and clouds sooner: the deck acts ~250 m lower there in a 25 mph wind, ~250 m higher in the lee (the air sinking off the crest dries out). Strong wind with new snow adds blowing snow on windward faces.
+        <table style="margin:6px 0"><tr><th>9–3, 30° slope</th><th>in cloud</th><th>see</th><th>shadow</th></tr>${row(`windward (faces ${comp(from)})`, Wd)}${row('flat ground', Fl)}${row(`lee (faces ${comp((from + 180) % 360)})`, Le)}</table>
+        The cloud itself: humidity at six heights (925–600 hPa, the deck's base and top), scaled by the model's low and mid cloud; above ~10,000 ft it forms at lower humidity (fitted toward meteoblue's cloud by height). Where a meteoblue meteogram was read, its cloud replaces ours nearby.`;
+    } },
+  { // 4. The snow ratio, hour by hour.
+    title: 'SNOW: THE RATIO, HOUR BY HOUR', go(r) { setLayer('cloud', false); const m = rco(r)[rco(r).length >> 1]; map.flyTo({ center: m, zoom: 11.5, pitch: 50, duration: 3000, essential: true }); },
+    body(r) {
+      const P = rco(r), [lon, lat] = P[P.length >> 1], F = uthF(lat, lon), zmid = r.zt * 0.6 + r.zb * 0.4, i0 = F?.time.indexOf(`${day}T00:00`) ?? -1; if (i0 < 0) return 'No forecast for this day here.';
+      const H = []; let water = 0, depth = 0;
+      for (let i = i0 - 10; i < i0 + 14; i++) { const Pw = F.P[i] ?? 0, L = SkiModel.levels(F, i); const s = Pw > 0.05 && L ? Pw * SkiModel.snowFrac(F, i, L, zmid) : 0, k = L ? SkiModel.slrAt(F, i, L, zmid) : 10; H.push({ i, s, k, h: +F.time[i].slice(11, 13) }); water += s; depth += s * k / 10; }
+      const b = scoreDay(F, i0, zmid, zmid, sunOf(day, lat).s), mx = Math.max(1, ...H.map((x) => x.s));
+      const col = (k) => (k >= 12 ? '#4deb85' : k >= 9 ? '#ffb048' : '#ff6b5a');
+      const bars = H.map((x, j) => `<rect x="${8 + j * 16.5}" y="${84 - x.s / mx * 70}" width="13" height="${Math.max(0.5, x.s / mx * 70)}" fill="${col(x.k)}" opacity="${x.s > 0.05 ? 1 : 0.15}"/>${j % 3 === 0 ? `<text x="${14 + j * 16.5}" y="96" fill="#6f7d90" font-size="8" text-anchor="middle">${((x.h + 11) % 12) + 1}${x.h < 12 ? 'a' : 'p'}</text>` : ''}`).join('');
+      return `<b>${r.name}</b> at ${ftR(zmid)}, the 24 h to 2 pm ${day.slice(5)}: snow water each hour, coloured by that hour's ratio.
+        <svg width="410" height="100" style="display:block;margin:6px 0"><line x1="${8 + 19 * 16.5}" y1="8" x2="${8 + 19 * 16.5}" y2="86" stroke="#8e9db2" stroke-dasharray="2 2"/><text x="${12 + 19 * 16.5}" y="14" fill="#8e9db2" font-size="8">9 am</text>${bars}</svg>
+        Each hour: <b>10.5:1 at −2 °C</b> (the warmest of the slope and the air above it), −2 per degree warmer, +0.4 per degree colder to 15:1 - fitted to last winter's NWAC stations (mean 8.7:1) - and <b>+1 overnight</b> (4 pm–8 am, measured 10.7 vs 9.6:1 in the day). Rain/snow by the freezing level, gradual over 500 m.
+        <br>New snow <b>${fmtIn(depth / 2.54)}</b> from ${water.toFixed(1)} mm water. The ratio you ride: what's in the top 20 cm your skis sink through, hour by hour 9–2 (snow falling during the day takes that layer over as it piles up): <b>${b.slr}:1</b>.`;
+    } },
+  { // 5. The weather stations correcting the forecast.
+    title: 'STATIONS: CORRECTING THE FORECAST', go() { setLayer('stations', true); map.flyTo({ center: [-121.45, 47.25], zoom: 8.4, pitch: 35, bearing: 0, duration: 3500, essential: true }); },
+    body() {
+      const L = STATION_K?.list ?? [];
+      if (!L.length) return 'No station wind yet (NWAC\'s last 48 h hasn\'t loaded, or too few hours line up with the forecast). When it has: each station\'s measured wind over the last 48 h against the forecast\'s for the same hours and height gives a factor; grid points within 15 km are scaled by it (fading with distance), the last 3 h\'s factor easing into the 48 h one over ~12 h ahead.';
+      const rows = [...L].sort((a, b) => Math.abs(Math.log(b.kLast)) - Math.abs(Math.log(a.kLast))).slice(0, 8).map((s) => `<tr><td>${s.name}</td><td>×${s.kLast.toFixed(2)}</td><td>×${s.kNow.toFixed(2)}</td><td>${s.kLast > 1.15 ? 'forecast too light' : s.kLast < 0.87 ? 'forecast too strong' : 'about right'}</td></tr>`).join('');
+      return `NWAC's stations, live: measured wind over the last 48 h against the forecast's at each station's height, as a factor (×1 = right; held to ⅓–3). Grid points within ${NUDGE_KM} km of a station have their wind scaled by it - more the closer - and ahead of now the last 3 h's factor eases into the 48 h one over ~${NUDGE_TAU} h. That changes the wind streaks, wind loading and the run scores' wind.
+        <table style="margin:6px 0"><tr><th>station (${L.length})</th><th>48 h</th><th>3 h</th><th></th></tr>${rows}</table><span class="k">(Biggest corrections first. Last worked out ${STATION_K.now.slice(5).replace('T', ' ')}.)</span>`;
+    } },
+];
+function uthShow(k) {
+  uthStep = clamp(k, 0, UTH.length - 1); const r = uthRun(), S = UTH[uthStep];
+  try { S.go(r); } catch { /* fine */ }
+  let body; try { body = S.body(r); } catch (e) { body = `(couldn't work this out: ${e.message})`; }
+  uthEl.innerHTML = `<div class="uh"><span>UNDER THE HOOD · ${uthStep + 1} / ${UTH.length}</span><span class="ux" title="Close (Esc)">×</span></div><h3>${S.title}</h3><div>${body}</div>
+    <div class="nav"><button data-a="-1" ${uthStep ? '' : 'disabled'}>‹ BACK</button><button data-a="1">${uthStep === UTH.length - 1 ? 'DONE' : 'NEXT ›'}</button></div>`;
+  uthEl.querySelector('.ux').onclick = uthClose;
+  uthEl.querySelectorAll('.nav button').forEach((b) => { b.onclick = () => (+b.dataset.a > 0 && uthStep === UTH.length - 1 ? uthClose() : uthShow(uthStep + +b.dataset.a)); });
+}
+function underTheHood() {
+  if (!FORCING || !QDAY) { status('FORECAST STILL LOADING'); setTimeout(() => status(''), 3000); return; }
+  document.getElementById('uthOffer')?.remove(); try { localStorage.setItem('ski-uth-seen', '1'); } catch { /* fine */ }
+  uthKeep ??= { cloud: layerState.cloud, wind: layerState.wind, stations: layerState.stations };
+  uthEl.style.display = 'block'; uthShow(0);
+}
+function uthClose() {
+  uthEl.style.display = 'none';
+  if (uthKeep) { for (const [k, v] of Object.entries(uthKeep)) setLayer(k, !!v); uthKeep = null; }
+}
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && uthEl.style.display === 'block') uthClose(); });
+window.underTheHood = underTheHood;
+// First open: the offer, once the forecast is in.
+{ let seen = false; try { seen = !!localStorage.getItem('ski-uth-seen'); } catch { /* fine */ }
+  if (!seen) {
+    const offer = () => {
+      if (!FORCING || !QDAY || document.getElementById('uthOffer')) { if (!FORCING || !QDAY) setTimeout(offer, 2000); return; }
+      const o = document.createElement('div'); o.id = 'uthOffer'; o.innerHTML = '<span>HOW THE FORECAST IS MADE</span><button>UNDER THE HOOD ▸</button><span class="ux" title="Not now">×</span>';
+      o.querySelector('button').onclick = underTheHood;
+      o.querySelector('.ux').onclick = () => { o.remove(); try { localStorage.setItem('ski-uth-seen', '1'); } catch { /* fine */ } };
+      document.body.append(o);
+    };
+    setTimeout(offer, 4000);
+  } }
 
 // ---------- Settings changed (settings.js): applied straight away. The run picks and card re-done for trip and pick
 // settings; streaks, peaks, terrain, sharpness and meteoblue as they change.

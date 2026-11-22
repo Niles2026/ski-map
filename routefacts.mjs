@@ -79,10 +79,15 @@ export async function routeFacts(routes, log = console.log) {
     try {
       // Trees: at each sample, tree cover on the line or ~20 m either side of it (a 3×3 of points 20 m apart).
       const S = along(P, 25), dLat = 20 / 111320, dLon = 20 / (111320 * Math.cos(P[0][1] * Math.PI / 180));
-      let tr = 0;
-      for (const [lon, lat] of S) {
-        let c = 0; for (const a of [-1, 0, 1]) for (const b of [-1, 0, 1]) if ((await coverAt(lon + a * dLon, lat + b * dLat)) === 10) c++;
+      // gnd: the ground under the snow every 50 m, top to bottom, one letter each (the 3×3's most common class):
+      // T trees, S shrubs/brush, G grass/meadow/moss/wetland, R bare rock/talus, I glacier/permanent snow, B built, W water.
+      let tr = 0, gnd = '';
+      const LET = { 10: 'T', 20: 'S', 30: 'G', 40: 'G', 50: 'B', 60: 'R', 70: 'I', 80: 'W', 90: 'G', 95: 'G', 100: 'G' };
+      for (let k = 0; k < S.length; k++) {
+        const [lon, lat] = S[k]; let c = 0; const n = {};
+        for (const a of [-1, 0, 1]) for (const b of [-1, 0, 1]) { const v = await coverAt(lon + a * dLon, lat + b * dLat); if (v === 10) c++; n[v] = (n[v] ?? 0) + 1; }
         tr += c / 9;
+        if (k % 2 === 0) { const top = Object.entries(n).sort((x, y) => y[1] - x[1])[0][0]; gnd += LET[top] ?? 'G'; }
       }
       // Stretches: elevations every 30 m; the gentlest 180 m and steepest 150 m windows (drop over distance).
       const E = along(P, 30), Z = []; for (const [lon, lat] of E) Z.push(await elevAt(lon, lat));
@@ -97,7 +102,7 @@ export async function routeFacts(routes, log = console.log) {
       // day's new snow, not just whether any of it is).
       const sa = []; for (let i = 0; i + 3 < Z.length; i += 3) sa.push(Math.round(ang(Z[i] - Z[i + 3], 90)));
       if (!sa.length) sa.push(Math.round(flat));
-      Object.assign(r, { trees: +(tr / S.length).toFixed(2), flat: Math.round(flat), steep: Math.round(steep), sa });
+      Object.assign(r, { trees: +(tr / S.length).toFixed(2), flat: Math.round(flat), steep: Math.round(steep), sa, gnd });
       if (++n % 50 === 0) log(`  storm facts: ${n} descents`);
     } catch (e) { log(`  ${r.name}: no storm facts (${e.message})`); }
   }
