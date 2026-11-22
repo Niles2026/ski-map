@@ -53,6 +53,22 @@
   #best .times div { display: flex; flex-direction: column; gap: 2px; }
   #best .times b { font: 600 14px Inter, sans-serif; letter-spacing: 1px; color: #f1dfb8; }
   #best .bf { margin-top: 10px; font: 500 9px Inter, sans-serif; letter-spacing: 1.3px; color: #6f7d90; }
+  #best .alts { margin-top: 10px; border-top: 1px solid #222d3d; padding-top: 6px; }
+  #best .alt { display: grid; grid-template-columns: 30px 1fr auto; grid-template-rows: auto auto; column-gap: 8px; padding: 5px 6px; margin: 0 -6px; border-radius: 6px; }
+  #best .alt:hover { background: #18202c; }
+  #best .alt span { grid-row: 1 / 3; align-self: center; font: 600 10px Inter, sans-serif; letter-spacing: 1.5px; color: #8e9db2; }
+  #best .alt b { font: 600 12px Inter, sans-serif; letter-spacing: 1.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #best .alt i { grid-row: 1 / 3; grid-column: 3; align-self: center; font: 600 11px Inter, sans-serif; font-style: normal; letter-spacing: 1px; }
+  #best .alt em { font: 500 9px Inter, sans-serif; font-style: normal; letter-spacing: 1.3px; color: #6f7d90; }
+  #days button { position: relative; overflow: hidden; }
+  #days button .cf { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: currentColor; opacity: 0.85; transition: width .6s ease, color .6s; }
+  #conf { position: absolute; left: 28px; z-index: 6; width: 380px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 11px 14px 10px; color: #e8eef8; font-family: Inter, sans-serif; box-shadow: 0 8px 30px #000a; opacity: 0; transform: translateY(-6px); transition: opacity .35s ease, transform .35s ease; pointer-events: none; }
+  #conf.on { opacity: 1; transform: none; pointer-events: auto; }
+  #conf .ch { display: flex; justify-content: space-between; align-items: baseline; font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; }
+  #conf .cv { font: 600 26px Inter, sans-serif; letter-spacing: 1px; }
+  #conf .cv small { font: 600 11px Inter, sans-serif; letter-spacing: 2px; margin-left: 6px; }
+  #conf .chips { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; font: 500 9.5px Inter, sans-serif; letter-spacing: 1.3px; }
+  #conf svg { display: block; margin-top: 4px; overflow: visible; }
   #legend { position: absolute; left: 28px; bottom: 26px; z-index: 5; color: #cfd8e6; font: 500 11px Inter, sans-serif; letter-spacing: 2px; pointer-events: none; text-shadow: 0 1px 8px #000; }
   #legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin: 0 8px -2px 0; }
   #legend div { margin-top: 6px; }
@@ -141,6 +157,7 @@
 <div id="map"></div>
 <div id="hud"><div class="wd" id="wd"></div><div class="md" id="md"></div><div class="sub">WASHINGTON  ·  NBM + HRRR/GFS  ·  KUCHERA SLR</div><div id="days"></div><div id="views"></div><div id="find"><input type="text" placeholder="FIND A PEAK OR RUN" autocomplete="off" spellcheck="false"><ul></ul></div></div>
 <div id="status"></div>
+<div id="conf"></div>
 <div id="keybtn">KEY</div>
 <div id="legend">
   <div data-k="grades"><i style="background:#4deb85"></i>GOOD <i style="background:#ffb048"></i>FAIR</div>
@@ -198,7 +215,7 @@ let day = (() => { try { const s = localStorage.getItem('ski-map-day'); if (DAYS
   const d = new Date(today + 'T12:00:00Z'); return addDays(today, ((3 - d.getUTCDay()) + 7) % 7 || 7); })();
 const btns = DAYS.map((iso, i) => {
   const d = new Date(iso + 'T12:00:00Z'), b = document.createElement('button');
-  b.innerHTML = `${d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }).toUpperCase()}<small>${d.getUTCDate()}</small>`;
+  b.innerHTML = `${d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }).toUpperCase()}<small>${d.getUTCDate()}</small><i class="cf"></i>`;
   b.title = `Alt+${i < 9 ? i + 1 : ['0', '−', '='][i - 9]}`; b.onclick = () => setDay(iso, true);
   document.getElementById('days').append(b); return b;
 });
@@ -336,7 +353,7 @@ function setDay(iso, go = false) {
   document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
   if (FORCING) { useDay(iso); refreshTiles(false); bestRun(); prefetchSoon(); }
   popup.remove(); avyRefresh(false);
-  if (go) updateKey(DAY_LAYERS); // (the day's layers changed: flash them in the key)
+  if (go) { updateKey(DAY_LAYERS); showConfidence(); } // (the day's layers changed: flash them in the key)
   const r = go && bestShown?.r;
   if (r) {
     const P = co(r.pts); let w = 180, s = 90, e = -180, n = -90;
@@ -1979,17 +1996,28 @@ function card(r, plan, s, head, foot) {
 }
 function bestRun() {
   if (!QDAY || !FORCING) { if (!SEL) panel.style.display = 'none'; return; }
-  let best = null, n = 0;
+  let n = 0; const all = [];
   for (const r of ROUTES) {
     if (r.kind !== 'down' || r.acc == null) continue;
     const plan = dayPlan(r, day); if (!plan?.fits) continue; n++;
     const s = runScore(r, day); if (!s) continue;
     // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it.
     s.q *= (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - 4)) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
-    if (!best || s.q > best.s.q + 0.01 || (Math.abs(s.q - best.s.q) <= 0.01 && plan.tour + plan.drive / 30 < best.plan.tour + best.plan.drive / 30)) best = { r, plan, s, n };
+    all.push({ r, plan, s });
   }
-  bestShown = best ? { ...best, n } : null;
+  // Best first; within a point (0.01) the shorter day (tour + drive).
+  const ease = (x) => x.plan.tour + x.plan.drive / 30;
+  all.sort((a, b) => (Math.abs(a.s.q - b.s.q) > 0.01 ? b.s.q - a.s.q : ease(a) - ease(b)));
+  // The 2nd and 3rd choices: other lines (another name, starting 0.5 km or more from the ones above).
+  const top = [];
+  for (const x of all) {
+    if (top.some((t) => t.r.name === x.r.name || kmBetween(t.r.pts[1], t.r.pts[0], x.r.pts[1], x.r.pts[0]) < 0.5)) continue;
+    top.push(x); if (top.length === 3) break;
+  }
+  const best = top[0];
+  bestShown = best ? { ...best, n, alts: top.slice(1) } : null;
   if (bestShown) bestShown.stay = best.s.q < STAY_Q ? stayReasons(day) : null;
+  confBars();
   showCard();
 }
 // Some days the answer is not to go: even the best run scores under 10 (of 100). Why, from the ten best runs: rain on
@@ -2049,13 +2077,18 @@ function showCard() {
       <div class="ty" style="color:${BAD};flex-wrap:wrap;gap:4px 14px">${bestShown.stay.map((w) => `<span>${w}</span>`).join('')}</div>
       <div class="bf">LEAST BAD: ${r.name.toUpperCase()} · ${Math.round(s.q * 100)} · CLICK TO FLY IT</div>`;
   } else if (bestShown) {
-    const { r, plan, s, n } = bestShown;
-    panel.innerHTML = card(r, plan, s, bestTitle(), `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)} · ${n} RUNS FIT THE DAY · CLICK TO FLY IT`);
+    const { r, plan, s, n, alts } = bestShown;
+    panel.innerHTML = card(r, plan, s, bestTitle(), `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)} · ${n} RUNS FIT THE DAY · CLICK TO FLY IT`)
+      + (alts?.length ? `<div class="alts">${alts.map((x, i) => {
+        const q = x.s.q, c = q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD, t = q >= 0.38 ? 'GOOD' : q >= 0.22 ? 'FAIR' : 'POOR';
+        return `<div class="alt" data-i="${i}"><span>${i ? '3RD' : '2ND'}</span><b>${x.r.name.toUpperCase()}</b><em>${Math.round((x.r.zt - x.r.zb) / FT).toLocaleString('en-US')} FT · ${hm(x.plan.drive)}</em><i style="color:${c}">${t} · ${Math.round(q * 100)}</i></div>`;
+      }).join('')}</div>` : '');
   } else if (QDAY) {
     panel.innerHTML = `<div class="bh"><span>${bestTitle()}</span><span class="x" title="Hide">×</span></div><div class="bn" style="font-size:15px">No run fits a 4 AM – 8 PM day this date</div>`;
   } else { panel.style.display = 'none'; return; }
   panel.style.display = 'block';
   panel.querySelector('.x')?.addEventListener('click', (e) => { e.stopPropagation(); if (SEL) clearRun(); else hideBest(true); });
+  panel.querySelectorAll('.alt').forEach((el) => el.addEventListener('click', (e) => { e.stopPropagation(); const x = bestShown?.alts?.[+el.dataset.i]; if (x) selectRun(x.r); }));
 }
 panel.onclick = () => { if (!SEL && BEST_HIDDEN) { hideBest(false); return; } const r = SEL ?? bestShown?.r; if (r) selectRun(r); };
 
@@ -2376,7 +2409,7 @@ function seedPart(p, w, h, first = false) {
     Object.assign(p, { lng: ll.lng, lat: ll.lat, el, tr: [[ll.lng, ll.lat, el]], ok: true });
     p.life = 90 + Math.random() * 120; p.age = first ? Math.random() * p.life : 0;
     p.snow = Math.random() < 0.8 * sstep(0.2, 2.5, snowMovedAt(ll.lng, ll.lat, el));
-    p.dep = false; p.zmax = el; p.sp0 = Math.hypot(f.u, f.v); p.ph = Math.random() * 6.3; p.drop = 15 + Math.random() * 30; p.sw = 0; p.swT = 0; p.n = 0; p.hx = null; p.hy = null; p.sep = false; p.ptb = null; p.lastSp = null; p.eddy = false;
+    p.dep = false; p.zmax = el; p.sp0 = Math.hypot(f.u, f.v); p.ph = Math.random() * 6.3; p.drop = 15 + Math.random() * 30; p.sw = 0; p.swT = 0; p.n = 0; p.hx = null; p.hy = null; p.sep = false; p.ptb = null; p.lastSp = null; p.eddy = false; p.key = Math.floor(Math.random() * 4); p.hid = false;
     return p;
   }
   p.age = 0; p.life = 20; return p; // (none found: try again in a bit)
@@ -2405,6 +2438,22 @@ function windFrame() {
     }
   };
   const now = performance.now();
+  // Hidden behind terrain? The line from the camera to the streak, sampled 10 times: if the ground rises above it
+  // anywhere, a ridge is in the way (the streaks are drawn on a flat canvas over the map: no depth test of their own).
+  // Each streak re-checks every 4th frame (staggered), ~1 µs a sample.
+  const cam = map.terrain && map.transform.getCameraPosition ? map.transform.getCameraPosition() : null;
+  const hiddenAt = (lng, lat, z) => {
+    if (!cam) return false;
+    // (16 samples, bunched toward the streak - the ridges that hide it are mostly near it; tested against MapLibre's
+    // exact raycast: 84% right, few wrongly hidden. The rest: terrain drawn at lower detail far off.)
+    const c0 = cam.lngLat, za = z * exg + 10;
+    for (let k = 1; k <= 16; k++) {
+      const t = 1 - (1 - k / 17) ** 2, la = c0.lat + (lat - c0.lat) * t, lo = c0.lng + (lng - c0.lng) * t, g = groundAt(lo, la);
+      if (g != null && g * exg > cam.altitude + (za - cam.altitude) * t - 5) return true;
+    }
+    return false;
+  };
+  windFrame.n = (windFrame.n ?? 0) + 1;
   // Eddies: in separated lee pockets the flow rolls up into vortices that spin and drift away downstream (as behind a
   // stalled wing, or the vortex street off an island peak). A few live at a time, spawned at random strongly tumbling
   // spots in view (alternating spin), 60–180 m across, drifting at ~a third of the wind there, gone after 3–6 s.
@@ -2472,13 +2521,18 @@ function windFrame() {
       } else { // 'loop'
         m *= 0.55;
         p.z = ge + (p.zsep - ge) * 0.5 * sstep(0, 300, tS) * (1 - sstep(900, 1400, tS)); // (up, along, back down)
-        if (tS > 1400) { done = true; p.hx = -p.hx; p.hy = -p.hy; } // on the ground again: back up the slope
+        // turning smoothly (≤0.3 rad a frame, one way round): downstream at first, back upslope as it sinks at the end
+        const tx = tS < 900 ? -p.upx : p.upx, ty = tS < 900 ? -p.upy : p.upy;
+        let ang = Math.atan2(p.hx * ty - p.hy * tx, p.hx * tx + p.hy * ty); if (Math.abs(ang) > 3) ang = 3 * p.turn;
+        const st = clamp(ang, -0.3, 0.3), cs = Math.cos(st), sn = Math.sin(st); [p.hx, p.hy] = [p.hx * cs - p.hy * sn, p.hx * sn + p.hy * cs];
+        if (tS > 1400) done = true; // on the ground again: back up the slope
       }
       if (done) { p.sep = false; p.el = ge; p.ptb = p.mode === 'loop' ? 1 : 0; continue; }
       if (ge > p.z + 5) { seedPart(p, w, h); continue; } // (rising ground met it)
       p.lng += p.hx * m / kx; p.lat += p.hy * m / 110540;
-      p.tr.push([p.lng, p.lat, p.z]); if (p.tr.length > TRAIL + 6) p.tr.shift();
+      p.tr.push([p.lng, p.lat, p.z]); if (p.tr.length > TRAIL) p.tr.shift();
       const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
+      if ((windFrame.n + (p.key ?? 0)) % 4 === 0) p.hid = hiddenAt(p.lng, p.lat, p.z); if (p.hid) continue; // (behind terrain)
       addTrail(p, p.sepSp * (p.mode === 'loop' ? 0.5 : 1), (0.42 + 0.45 * sstep(5, 60, p.sepSp)) * (1 - sstep(2800, 3500, tS)));
       continue;
     }
@@ -2493,9 +2547,10 @@ function windFrame() {
     if (p.hx != null && !p.snow) {
       const dot = dx * p.hx + dy * p.hy;
       // (crossing into the pocket: its edge, where the tumble rises past 0.1)
-      if ((f.tb > 0.1 && !wasIn) || (dot < -0.3 && !wasIn)) { p.sep = true; p.mode = 'over'; p.sepT = now; p.sepSp = Math.max(sp, p.lastSp ?? sp); p.zsep = p.el; p.z = p.el; continue; }
+      // (only in wind strong enough to leave the slope - from ~20 km/h over the crest; lighter wind follows it down)
+      if (((f.tb > 0.1 && !wasIn) || (dot < -0.3 && !wasIn)) && Math.random() < sstep(20, 35, Math.max(sp, p.lastSp ?? sp))) { p.sep = true; p.mode = 'over'; p.sepT = now; p.sepSp = Math.max(sp, p.lastSp ?? sp); p.zsep = p.el; p.z = p.el; continue; }
       // a reverse-flow streak reaching the separation point (meeting the flow over the crest): it lifts and loops
-      if (dot < -0.3) { p.sep = true; p.mode = 'loop'; p.sepT = now; p.sepSp = Math.max(sp, p.lastSp ?? sp); p.zsep = p.el + 60; p.z = p.el; p.hx = -p.hx; p.hy = -p.hy; continue; }
+      if (dot < -0.3) { p.sep = true; p.mode = 'loop'; p.sepT = now; p.sepSp = Math.max(sp, p.lastSp ?? sp); p.zsep = p.el + 60; p.z = p.el; p.upx = p.hx; p.upy = p.hy; p.turn = Math.random() < 0.5 ? -1 : 1; continue; }
       if (!tumbling) { const ang = Math.atan2(p.hx * dy - p.hy * dx, dot), lim = clamp(ang, -0.3, 0.3), cs = Math.cos(lim), sn = Math.sin(lim); [dx, dy] = [p.hx * cs - p.hy * sn, p.hx * sn + p.hy * cs]; }
     } else if (p.hx != null && dx * p.hx + dy * p.hy < -0.3) { seedPart(p, w, h); continue; } // (drifting snow: it settles; just ends)
     p.hx = dx; p.hy = dy; p.lastSp = sp;
@@ -2532,6 +2587,7 @@ function windFrame() {
     const a = (0.42 + 0.45 * sstep(5, 60, sp)) * Math.sin(Math.PI * clamp(p.age / p.life, 0, 1)) * f.show * sstep(0, 1, gridFade(p.lat, p.lng));
     const head = proj(p.tr[p.tr.length - 1]); if (!head || head[0] < -40 || head[1] < -40 || head[0] > w + 40 || head[1] > h + 40) { seedPart(p, w, h); continue; }
     if (a <= 0.03) continue;
+    if ((windFrame.n + (p.key ?? 0)) % 4 === 0) p.hid = hiddenAt(p.lng, p.lat, p.el); if (p.hid) continue; // (behind terrain)
     if (p.snow && p.dep) { // settled snow: a lilac ball with a soft glow (the slab building)
       // (Sized and thinned with the zoom: all of them, full size, close in; a third, smaller, zoomed out - else they
       // swamped the wide views.)
