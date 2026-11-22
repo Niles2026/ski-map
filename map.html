@@ -1178,9 +1178,9 @@ const map = new maplibregl.Map({
       { id: 'st-dot', type: 'circle', source: 'stations', filter: ['any', ['!', ['get', 'rose']], ['<', ['zoom'], 8.5]] /* from 8.5 the wind stations are roses (ROSE_ZOOM) */, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 3, 12, 5.5], 'circle-color': ['get', 'col'], 'circle-stroke-color': '#070a10', 'circle-stroke-width': 1.5 } },
       { id: 'gates', type: 'circle', source: 'gates', paint: { 'circle-radius': 4.5, 'circle-color': '#ff6b5a', 'circle-stroke-color': '#ff6b5a', 'circle-stroke-width': 2 } },
       { id: 'spots', type: 'circle', source: 'spots', paint: { 'circle-radius': 5, 'circle-color': '#070a10', 'circle-stroke-width': 2, 'circle-stroke-color': ['get', 'col'] } },
-      // Town names (OpenStreetMap, towns.js), quiet: cities from zoom 5, towns 7.5, villages 9.5, hamlets 11; the
+      // Town names (OpenStreetMap, towns.js), quiet: cities from zoom 5, towns 8.5, villages 9.5, hamlets 11; the
       // bigger first where they'd overlap.
-      ...[[0, 5, 12, '#cfd8e6'], [1, 7.5, 11, '#aab9cd'], [2, 9.5, 10, '#8e9db2'], [3, 11, 9.5, '#8e9db2']].map(([rank, minzoom, size, col]) => ({
+      ...[[0, 5, 12, '#cfd8e6'], [1, 8.5, 11, '#aab9cd'], [2, 9.5, 10, '#8e9db2'], [3, 11, 9.5, '#8e9db2']].map(([rank, minzoom, size, col]) => ({
         id: `town-${rank}`, type: 'symbol', source: 'towns', minzoom, filter: ['==', ['get', 'r'], rank],
         layout: { 'text-field': ['get', 'n'], 'text-font': ['Open Sans Semibold'], 'text-size': size, 'text-transform': 'uppercase', 'text-letter-spacing': 0.15, 'text-padding': 6, 'symbol-sort-key': ['-', 0, ['get', 'p']] },
         paint: { 'text-color': col, 'text-halo-color': '#070a10', 'text-halo-width': 1.2, 'text-opacity': ['interpolate', ['linear'], ['zoom'], minzoom, 0, minzoom + 0.6, 0.9] },
@@ -2374,8 +2374,8 @@ function windFrame() {
     // Speed: light wind still drifts (a floor), stronger moves faster (square root, so a gale doesn't streak across);
     // in perspective by how many screen px 200 m of ground takes here (distant ground slower), softened and capped
     // (close in 200 m spans hundreds of px).
-    const step = (0.35 + 1.1 * Math.sqrt(sp / 40)) * clamp(Math.sqrt(Math.max(0.05, fl) / 1.9), 0.3, 2.5), nx = p.x + dx * step, ny = p.y + dy * step;
-    const a = (0.3 + 0.5 * sstep(5, 60, sp)) * Math.sin(Math.PI * p.age / p.life) * fa;
+    const step = (0.45 + 1.1 * Math.sqrt(sp / 40)) * clamp(Math.sqrt(Math.max(0.05, fl) / 1.9), 0.55, 2.5), nx = p.x + dx * step, ny = p.y + dy * step;
+    const a = (0.42 + 0.45 * sstep(5, 60, sp)) * Math.sin(Math.PI * p.age / p.life) * fa;
     if (a > 0.03) { g.strokeStyle = windRGBA(sp * 0.621, a); g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(nx, ny); g.stroke(); }
     p.x = nx; p.y = ny;
   }
