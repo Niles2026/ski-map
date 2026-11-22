@@ -364,7 +364,11 @@
     // whiteouts come from heavy snowfall and the model's own visibility, below).
     let vis = inC > 0.15 ? 1 + 2 * (1 - inC) ** 2 : 30;
     if (P > 0.1) vis = Math.min(vis, clamp(1.2 / P, 0.2, 20));                    // snowfall: ~1 km at 1 mm/h
-    if (F.vis?.[i] != null && z < (F.elevation ?? 0) + 400) vis = Math.min(vis, F.vis[i] / 1000); // the model's own, near its ground
+    // The model's own (HRRR/GFS, at its ground): within 400 m of its ground, or in cloud below it (valley fog). Out of
+    // cloud while it snows it's left out: the models' visibility drops to ~60 m in any snow, so the snowfall rate
+    // above says how far you see under the deck.
+    const dg = z - (F.elevation ?? 0);
+    if (F.vis?.[i] != null && (Math.abs(dg) < 400 || (dg < 0 && inC > 0.15)) && (inC > 0.15 || P <= 0.1)) vis = Math.min(vis, F.vis[i] / 1000);
     if (wsp >= 40 && wf > -0.2) { let p24 = 0; for (let k = Math.max(0, i - 24); k <= i; k++) p24 += F.P?.[k] ?? 0; if (p24 >= 2) { const bs = clamp(5 * Math.exp(-(wsp - 50) / 17), 0.5, 15), exp = clamp(wf + 0.3, 0, 1); vis = Math.min(vis, bs + (30 - bs) * (1 - exp)); } } // blowing snow
     return { inCloud: inC, shadow, visKm: vis };
   }
