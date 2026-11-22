@@ -2528,18 +2528,20 @@ function dayRuns(iso) {
   return { n, all };
 }
 // The score shown (0-1, as 0-100): the model's own (every cut multiplied in, the trip's too: on a storm day a run
-// with a good snow grade ends near 0.01) put on a scale where last December averages 65. Fitted 22 Nov 2026 on
-// December 2025 replayed (map.html?replay=: Open-Meteo's archived forecasts, no avalanche ratings or NOAA cover),
-// ~300 day-trip runs a day, 9,273 run-days: the model's scores there had a mean of 0.065 (a tenth exactly 0, half
-// under 0.015, a tenth over 0.2). The knots are that month's tenths and twentieths, each shown as (its share)^0.463;
-// in order (a better run still scores higher), linear between.
-const SCORE_K = [[0, 0], [0.001, 0.415], [0.0022, 0.475], [0.0033, 0.526], [0.0044, 0.573], [0.0062, 0.615], [0.008, 0.654], [0.0107, 0.691], [0.0149, 0.726], [0.0225, 0.758], [0.0357, 0.789], [0.051, 0.819], [0.0703, 0.848], [0.0935, 0.875], [0.1202, 0.902], [0.1528, 0.928], [0.1954, 0.952], [0.2752, 0.977], [0.4241, 0.995], [1, 1]];
+// with a good snow grade ends near 0.01) put on a scale where last December's runs with snow on them average 65.
+// Fitted 22 Nov 2026 on December 2025 replayed (map.html?replay=: Open-Meteo's archived forecasts, NOAA's SNODAS snow
+// depth for the replay's first day carried forward as the live map does, the sample avalanche forecast standing in
+// for the day's ratings), ~300 day-trip runs a day, 9,273 run-days: the model's scores had a mean of 0.04; a quarter
+// were exactly 0 (no snow on the run: they stay 0); of the rest half were under 0.007, a tenth over 0.17. The knots
+// are those runs' twentieths, each shown as (its share)^0.528; in order (a better run still scores higher), linear
+// between. (All of last December's run-days, bare ones included: 49. Without the avalanche ratings: a little higher.)
+const SCORE_K = [[0, 0], [0.00009, 0.205], [0.00031, 0.296], [0.00068, 0.367], [0.00123, 0.427], [0.0018, 0.481], [0.00257, 0.529], [0.00351, 0.574], [0.00493, 0.616], [0.00707, 0.656], [0.00966, 0.693], [0.01358, 0.729], [0.01957, 0.763], [0.03015, 0.796], [0.04424, 0.828], [0.06561, 0.859], [0.09141, 0.889], [0.12587, 0.918], [0.17446, 0.946], [0.25331, 0.973], [0.401, 0.995], [1, 1]];
 function calQ(q) {
   if (!(q > 0)) return 0;
   for (let i = 1; i < SCORE_K.length; i++) if (q <= SCORE_K[i][0]) { const [x0, y0] = SCORE_K[i - 1], [x1, y1] = SCORE_K[i]; return y0 + (y1 - y0) * (q - x0) / (x1 - x0); }
   return 1;
 }
-// Bands on that scale (last December: 38% good, 28% fair, 33% poor).
+// Bands on that scale (last December, every run-day: 26% good, 21% fair, 53% poor, a quarter of them bare).
 const Q_GOOD = 0.8, Q_FAIR = 0.6;
 const qBand = (q) => (q >= Q_GOOD ? 'GOOD' : q >= Q_FAIR ? 'FAIR' : 'POOR');
 // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it. (The run card for a
@@ -2881,7 +2883,7 @@ function showConfidence() {
 // Some days the answer is not to go: even the best run scores under 5 (of 100; was 10, which called 7 of 12 days in
 // late November stay-home). Why, from the ten best runs: rain on most of them, too little snow on most, whiteout, high
 // avalanche danger - else just poor snow everywhere.
-const STAY_Q = 0.3; // (on the shown scale: last December's best run of the day was under it on a stormy or rainy day)
+const STAY_Q = 0.3; // (on the shown scale)
 function stayReasons(iso) {
   const top = [];
   for (const r of ROUTES) {
