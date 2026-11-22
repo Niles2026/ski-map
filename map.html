@@ -130,6 +130,7 @@
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="model.js"></script>
 <script src="forcing.js"></script>
+<script src="windphys.js"></script>
 <script src="peaks.js"></script>
 <script src="context.js"></script>
 <script src="routes.js"></script>
@@ -1413,7 +1414,7 @@ function updateKey(changed = []) {
   const leg = document.getElementById('legend'); if (!leg) return;
   const avy = document.getElementById('avyleg');
   if (avy && !avy.childNodes.length) avy.innerHTML = 'AVY ' + DANGER.slice(1).map((d, i) => `<i style="background:${DANGER_COL[i + 1]};${i === 4 ? 'outline:1px solid #666;' : ''}"></i>${i + 1}`).join(' ');
-  const wl = document.getElementById('windleg'); if (wl && !wl.childNodes.length) wl.innerHTML = '<i style="background:linear-gradient(90deg,#ffffff22,#fff);height:2px;width:16px"></i>WIND';
+  const wl = document.getElementById('windleg'); if (wl && !wl.childNodes.length) wl.innerHTML = '<i style="background:linear-gradient(90deg,#ffffff22,#fff);height:2px;width:16px"></i>WIND <i style="background:#fff;height:3px;width:12px"></i>DRIFTING SNOW <i style="background:#ce96ff;width:6px;height:6px;border-radius:50%"></i>SETTLING';
   const sl = document.getElementById('stleg'); if (sl && !sl.childNodes.length) sl.innerHTML = 'STATIONS ' + [[5, '<10'], [15, '10'], [25, '20'], [35, '30'], [50, '45+']].map(([m, t]) => `<i style="background:${windCol(m)};border-radius:50%"></i>${t}`).join(' ') + ' MPH';
   const on = (k) => layerState[k] !== false && (k !== 'avy' || layerState.avy || layerState.sample);
   for (const row of leg.querySelectorAll('div[data-k]')) {
@@ -2195,7 +2196,9 @@ let WSOL = null, wsolSeq = 0;
 // sep: how much the lee slows in separated flow; noSurf: the share of the free wind used where there's no surface wind.
 // Tuned against 17 NWAC stations and WindNinja's grids (21 Nov 2026): a shallower layer helps a little; reaching
 // summits into the free wind made sheltered high points too windy (Hurricane Ridge, White Chuck), so it's off.
-const WP = { lid: 250, ex0: 50, ex1: 300, exMax: 0, sep: 0.65, noSurf: 0.7, ...(window.WIND_PARAMS ?? {}) };
+// noSurf: the share of the free wind used where there's no surface wind; phys: overrides of windphys.js's settings
+// (tuned on 40 scenes in the wind lab, tools/windlab.mjs, 22 Nov 2026: there, the defaults).
+const WP = { noSurf: 0.7, phys: {}, ...(window.WIND_PARAMS ?? {}) };
 // The surface wind: the 10 m wind's and the free wind's (at this height) speeds averaged, in the free wind's
 // direction - the best mix against NWAC's stations (model 10 m winds run far too light on exposed mountain ground,
 // and their direction can be turned right against the flow above, so averaging the vectors would cancel them out).
@@ -2228,56 +2231,44 @@ async function solveWind() {
   if (need.length > 64) { WSOL = null; return; }
   await Promise.all(need.map(([tx, ty]) => terrarium(tz, tx, ty).then((E) => tiles.set(`${tx},${ty}`, E), () => {})));
   if (seq !== wsolSeq) return; // the view moved on
-  const Z = new Float32Array(n * n), U = new Float32Array(n * n), V = new Float32Array(n * n), FU = new Float32Array(n * n), FV = new Float32Array(n * n);
+  const Z = new Float32Array(n * n), U = new Float32Array(n * n), V = new Float32Array(n * n);
+  const lab = window.WIND_LAB, lto = lab ? (lab.from + 180) * D2R : 0; // (a forced wind for checking: windLab.set(from°, km/h))
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const lat = lat0 + (j + 0.5) / n * (lat1 - lat0), lon = lon0 + (i + 0.5) / n * (lon1 - lon0), fx = mx(lon), fy = my(lat);
-    const E = tiles.get(`${Math.floor(fx)},${Math.floor(fy)}`), e = E ? Math.max(0, E[Math.floor((fy % 1) * 256) * 256 + Math.floor((fx % 1) * 256)]) : 0;
-    const [u, v, s] = windAtCell(lat, lon, e), o = j * n + i;
-    Z[o] = e; FU[o] = u; FV[o] = v; U[o] = s ? s[0] : u * WP.noSurf; V[o] = s ? s[1] : v * WP.noSurf;
+    const E = tiles.get(`${Math.floor(fx)},${Math.floor(fy)}`), e = E ? Math.max(0, E[Math.floor((fy % 1) * 256) * 256 + Math.floor((fx % 1) * 256)]) : 0, o = j * n + i;
+    Z[o] = e;
+    if (lab) { U[o] = Math.sin(lto) * lab.kmh; V[o] = Math.cos(lto) * lab.kmh; continue; }
+    const [u, v, s] = windAtCell(lat, lon, e); U[o] = s ? s[0] : u * WP.noSurf; V[o] = s ? s[1] : v * WP.noSurf;
   }
-  // The layer: its top a few hundred metres over the high ground.
-  const zs = Float32Array.from(Z).sort(), top = zs[Math.floor(n * n * 0.97)] + WP.lid, H = new Float32Array(n * n);
-  for (let o = 0; o < n * n; o++) H[o] = Math.max(120, top - Z[o]);
-  const hf = (a, b) => (H[a] + H[b]) / 2; // layer depth on a cell face
-  const B = new Float32Array(n * n), P = new Float32Array(n * n);
-  for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
-    const o = j * n + i;
-    B[o] = (hf(o, o + 1) * (U[o] + U[o + 1]) / 2 - hf(o, o - 1) * (U[o] + U[o - 1]) / 2) / dx + (hf(o, o + n) * (V[o] + V[o + n]) / 2 - hf(o, o - n) * (V[o] + V[o - n]) / 2) / dy;
+  // The air's stability from the forecast (850 → 700 hPa, the ski day): stable air (a cold pool east of the crest,
+  // an inversion) makes a shallow layer that funnels through passes and goes round peaks; a well-mixed day, a deep one.
+  const stab = lab?.N ?? stabilityAt(c.lat, c.lng);
+  const L = await WindPhys.solve({ Z, n, dx, dy, U0: U, V0: V, p: { ...WP.phys, N: stab }, pause: async () => { await new Promise((r) => setTimeout(r, 0)); return seq === wsolSeq; } });
+  if (!L || seq !== wsolSeq) return;
+  // Where WindNinja has run (~100 m, the real terrain), its wind under the lee step instead of the layer's.
+  if (!lab) for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const w = ninjaAt(lat0 + (j + 0.5) / n * (lat1 - lat0), lon0 + (i + 0.5) / n * (lon1 - lon0)); if (w) { L.U[j * n + i] = w[0]; L.V[j * n + i] = w[1]; }
   }
-  const ax = 1 / (dx * dx), ay = 1 / (dy * dy), w = 1.85;
-  // The face weights once (they don't change between sweeps), then 500 sweeps in rounds of 50 with a pause between, so
-  // the map keeps drawing and answering while it solves; a newer view stops it.
-  const AE = new Float32Array(n * n), AW = new Float32Array(n * n), AN = new Float32Array(n * n), AS = new Float32Array(n * n), AI = new Float32Array(n * n);
-  for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) { const o = j * n + i; AE[o] = hf(o, o + 1) * ax; AW[o] = hf(o, o - 1) * ax; AN[o] = hf(o, o + n) * ay; AS[o] = hf(o, o - n) * ay; AI[o] = 1 / (AE[o] + AW[o] + AN[o] + AS[o]); }
-  for (let it = 0; it < 500; it++) {
-    for (let j = 1; j < n - 1; j++) for (let i = 1; i < n - 1; i++) {
-      const o = j * n + i, p = (AE[o] * P[o + 1] + AW[o] * P[o - 1] + AN[o] * P[o + n] + AS[o] * P[o - n] + B[o]) * AI[o];
-      P[o] += w * (p - P[o]);
-    }
-    if (it % 50 === 49) { await new Promise((r) => setTimeout(r, 0)); if (seq !== wsolSeq) return; }
-  }
-  if (seq !== wsolSeq) return;
-  const OU = new Float32Array(n * n), OV = new Float32Array(n * n);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const o = j * n + i, ip = Math.min(n - 1, i + 1), im = Math.max(0, i - 1), jp = Math.min(n - 1, j + 1), jm = Math.max(0, j - 1);
-    let u = U[o] + (P[j * n + ip] - P[j * n + im]) / ((ip - im) * dx), v = V[o] + (P[jp * n + i] - P[jm * n + i]) / ((jp - jm) * dy);
-    // Exposed summits reach into the free wind: blend toward it by how far the ground stands above its ~1 km surroundings.
-    let around = 0, na = 0; const r = Math.max(1, Math.round(1000 / dx));
-    for (const [a, b] of [[r, 0], [-r, 0], [0, r], [0, -r]]) { const ii = i + a, jj = j + b; if (ii >= 0 && jj >= 0 && ii < n && jj < n) { around += Z[jj * n + ii]; na++; } }
-    const tpi = na ? Z[o] - around / na : 0, ex = WP.exMax * sstep(WP.ex0, WP.ex1, tpi);
-    u += (FU[o] - u) * ex; v += (FV[o] - v) * ex;
-    // Lee separation: upwind within ~600 m, ground well above this spot, and wind strong enough to leave the slope.
-    const sp = Math.hypot(u, v);
-    if (sp > 15) {
-      let zup = Z[o]; const sx = -u / sp, sy = -v / sp;
-      for (let d = dx; d <= 600; d += Math.min(dx, dy)) { const ii = Math.round(i + sx * d / dx), jj = Math.round(j + sy * d / dy); if (ii < 0 || jj < 0 || ii >= n || jj >= n) break; zup = Math.max(zup, Z[jj * n + ii]); }
-      const k = 1 - WP.sep * sstep(40, 200, zup - Z[o]) * sstep(15, 45, sp); u *= k; v *= k;
-    }
-    OU[o] = u; OV[o] = v;
-  }
-  WSOL = { lat0, lat1, lon0, lon1, n, U: OU, V: OV };
+  // Behind steep crests, wind strong enough leaves the slope: rotors turn back up the lee and tumble (windphys.js lee).
+  const Le = WindPhys.lee({ Z, n, dx, dy, U: L.U, V: L.V, p: WP.phys });
+  WSOL = { lat0, lat1, lon0, lon1, n, U: Le.U, V: Le.V, T: Le.T, N: stab, lid: L.lid };
   windFieldDirty = true;
 }
+function stabilityAt(lat, lon) { // N (1/s) from the forecast's 850 and 700 hPa temperatures, 9 am–3 pm, at a place
+  const Wg = gridW(lat, lon), p = Wg.length ? Wg.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING?.[p]; if (!F) return 0.01;
+  const i0 = F.time.indexOf(`${day}T00:00`); if (i0 < 0) return 0.01;
+  let s = 0, k = 0;
+  for (let i = i0 + 9; i <= i0 + 15; i++) {
+    const t8 = F.t850?.[i], t7 = F.t700?.[i]; if (t8 == null || t7 == null) continue;
+    const th8 = (t8 + 273.15) * (1000 / 850) ** 0.286, th7 = (t7 + 273.15) * (1000 / 700) ** 0.286;
+    s += 9.81 / ((th8 + th7) / 2) * (th7 - th8) / ((F.z700?.[i] ?? 3000) - (F.z850?.[i] ?? 1450)); k++;
+  }
+  return k && s / k > 0 ? clamp(Math.sqrt(s / k), 0.004, 0.04) : 0.004; // (well-mixed or unstable: a deep layer)
+}
+window.windLab = { // for checking the wind by eye: windLab.set(270, 40) forces a west wind of 40 km/h everywhere; windLab.clear()
+  set(from, kmh, N) { window.WIND_LAB = { from, kmh, N }; solveWind(); },
+  clear() { window.WIND_LAB = null; solveWind(); },
+};
 // WindNinja's grids (windninja.mjs, run in the background on this computer): ~100 m wind over the real terrain around
 // the ski areas and busy route spots, for each forecast day. Where one covers a place, it's used instead of the
 // solver above.
@@ -2307,13 +2298,15 @@ function solvedAt(lat, lon) { // the solved wind (km/h toward east, north) at a 
   if (fx < 0 || fy < 0 || fx > S.n - 1 || fy > S.n - 1) return null;
   const i = Math.floor(fx), j = Math.floor(fy), a = fx - i, b = fy - j, o = j * S.n + i, n = S.n, i1 = Math.min(n - 1, i + 1), j1 = Math.min(n - 1, j + 1);
   const L = (A) => (A[o] * (1 - a) + A[j * n + i1] * a) * (1 - b) + (A[j1 * n + i] * (1 - a) + A[j1 * n + i1] * a) * b;
-  return [L(S.U), L(S.V)];
+  return [L(S.U), L(S.V), S.T ? L(S.T) : 0]; // (third: how much it tumbles there, 0–1)
 }
 function buildWindField() {
   windFieldDirty = false;
   const w = map.getCanvas().clientWidth, h = map.getCanvas().clientHeight, dpr = devicePixelRatio || 1;
   windCv.width = w * dpr; windCv.height = h * dpr; windCv.style.width = `${w}px`; windCv.style.height = `${h}px`;
   const gx = Math.ceil(w / WCELL), gy = Math.ceil(h / WCELL), FX = new Float32Array(gx * gy), FY = new Float32Array(gx * gy), FS = new Float32Array(gx * gy), FA = new Float32Array(gx * gy), FL = new Float32Array(gx * gy);
+  const FD = new Float32Array(gx * gy), FZ = new Float32Array(gx * gy); // the snow the day's wind moves here (in) and the ground's height (m)
+  const FT = new Float32Array(gx * gy); // how much the air tumbles here (a lee rotor), 0–1
   if (WINDU) for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++) {
     const x = (i + 0.5) * WCELL, y = (j + 0.5) * WCELL, ll = map.unproject([x, y]); if (!ll) continue;
     // Only where this bit of screen is the ground (not sky above the horizon): the place it points at projects back
@@ -2327,8 +2320,9 @@ function buildWindField() {
     let u = 0, v = 0, su = 0, sv = 0, sw = 0;
     // WindNinja where it has run, else the terrain solver (zoom 9–15.5); only where neither covers, the forecast wind
     // shaped by the terrain below (that part is the slow one: skipped when it would be overridden anyway).
-    const nin = ninjaAt(ll.lat, ll.lng), sol = nin ? null : solvedAt(ll.lat, ll.lng);
-    if (nin) { u = nin[0]; v = nin[1]; } else if (sol) { u = sol[0]; v = sol[1]; } else {
+    // (The solved field already holds WindNinja's wind where it has run, with the lee step on top: rotors, tumbling.)
+    const sol = solvedAt(ll.lat, ll.lng), nin = sol ? null : ninjaAt(ll.lat, ll.lng);
+    if (sol) { u = sol[0]; v = sol[1]; } else if (nin) { u = nin[0]; v = nin[1]; } else {
       const Wg = gridW(ll.lat, ll.lng);
       for (const [p, wt] of Wg) {
         const o = p * NL + lv; u += wt * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); v += wt * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl);
@@ -2355,6 +2349,8 @@ function buildWindField() {
     const a = screenAt(ll.lng, ll.lat, el), q = screenAt(ll.lng + (u / sp) * d / kx, ll.lat + (v / sp) * d, el); if (!a || !q) continue;
     const dx = q[0] - a[0], dy = q[1] - a[1], dl = Math.hypot(dx, dy), o = j * gx + i; if (dl < 1e-6) continue;
     FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp; FA[o] = fade * zfade; FL[o] = dl; // (dl: screen px per 200 m here: perspective)
+    let tr = 0; if (MOV) for (const [p, wt] of gridW(ll.lat, ll.lng)) { const k = p * NL + lv; tr += wt * (MOV[k] * (1 - wl) + MOV[k + 1] * wl) / 10; }
+    FD[o] = tr; FZ[o] = el / ex; FT[o] = sol ? sol[2] : 0;
   }
   // Smoothed once (each cell with its neighbours, by their speed): the sources change cell to cell (WindNinja, the
   // solver, the forecast), and unsmoothed the streaks kinked at every cell edge (7% of neighbours turned > 45°).
@@ -2364,25 +2360,32 @@ function buildWindField() {
     for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= gx || jj >= gy) continue; const q = jj * gx + ii, wt = FS[q] * (a || b ? 0.5 : 1); x += FX[q] * wt; y += FY[q] * wt; }
     const l = Math.hypot(x, y); if (l > 1e-6) { SX[o] = x / l; SY[o] = y / l; }
   }
-  windField = { gx, gy, FX: SX, FY: SY, FS, FA, FL, w, h };
+  windField = { gx, gy, FX: SX, FY: SY, FS, FA, FL, FD, FZ, FT, w, h };
   windParts = Array.from({ length: Math.round(w * h / 1600) }, () => seedPart({}, w, h, true));
 }
 // A streak starts somewhere there's wind (a few tries), part-way through its life at first so they don't all start together.
+// Where the model has the day's wind moving snow (its aging walk: loose snow and wind enough to lift it, ridgetop
+// winds - the surface winds shown run light), some streaks are drifting snow, more the more moves; they keep the
+// highest ground they've crossed and the wind they started in, to know when they've dropped into a lee or slack air.
 function seedPart(p, w, h, first = false) {
   const F = windField;
   for (let k = 0; k < 6; k++) { p.x = Math.random() * w; p.y = Math.random() * h; if (!F) break; const i = Math.floor(p.x / WCELL), j = Math.floor(p.y / WCELL); if (F.FS[j * F.gx + i] >= 1) break; }
-  p.life = 90 + Math.random() * 120; p.age = first ? Math.random() * p.life : 0; return p;
+  p.life = 90 + Math.random() * 120; p.age = first ? Math.random() * p.life : 0;
+  const f = F ? fieldAt(p.x, p.y) : null;
+  p.snow = !!f && Math.random() < 0.6 * sstep(0.3, 3, f[5]);
+  p.dep = false; p.zmax = f ? f[6] : 0; p.sp0 = f ? f[2] : 0; p.ph = Math.random() * 6.3; p.drop = 25 + Math.random() * 45;
+  return p;
 }
-// The field at a screen point, blended from the four cells around it: [dir x, dir y, km/h, fade, px per 200 m].
+// The field at a screen point, blended from the four cells around it: [dir x, dir y, km/h, fade, px per 200 m, snow moved (in), ground (m)].
 function fieldAt(x, y) {
   const F = windField, fx = x / WCELL - 0.5, fy = y / WCELL - 0.5, i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, b = fy - j0;
-  let dx = 0, dy = 0, s = 0, fa = 0, fl = 0, wt = 0;
+  let dx = 0, dy = 0, s = 0, fa = 0, fl = 0, fd = 0, fz = 0, ft = 0, wt = 0;
   for (const [i, j, w] of [[i0, j0, (1 - a) * (1 - b)], [i0 + 1, j0, a * (1 - b)], [i0, j0 + 1, (1 - a) * b], [i0 + 1, j0 + 1, a * b]]) {
     if (i < 0 || j < 0 || i >= F.gx || j >= F.gy || w <= 0) continue; const o = j * F.gx + i; if (F.FS[o] < 1) continue;
-    dx += F.FX[o] * w; dy += F.FY[o] * w; s += F.FS[o] * w; fa += F.FA[o] * w; fl += F.FL[o] * w; wt += w;
+    dx += F.FX[o] * w; dy += F.FY[o] * w; s += F.FS[o] * w; fa += F.FA[o] * w; fl += F.FL[o] * w; fd += F.FD[o] * w; fz += F.FZ[o] * w; ft += (F.FT?.[o] ?? 0) * w; wt += w;
   }
   if (wt < 0.25) return null; const l = Math.hypot(dx, dy) || 1;
-  return [dx / l, dy / l, s / wt, fa / wt, fl / wt];
+  return [dx / l, dy / l, s / wt, fa / wt, fl / wt, fd / wt, fz / wt, ft / wt];
 }
 function windFrame() {
   if (!windOn) return;
@@ -2401,12 +2404,34 @@ function windFrame() {
   for (const p of windParts) {
     const f = p.x >= 0 && p.y >= 0 && p.x < w && p.y < h ? fieldAt(p.x, p.y) : null;
     if (!f || p.age++ > p.life) { seedPart(p, w, h); continue; }
-    const [dx, dy, sp, fa, fl] = f;
+    let [dx, dy, sp, fa, fl, , , tb] = f;
+    // In a lee rotor the air tumbles: the streak's heading wanders (a slowly turning swirl per streak, plus jitter)
+    // and it moves slower.
+    if (tb > 0.05) {
+      p.sw = (p.sw ?? Math.random() * 6.3) + (Math.random() - 0.3) * 0.5;
+      const ang = tb * (Math.sin(p.sw) * 1.6 + (Math.random() - 0.5) * 0.8), c = Math.cos(ang), s = Math.sin(ang);
+      [dx, dy] = [dx * c - dy * s, dx * s + dy * c]; sp *= 1 - 0.4 * tb;
+    }
     // Speed: light wind still drifts (a floor), stronger moves faster (square root, so a gale doesn't streak across);
     // in perspective by how many screen px 200 m of ground takes here (distant ground slower), softened and capped
     // (close in 200 m spans hundreds of px).
     const step = (0.45 + 1.1 * Math.sqrt(sp / 40)) * clamp(Math.sqrt(Math.max(0.05, fl) / 1.9), 0.55, 2.5), nx = p.x + dx * step, ny = p.y + dy * step;
     const a = (0.42 + 0.45 * sstep(5, 60, sp)) * Math.sin(Math.PI * p.age / p.life) * fa;
+    if (p.snow) {
+      // Drifting snow: white, low and wavering (bouncing along the surface). Once the wind lets it go - it drops past a
+      // crest into the lee, or the wind slows to about half what lifted it - it slows and settles (the purple of wind
+      // loading) and soon ends: that's the slab building.
+      p.zmax = Math.max(p.zmax, f[6]); p.sp0 = Math.max(p.sp0, sp);
+      if (!p.dep && (sp < p.sp0 * 0.55 || p.zmax - f[6] > p.drop)) p.dep = true;
+      const st = step * (p.dep ? 0.28 : 0.9), wob = Math.sin(p.age * 0.8 + p.ph) * 0.35;
+      const sx = p.x + dx * st - dy * wob, sy = p.y + dy * st + dx * wob;
+      if (a > 0.03) {
+        if (p.dep) { g.fillStyle = `rgba(206,150,255,${Math.min(1, a * 1.3)})`; g.beginPath(); g.arc(sx, sy, 1.6, 0, 2 * Math.PI); g.fill(); }
+        else { g.strokeStyle = `rgba(255,255,255,${Math.min(1, a * 1.3)})`; g.lineWidth = 2.1; g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(sx, sy); g.stroke(); g.lineWidth = 1.3; }
+      }
+      if (p.dep) p.age += 2;
+      p.x = sx; p.y = sy; continue;
+    }
     if (a > 0.03) { g.strokeStyle = windRGBA(sp * 0.621, a); g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(nx, ny); g.stroke(); }
     p.x = nx; p.y = ny;
   }
