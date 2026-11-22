@@ -1582,11 +1582,18 @@ function runProblems(r, s) {
 // The light for a skier (model.js lightDay): a colour, and a line for popups.
 const LIGHT_COL = (L) => (L.q >= 3 ? '#4deb85' : L.q >= 2 ? '#ffb048' : L.q >= 1 ? '#ff9d6a' : '#ff6b5a');
 const ftR = (m) => `${(Math.round(m / FT / 100) * 100).toLocaleString('en-US')}`;
-const visTxt = (km) => (km >= 20 ? 'FAR' : km >= 2 ? `~${Math.round(km)} KM` : km >= 0.3 ? `~${Math.round(km * 10) / 10} KM` : `~${Math.round(km * 1000 / 50) * 50} M`);
+// Visibility as pilots read it: quarter miles (¼, ½, ¾, 1, 1¼ …), 10+ MI when far; under a quarter mile in feet
+// (to 50 ft), down to a floor of 150 ft.
+function visTxt(km) {
+  const mi = km / 1.609, ft = km * 3281;
+  if (mi >= 10) return '10+ MI';
+  if (mi >= 0.25 - 1e-9 || ft >= 1320) { const q = Math.round(mi * 4), w = Math.floor(q / 4), f = ['', '¼', '½', '¾'][q % 4]; return `${w || ''}${f} MI`; }
+  return ft < 150 ? '<150 FT' : `${Math.round(ft / 50) * 50} FT`;
+}
 function lightHTML(L) {
   const sh = L.shadow >= 0.55 ? 'your shadow most of the day' : L.shadow >= 0.25 ? 'your shadow on and off' : 'no shadow';
   const deck = L.base != null ? ` · cloud deck ${ftR(L.base)}–${ftR(L.top)} ft${L.below ? ' (below you)' : L.inCloud > 0.4 ? ' (you\'re in it)' : ''}` : '';
-  return `<b style="color:${LIGHT_COL(L)}">LIGHT: ${L.label}</b><br>${sh} · see ${visTxt(L.visKm).toLowerCase()}${deck}<br>`;
+  return `<b style="color:${LIGHT_COL(L)}">LIGHT: ${L.label}</b><br>${sh} · see ${visTxt(L.visKm).replace('MI', 'mi').replace('FT', 'ft')}${deck}<br>`;
 }
 
 // ---------- Run cards. Today's Best Run: for the selected day, the best descent you can do as a day trip from

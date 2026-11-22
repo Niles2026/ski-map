@@ -278,6 +278,14 @@ function ensureDay(d) {
 }
 // Routes in the region, each vertex classed for the day: 1 best skiing (band, aspect, slope), 2 wind-scoured crest,
 // 3 sun-crusted south face, 0 neither, -1 outside the region's terrain. e: elevation (m).
+// Visibility as pilots read it (as on the ski map): quarter miles, 10+ MI when far; under a quarter mile in feet
+// (to 50 ft), down to a floor of 150 ft.
+function visTxt(km) {
+  const mi = km / 1.609, ft = km * 3281;
+  if (mi >= 10) return '10+ MI';
+  if (ft >= 1320) { const q = Math.round(mi * 4), w = Math.floor(q / 4), f = ['', '¼', '½', '¾'][q % 4]; return `${w || ''}${f} MI`; }
+  return ft < 150 ? '<150 FT' : `${Math.round(ft / 50) * 50} FT`;
+}
 // Routes drawn as curves, as on the ski map: a centripetal Catmull-Rom spline through every track point (it never
 // cuts a corner off the real line), ~20 m steps; made once per route.
 const SMOOTH = new Map();
@@ -743,7 +751,7 @@ function callout(cam, al) {
   o2.fillText(line3, tx, ty + 102 * K);
   font(400, 16, 2); o2.fillStyle = 'rgba(190,202,218,0.85)';
   const wind = r.windKmh >= 8 ? `WIND FROM ${comp(r.windFrom)} ${Math.round(r.windKmh * 0.621)} MPH` : 'LIGHT WIND';
-  const Lt = r.sky?.L, see = Lt ? (Lt.visKm >= 20 ? '' : Lt.visKm >= 1 ? `SEE ~${Math.round(Lt.visKm)} KM` : `SEE ~${Math.round(Lt.visKm * 1000 / 50) * 50} M`) : '';
+  const Lt = r.sky?.L, see = Lt ? (Lt.visKm / 1.609 >= 10 ? '' : `SEE ${visTxt(Lt.visKm)}`) : '';
   const light = Lt ? [Lt.label, see].filter(Boolean).join(', ') : '';
   o2.fillText([r.note.toUpperCase(), wind, light].filter(Boolean).join('  ·  '), tx, ty + 130 * K);
   // Aspect rose and elevation gauge under the text.
