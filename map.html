@@ -1171,7 +1171,13 @@ const TERRAIN = { source: 'dem', exaggeration: 1.4 };
 // close in (at 1.4× a peak like Little Tahoma turned into a needle). Applied when the view settles.
 const exagAt = (z) => 1.4 - 0.4 * clamp((z - 9) / 4, 0, 1);
 const terrainNow = () => ({ ...TERRAIN, exaggeration: +exagAt(map.getZoom()).toFixed(2) });
-map.on('moveend', () => {
+// Work for when the view settles: once the camera has been still for 150 ms. The arrow keys, a peak orbit and a run
+// fly-by move the camera a step every frame, and each step ends a "move": running this on every one made them choppy.
+// camBusy: when a step last moved it (the wind streaks pause meanwhile).
+const settledFns = []; let settleTo = 0, camBusy = 0;
+const onSettled = (fn) => settledFns.push(fn);
+map.on('moveend', () => { clearTimeout(settleTo); settleTo = setTimeout(() => { if (map.isMoving()) return; for (const f of settledFns) try { f(); } catch (e) { console.warn(e); } }, 150); });
+onSettled(() => {
   const t = map.getTerrain(); if (!t || tour) return;
   const want = exagAt(map.getZoom()); if (Math.abs((t.exaggeration ?? 1) - want) > 0.04) map.setTerrain(terrainNow());
 });
@@ -1182,7 +1188,7 @@ let ready = false;
 map.on('load', () => { ready = true; map.setTerrain(terrainNow()); drawContext(); avyRefresh(); drawPeaks(); haze(); });
 // Kept as it settles (not during a fly-by): the view and the selected run, so a reopened map is where it was.
 const saveCam = () => { try { const c = map.getCenter(); localStorage.setItem('ski-map-cam', JSON.stringify({ center: [+c.lng.toFixed(5), +c.lat.toFixed(5)], zoom: +map.getZoom().toFixed(2), pitch: +map.getPitch().toFixed(1), bearing: +map.getBearing().toFixed(1), run: SEL?.name ?? null })); } catch { /* fine */ } };
-map.on('moveend', () => { if (!tour) saveCam(); });
+onSettled(() => { if (!tour) saveCam(); });
 // The run that was selected comes back too, without its fly-by: the view stays where it was.
 map.on('load', () => {
   const r = CAM0?.run && ROUTES.find((x) => x.name === CAM0.run); if (!r) return;
@@ -1238,7 +1244,7 @@ async function prefetch(tok) {
     await Promise.all(jobs);
   }
 }
-map.on('moveend', () => prefetchSoon());
+onSettled(() => prefetchSoon());
 
 // Hover tooltips and click popups.
 const tip = new maplibregl.Popup({ closeButton: false, closeOnClick: false, className: 'tip', offset: 14, maxWidth: '340px' });
@@ -1481,7 +1487,7 @@ function nhdLoader({ layer, where, fields, tz, minZoom, source, max }) {
 }
 const loadLakes = nhdLoader({ layer: 12, where: 'ftype IN (390,436)', fields: 'objectid', tz: 10, minZoom: 9.5, source: 'lakes', max: 300 });
 const loadRivers = nhdLoader({ layer: 6, where: 'ftype IN (460,558) AND (gnis_name IS NOT NULL OR visibilityfilter >= 100000)', fields: 'objectid,visibilityfilter', tz: 11, minZoom: 10.5, source: 'rivers', max: 400 });
-map.on('moveend', () => { loadLakes(); loadRivers(); });
+onSettled(() => { loadLakes(); loadRivers(); });
 map.on('load', () => { loadLakes(); loadRivers(); });
 // Wind roses (zoom 8.5 and in): at each station with wind, the last 24 hours - a petal for each of 16 directions, as
 // long as the share of hours it blew from there (square-rooted so light directions still show), coloured by its mean
@@ -2000,7 +2006,7 @@ function orbitPeak(lon, lat) {
       if (tour !== tok) return;
       const t = Math.min(1, (now - t0) / T), e = t < 0.08 ? (t / 0.08) ** 2 * 0.04 : t > 0.92 ? 1 - ((1 - t) / 0.08) ** 2 * 0.04 : 0.04 + (t - 0.08) / 0.84 * 0.92; // eased in and out
       map._elevationFreeze = false; // (MapLibre 4 can keep the flight's frozen ground height: the view then aims under the mountain)
-      map.jumpTo({ center: [lon, lat], bearing: b0 + 360 * e, pitch: map.getMaxPitch(), zoom });
+      camBusy = now; map.jumpTo({ center: [lon, lat], bearing: b0 + 360 * e, pitch: map.getMaxPitch(), zoom });
       if (t < 1) requestAnimationFrame(step); else tour = null;
     };
     requestAnimationFrame(step);
@@ -2062,7 +2068,7 @@ function selectRun(r) {
         flyD = d;
         hd += ((((heading(d) - hd) % 360) + 540) % 360 - 180) * 0.012; // a slow turn toward the way ahead
         map._elevationFreeze = false;
-        map.jumpTo({ center: near(d, w), bearing: hd, pitch: FP, zoom: FZ });
+        camBusy = now; map.jumpTo({ center: near(d, w), bearing: hd, pitch: FP, zoom: FZ });
         if (t < 1) requestAnimationFrame(step); else { tour = null; flyD = null; }
       };
       requestAnimationFrame(step);
@@ -2078,7 +2084,7 @@ function selectRun(r) {
       const t = Math.min(1, (now - t0) / T), e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
       map._elevationFreeze = false; // MapLibre 4 can leave the flight's frozen ground height behind: the view then aims under the mountain
       flyD = e * total;
-      map.jumpTo({ center: smooth(e * total), bearing: b0 + 40 * e, pitch: 62, zoom });
+      camBusy = now; map.jumpTo({ center: smooth(e * total), bearing: b0 + 40 * e, pitch: 62, zoom });
       if (t < 1) requestAnimationFrame(step); else { tour = null; flyD = null; }
     };
     requestAnimationFrame(step);
@@ -2277,6 +2283,10 @@ function windFrame() {
   if (!windOn) return;
   windRaf = requestAnimationFrame(windFrame);
   if (map.isMoving() || !windField) return;
+  // A step-by-step camera (arrow keys, orbit, fly-by): pause, and wipe the streaks rather than leave them hanging
+  // over moving ground; they come back once the view settles (onSettled marks the field to rebuild).
+  if (performance.now() - camBusy < 250) { if (!windCv.wiped) { windCv.getContext('2d').clearRect(0, 0, windCv.width, windCv.height); windCv.wiped = true; } return; }
+  windCv.wiped = false;
   if (windFieldDirty) buildWindField();
   const g = windCv.getContext('2d'), { gx, gy, FX, FY, FS, FA, w, h } = windField, dpr = devicePixelRatio || 1;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -2306,7 +2316,7 @@ function setWindAnim(v) {
   if (v) { windFieldDirty = true; buildWindField(); windFrame(); solveWind(); }
 }
 map.on('movestart', () => { if (windOn) windCv.getContext('2d').clearRect(0, 0, windCv.width, windCv.height); });
-map.on('moveend', () => { windFieldDirty = true; if (windOn) solveWind(); });
+onSettled(() => { windFieldDirty = true; if (windOn) solveWind(); });
 map.on('resize', () => { windFieldDirty = true; });
 
 // ---------- Layer switches, and views (Ski quality, Visibility, Avalanche) that set the ones that matter for each.
@@ -2579,6 +2589,7 @@ function kbStep(t) {
   const turning = held.shift, ease = Math.min(1, dt * 7);
   const tp = turning ? [0, 0] : [x / l * 850, y / l * 850], tr = turning ? [x * 80, -y * 40] : [0, 0]; // px/s; deg/s of turn and tilt
   kv = [kv[0] + (tp[0] - kv[0]) * ease, kv[1] + (tp[1] - kv[1]) * ease]; kr = [kr[0] + (tr[0] - kr[0]) * ease, kr[1] + (tr[1] - kr[1]) * ease];
+  if (Math.hypot(...kv) > 0.5 || Math.hypot(...kr) > 0.05) camBusy = performance.now();
   if (Math.hypot(...kv) > 0.5) map.panBy([kv[0] * dt, kv[1] * dt], { duration: 0 });
   if (Math.hypot(...kr) > 0.05) map.jumpTo({ bearing: map.getBearing() + kr[0] * dt, pitch: clamp(map.getPitch() + kr[1] * dt, 0, 70) });
   if (held.size || Math.hypot(...kv) > 0.5 || Math.hypot(...kr) > 0.05) kbRaf = requestAnimationFrame(kbStep); else { kbRaf = 0; kbLast = 0; map.fire('moveend'); }
