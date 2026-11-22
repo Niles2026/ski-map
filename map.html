@@ -173,7 +173,7 @@ addEventListener('keydown', (e) => {
 let FORCING = null, QDAY = null, NEW24 = null, STORM = null; // the day's grades, and new / storm snow (in) per point and level
 let SURFU = null, SURFV = null, SURF = null; // per point: the day's surface wind (NBM 10 m, km/h toward east/north), and whether there is one
 let MOV = null, WDIR = null, MSPD = null, WINDU = null, WINDV = null; // (MSPD: the wind speed that moved it, km/h) // per point and level: snow the wind moved (0.1 in) and where from (0–255 → 0–360°); per point: the day's ridgetop wind (km/h, east/north, toward)
-let INC = null, SHD = null, HAS = null; // HAS: which points have a forecast (1/0) // the day's light per point and level (9 am–3 pm, 0–255): in cloud, and direct sun (your shadow)
+let INC = null, SHD = null, HAS = null; // HAS: per point, the point whose forecast stands for it (itself, or for a lowland point with none fetched its nearest grid point that has one; −1: none near) // the day's light per point and level (9 am–3 pm, 0–255): in cloud, and direct sun (your shadow)
 const FKEY = 'https://ski-map.local/forcing/wa2'; // (wa2: the grid plus the ski spots)
 let fcache = null;
 async function savedForcing() {
@@ -271,7 +271,7 @@ function setDay(iso, go = false) {
   const d = new Date(iso + 'T12:00:00Z');
   document.getElementById('wd').textContent = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
   document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
-  if (FORCING) { HAS = Uint8Array.from(PTS, (_, p) => (FORCING[p] ? 1 : 0)); QDAY = gradesFor(iso); poolState(); refreshTiles(); bestRun(); }
+  if (FORCING) { HAS = subsFor(FORCING); QDAY = gradesFor(iso); poolState(); refreshTiles(); bestRun(); }
   popup.remove(); avyRefresh();
   const r = go && bestShown?.r;
   if (r) {
@@ -281,17 +281,38 @@ function setDay(iso, go = false) {
   }
 }
 
+// The lowland grid points have no forecast (never fetched): each borrows its nearest grid point that has one (within
+// 3 cells), so the four points around a place always count with their usual weights. (Re-weighting the remaining
+// points instead jumped at every grid-cell edge next to a missing one: sharp lines in the cloud and other layers.)
+function subsFor(F) {
+  const S = new Int32Array(PTS.length).fill(-1);
+  for (let p = 0; p < PTS.length; p++) if (F[p]) S[p] = p;
+  for (let p = 0; p < NG; p++) {
+    if (S[p] >= 0) continue;
+    const j = Math.floor(p / G.nlon), i = p % G.nlon; let best = -1, bd = 1e9;
+    for (let dj = -3; dj <= 3; dj++) for (let di = -3; di <= 3; di++) {
+      const jj = j + dj, ii = i + di; if (jj < 0 || ii < 0 || jj >= G.nlat || ii >= G.nlon) continue;
+      const q = jj * G.nlon + ii, d = dj * dj + di * di; if (F[q] && d < bd) { bd = d; best = q; }
+    }
+    S[p] = best;
+  }
+  return S;
+}
 // Grade (0–1) at a place, elevation and aspect: bilinear across the grid, linear between levels and aspect sectors.
-// The forecast points behind a place, weighted: the four grid points around it (only those with a forecast: the
-// lowlands have none), and near a ski spot (within 10 km) that spot, taking over completely within ~3 km.
+// The forecast points behind a place, weighted: the four grid points around it (a lowland one with no forecast
+// stands in by its nearest that has one: subsFor), and the ski spots within 10 km, each taking over within ~3 km of
+// it (between two spots, shared smoothly: no seam where one is nearer than the other).
 function gridW(lat, lon) {
   const fj = clamp((lat - G.lat0) / G.d, 0, G.nlat - 1.001), fi = clamp((lon - G.lon0) / G.d, 0, G.nlon - 1.001);
   const j = Math.floor(fj), i = Math.floor(fi), v = fj - j, u = fi - i;
   let W = [[j * G.nlon + i, (1 - u) * (1 - v)], [j * G.nlon + i + 1, u * (1 - v)], [(j + 1) * G.nlon + i, (1 - u) * v], [(j + 1) * G.nlon + i + 1, u * v]];
-  if (HAS) { W = W.filter(([p]) => HAS[p]); const t = W.reduce((s, x) => s + x[1], 0); if (t > 0) W = W.map(([p, w]) => [p, w / t]); }
-  let best = -1, bd = 1e9; const kx = Math.cos(lat * D2R);
-  for (let s = 0; s < SPOTS.length; s++) { if (HAS && !HAS[NG + s]) continue; const d = Math.hypot(SPOTS[s][0] - lat, (SPOTS[s][1] - lon) * kx) * 111.2; if (d < bd) { bd = d; best = s; } }
-  if (best >= 0 && bd < 10) { const ws = clamp((10 - bd) / 7, 0, 1); W = W.map(([p, w]) => [p, w * (1 - ws)]); W.push([NG + best, ws]); }
+  if (HAS) { W = W.map(([p, w]) => [HAS[p], w]).filter(([p]) => p >= 0); const t = W.reduce((s, x) => s + x[1], 0); if (t > 0) W = W.map(([p, w]) => [p, w / t]); }
+  const kx = Math.cos(lat * D2R), S = [];
+  for (let s = 0; s < SPOTS.length; s++) { if (HAS && HAS[NG + s] < 0) continue; const d = Math.hypot(SPOTS[s][0] - lat, (SPOTS[s][1] - lon) * kx) * 111.2; if (d < 10) S.push([NG + s, clamp((10 - d) / 7, 0, 1)]); }
+  if (S.length) {
+    const share = Math.max(...S.map((x) => x[1])), tot = S.reduce((a, x) => a + x[1], 0);
+    W = W.map(([p, w]) => [p, w * (1 - share)]); for (const [p, w] of S) W.push([p, share * w / tot]);
+  }
   return W;
 }
 // New and storm snow (in) at a place and elevation (for the too-much-snow factor).
