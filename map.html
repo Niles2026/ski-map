@@ -587,9 +587,13 @@ function coverOf(r) { // the run's cover now, or null while it loads (asks for i
 }
 let coverT = 0;
 // The cover on a later day: today's measured depth at each sample, carried forward hour by hour from the start of today
-// to 9 AM that day at the sample's height (the run's forecast point): new snow added at its ratio, settled to ~70% of
-// its fresh depth; melt on hours above freezing (3 mm of water a °C-day, from snow at ~300 kg/m³); rain packs it and
-// its warmth melts some. Never below bare. So a dry warm spell or rain before the day can thin the cover too.
+// to 9 AM that day at the sample's height (the run's forecast point): new snow added at its ratio, settled to 55% of
+// its fresh depth; melt on hours above freezing (0.5 mm of water a °C-day, the air taken 1 °C cooler than the model's
+// free air, from snow at ~300 kg/m³); rain packs it (1 mm a mm) and its warmth melts some. Never below bare.
+// Fitted to last winter (Dec 2025 – Mar 2026) at 9 NWAC and 109 SNOTEL stations, measured depth carried 1–10 days on
+// archived GFS: mean error 1.8″ at a day, 3.8″ at 5, 4.9″ at 10 (no change: 1.9 / 5.2 / 7.0; the old today-plus-storm-
+// total: 3.6 / 4.6 / 6.1), unbiased; fitting either half of the winter and testing on the other gave the same rates.
+// (Textbook melt, 3 mm a °C-day, ran ~4″ thin by day 10: free-air warmth over-melts a snowpack.)
 // The hourly change at a point and height, from the start of today (cached: the same for every run there).
 const SNOW_WALK = new Map(); // `p/z` -> { i1, add (in), loss (in) }
 function snowWalk(p, z) {
@@ -598,10 +602,10 @@ function snowWalk(p, z) {
   const n = F.time.length - i1, add = new Float32Array(n), loss = new Float32Array(n);
   for (let h = 0; h < n; h++) {
     const i = i1 + h, L = SkiModel.levels(F, i); if (!L) continue;
-    const T = SkiModel.tempAt(L, z), P = F.P[i] ?? 0, fl = F.fl[i] ?? L[0][0] + L[0][1] / 0.0065, f = clamp((z - (fl - 550)) / 500, 0, 1); // (snow share: as model.js)
-    const rain = P * (1 - f), melt = Math.max(0, T) * 0.125 + rain * Math.max(0, T) / 80; // mm of water
-    add[h] = P * f * SkiModel.kuchera(L, z) / 10 * 0.7 / 2.54;
-    loss[h] = (melt / 3 + rain * 0.05) / 2.54; // (cm of snow at ~300 kg/m³ per mm of water; rain packing 0.5 mm a mm)
+    const T = SkiModel.tempAt(L, z) - 1, P = F.P[i] ?? 0, fl = F.fl[i] ?? L[0][0] + L[0][1] / 0.0065, f = clamp((z - (fl - 550)) / 500, 0, 1); // (snow share: as model.js)
+    const rain = P * (1 - f), melt = Math.max(0, T) * 0.5 / 24 + rain * Math.max(0, T) / 80; // mm of water
+    add[h] = P * f * SkiModel.kuchera(L, z) / 10 * 0.55 / 2.54;
+    loss[h] = (melt / 3 + rain * 0.1) / 2.54; // (cm of snow at ~300 kg/m³ per mm of water; rain packing 1 mm a mm)
   }
   w = { i1, add, loss }; SNOW_WALK.set(key, w); if (SNOW_WALK.size > 4000) SNOW_WALK.delete(SNOW_WALK.keys().next().value);
   return w;
