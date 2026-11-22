@@ -2306,7 +2306,7 @@ function buildWindField() {
   windCv.width = w * dpr; windCv.height = h * dpr; windCv.style.width = `${w}px`; windCv.style.height = `${h}px`;
   const gx = Math.ceil(w / WCELL), gy = Math.ceil(h / WCELL), FX = new Float32Array(gx * gy), FY = new Float32Array(gx * gy), FS = new Float32Array(gx * gy), FA = new Float32Array(gx * gy), FL = new Float32Array(gx * gy);
   const FD = new Float32Array(gx * gy), FZ = new Float32Array(gx * gy); // the snow the day's wind moves here (in) and the ground's height (m)
-  const FT = new Float32Array(gx * gy); // how much the air tumbles here (a lee rotor), 0–1
+  const FTB = new Float32Array(gx * gy); // how much the air tumbles here (a lee rotor), 0–1 (not FT: that's feet, used below)
   if (WINDU) for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++) {
     const x = (i + 0.5) * WCELL, y = (j + 0.5) * WCELL, ll = map.unproject([x, y]); if (!ll) continue;
     // Only where this bit of screen is the ground (not sky above the horizon): the place it points at projects back
@@ -2350,7 +2350,7 @@ function buildWindField() {
     const dx = q[0] - a[0], dy = q[1] - a[1], dl = Math.hypot(dx, dy), o = j * gx + i; if (dl < 1e-6) continue;
     FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp; FA[o] = fade * zfade; FL[o] = dl; // (dl: screen px per 200 m here: perspective)
     let tr = 0; if (MOV) for (const [p, wt] of gridW(ll.lat, ll.lng)) { const k = p * NL + lv; tr += wt * (MOV[k] * (1 - wl) + MOV[k + 1] * wl) / 10; }
-    FD[o] = tr; FZ[o] = el / ex; FT[o] = sol ? sol[2] : 0;
+    FD[o] = tr; FZ[o] = el / ex; FTB[o] = sol ? sol[2] : 0;
   }
   // Smoothed once (each cell with its neighbours, by their speed): the sources change cell to cell (WindNinja, the
   // solver, the forecast), and unsmoothed the streaks kinked at every cell edge (7% of neighbours turned > 45°).
@@ -2360,7 +2360,7 @@ function buildWindField() {
     for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= gx || jj >= gy) continue; const q = jj * gx + ii, wt = FS[q] * (a || b ? 0.5 : 1); x += FX[q] * wt; y += FY[q] * wt; }
     const l = Math.hypot(x, y); if (l > 1e-6) { SX[o] = x / l; SY[o] = y / l; }
   }
-  windField = { gx, gy, FX: SX, FY: SY, FS, FA, FL, FD, FZ, FT, w, h };
+  windField = { gx, gy, FX: SX, FY: SY, FS, FA, FL, FD, FZ, FT: FTB, w, h };
   windParts = Array.from({ length: Math.round(w * h / 1600) }, () => seedPart({}, w, h, true));
 }
 // A streak starts somewhere there's wind (a few tries), part-way through its life at first so they don't all start together.
@@ -2422,7 +2422,7 @@ function windFrame() {
       // crest into the lee, or the wind slows to about half what lifted it - it slows and settles (the purple of wind
       // loading) and soon ends: that's the slab building.
       p.zmax = Math.max(p.zmax, f[6]); p.sp0 = Math.max(p.sp0, sp);
-      if (!p.dep && (sp < p.sp0 * 0.55 || p.zmax - f[6] > p.drop)) p.dep = true;
+      if (!p.dep && p.age > 12 && (sp < p.sp0 * 0.5 || p.zmax - f[6] > p.drop)) p.dep = true; // (carried a little way first)
       const st = step * (p.dep ? 0.28 : 0.9), wob = Math.sin(p.age * 0.8 + p.ph) * 0.35;
       const sx = p.x + dx * st - dy * wob, sy = p.y + dy * st + dx * wob;
       if (a > 0.03) {
