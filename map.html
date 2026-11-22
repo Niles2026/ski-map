@@ -570,22 +570,32 @@ function coverOf(r) { // the run's cover now, or null while it loads (asks for i
     const u = (d - L[i - 1]) / Math.max(1e-6, L[i] - L[i - 1]), lon = P[i - 1][0] + (P[i][0] - P[i - 1][0]) * u, lat = P[i - 1][1] + (P[i][1] - P[i - 1][1]) * u;
     S.push({ lon, lat, z: r.zt + (r.zb - r.zt) * (d / tot) });
   }
-  Promise.all(S.map((s) => {
+  // Each sample's exposure too, 0 (sheltered) to 1 (a ridgetop), for how fast it melts later (coverOn).
+  Promise.all([Promise.all(S.map((s) => {
     const n = 2 ** 9, fx = (s.lon + 180) / 360 * n, sy = Math.sin(s.lat * D2R), fy = (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n;
     return snowFor({ x: Math.floor(fx), y: Math.floor(fy), z: 9 }).then((t) => {
       if (!t) return null;
       const px = Math.min(255, Math.floor((fx % 1) * 256)), py = Math.min(255, Math.floor((fy % 1) * 256)), o = Math.floor(py / BS) * NB + Math.floor(px / BS);
       return Math.max(0, t.fit.A[o] + t.fit.B[o] * s.z);
     });
-  })).then((D) => {
+  })), Promise.all(S.map((s) => exposureAt(s.lat, s.lon).catch(() => 0)))]).then(([D, X]) => {
     if (D.some((d) => d == null)) { COVER.set(r, { none: true, at: Date.now() }); return; } // no NOAA data there: no judgment (asked again in 10 min, not on every re-pick)
     const cov = D.filter((d) => d >= SKIABLE_IN).length / D.length; let top = 0; while (top < D.length && D[top] >= SKIABLE_IN) top++;
-    COVER.set(r, { cov, top: top / D.length, base: D[D.length - 1], D });
+    COVER.set(r, { cov, top: top / D.length, base: D[D.length - 1], D, X });
     clearTimeout(coverT); coverT = setTimeout(() => { bestRun(); }, 400); // (re-pick once a batch is in)
   }, () => COVER.set(r, { none: true, at: Date.now() }));
   return null;
 }
 let coverT = 0;
+// Exposure of a place: its ground (terrain tiles, zoom 12) above the mean of 16 points around it, 8 at 400 m and 8 at
+// 1 km; 30 m or less above counts as sheltered (0), 90 m or more as a ridgetop (1), blended between.
+async function exposureAt(lat, lon) {
+  const n = 2 ** 12, kx = Math.cos(lat * D2R);
+  const elev = async (la, lo) => { const fx = (lo + 180) / 360 * n, s = Math.sin(la * D2R), fy = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n; const E = await terrarium(12, Math.floor(fx), Math.floor(fy)); return E[Math.floor((fy % 1) * 256) * 256 + Math.floor((fx % 1) * 256)]; };
+  const ring = []; for (const r of [400, 1000]) for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4; ring.push(elev(lat + Math.cos(a) * r / 110540, lon + Math.sin(a) * r / (111320 * kx))); }
+  const [e, ...R] = await Promise.all([elev(lat, lon), ...ring]);
+  return sstep(30, 90, e - R.reduce((a, b) => a + b, 0) / R.length);
+}
 // The cover on a later day: today's measured depth at each sample, carried forward hour by hour from the start of today
 // to 9 AM that day at the sample's height (the run's forecast point): new snow added at its ratio, settled to 55% of
 // its fresh depth; melt on hours above freezing (0.5 mm of water a °C-day, the air taken 1 °C cooler than the model's
@@ -594,16 +604,22 @@ let coverT = 0;
 // archived GFS: mean error 1.8″ at a day, 3.8″ at 5, 4.9″ at 10 (no change: 1.9 / 5.2 / 7.0; the old today-plus-storm-
 // total: 3.6 / 4.6 / 6.1), unbiased; fitting either half of the winter and testing on the other gave the same rates.
 // (Textbook melt, 3 mm a °C-day, ran ~4″ thin by day 10: free-air warmth over-melts a snowpack.)
-// The hourly change at a point and height, from the start of today (cached: the same for every run there).
-const SNOW_WALK = new Map(); // `p/z` -> { i1, add (in), loss (in) }
-function snowWalk(p, z) {
-  const key = `${p}/${Math.round(z / 50) * 50}`; let w = SNOW_WALK.get(key); if (w) return w;
+// Ridgetops (exposureAt; 20 of the stations stand 60 m+ above their surroundings) melt twice as fast, 1 mm a °C-day:
+// fitted on their own, that took their 10-day error from 6.2″ (1.8″ too deep) to 6.1″ (0.6″); a fit of the sheltered
+// sites alone changed nothing. (The stations are level clearings even on ridges: wind scouring of real crests isn't in
+// this data.)
+// The hourly change at a point, height and exposure (0–1, in halves), from the start of today (cached: the same for
+// every run there).
+const SNOW_WALK = new Map(); // `p/z/x` -> { i1, add (in), loss (in) }
+function snowWalk(p, z, x = 0) {
+  x = Math.round(x * 2) / 2;
+  const key = `${p}/${Math.round(z / 50) * 50}/${x}`; let w = SNOW_WALK.get(key); if (w) return w;
   const F = FORCING[p], i1 = F ? F.time.indexOf(`${DAYS[0]}T00:00`) : -1; if (i1 < 0) return null;
   const n = F.time.length - i1, add = new Float32Array(n), loss = new Float32Array(n);
   for (let h = 0; h < n; h++) {
     const i = i1 + h, L = SkiModel.levels(F, i); if (!L) continue;
     const T = SkiModel.tempAt(L, z) - 1, P = F.P[i] ?? 0, fl = F.fl[i] ?? L[0][0] + L[0][1] / 0.0065, f = clamp((z - (fl - 550)) / 500, 0, 1); // (snow share: as model.js)
-    const rain = P * (1 - f), melt = Math.max(0, T) * 0.5 / 24 + rain * Math.max(0, T) / 80; // mm of water
+    const rain = P * (1 - f), melt = Math.max(0, T) * (0.5 + 0.5 * x) / 24 + rain * Math.max(0, T) / 80; // mm of water
     add[h] = P * f * SkiModel.kuchera(L, z) / 10 * 0.55 / 2.54;
     loss[h] = (melt / 3 + rain * 0.1) / 2.54; // (cm of snow at ~300 kg/m³ per mm of water; rain packing 1 mm a mm)
   }
@@ -616,7 +632,7 @@ function coverOn(r, iso, s) {
   const W = gridW(s.lat, s.lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1; if (p < 0 || !FORCING[p]) return c;
   const T = FORCING[p].time, i9 = T.indexOf(`${iso}T09:00`), i2 = i9 >= 0 ? i9 : T.length; // (past the forecast's end: as far as it goes)
   const D = c.D.map((d0, k) => {
-    const w = snowWalk(p, r.zt + (r.zb - r.zt) * k / (c.D.length - 1)); if (!w) return d0;
+    const w = snowWalk(p, r.zt + (r.zb - r.zt) * k / (c.D.length - 1), c.X?.[k] ?? 0); if (!w) return d0;
     let d = d0; for (let h = 0, e = i2 - w.i1; h < e; h++) d = Math.max(0, d + w.add[h] - w.loss[h]);
     return d;
   });
@@ -2077,7 +2093,7 @@ function dayConfidence(iso, lat, lon, zmid) {
   // GFS's new snow: the day scored again on its precipitation (NBM's where it has none).
   let gIn = null;
   if (F.gP && both >= 12) { const P = F.P.map((v, i) => F.gP[i] ?? v); gIn = scoreDay({ ...F, P }, i0, zmid, zmid, sun).depthIn; }
-  return { c, n, agree, pop, near, nIn: b.depthIn, gIn, line: b.daySnowLine, zmid };
+  return { c, n, agree, pop, near, nIn: b.depthIn, gIn, line: b.daySnowLine, zmid, tot };
 }
 const fmtIn = (v) => (v == null ? '–' : v < 0.5 ? '0″' : v < 10 ? `${Math.round(v * 2) / 2}″` : `${Math.round(v)}″`);
 const confCol = (c) => (c >= 0.7 ? GOOD : c >= 0.45 ? OKC : BAD), confTxt = (c) => (c >= 0.7 ? 'HIGH' : c >= 0.45 ? 'MEDIUM' : 'LOW');
@@ -2101,7 +2117,12 @@ function showConfidence() {
   const W = 352, H = 92, top = 10, bot = 16, N = DAYS.length, X = (i) => 8 + i * (W - 16) / (N - 1);
   const pts = CONF.map((q, i) => {
     if (!q) return null;
-    const a = q.nIn, g = q.gIn ?? a, u = 1 - q.c, lo = Math.min(a, g) * (1 - 0.6 * u), hi = Math.max(a, g) * (1 + 1.2 * u) + 2 * u * (q.pop ?? 0.3);
+    // The likely range: where the day's total fell 8 times in 10 last winter (14 NWAC gauges, Dec-Mar, each day against
+    // NBM and GFS forecasts made 0-7 days before; fitted on odd dates, 81% inside on the even ones, wet days). Models ran
+    // wetter than the gauges, so the low end sits well under the forecast. The fixed part (mm of water) in snow at the
+    // day's own snow-to-precipitation ratio.
+    const a = q.nIn, g = q.gIn ?? a, u = 1 - q.c, inPerMm = q.tot > 1 ? a / q.tot : 12 / 25.4;
+    const lo = Math.min(a, g) * Math.max(0, 0.6 - 0.3 * u), hi = Math.max(a, g) * (1 + 1.5 * u) + (4 * u + 5) * (q.pop ?? 0.3) * inPerMm;
     return { i, a, g, lo, hi, c: q.c };
   });
   const ok = pts.filter(Boolean), max = Math.max(6, ...ok.map((p) => p.hi)), Y = (v) => top + (H - top - bot) * (1 - v / max);
