@@ -1444,6 +1444,8 @@ function draggable(el, handle, key) {
 const SNOWOBS = 'https://api.snowobs.com/wx/v1/station/data', SNOWOBS_KEY = '71ad26d7aaf410e39efe91bd414d32e1db5d';
 const STATIONS = { list: [], at: 0 };
 const windCol = (mph) => (mph == null ? '#8e9db2' : mph < 10 ? '#9fd8ff' : mph < 20 ? '#4deb85' : mph < 30 ? '#ffb048' : mph < 45 ? '#ff6b5a' : '#d228ff');
+// The same colours for the wind streaks (as rgba, with their alpha), whitened a little so they read as moving air.
+const windRGBA = (mph, a) => { const h = windCol(mph), c = [1, 3, 5].map((i) => Math.round(parseInt(h.slice(i, i + 2), 16) * 0.75 + 255 * 0.25)); return `rgba(${c[0]},${c[1]},${c[2]},${a.toFixed(3)})`; };
 // The stations and their last 24 hours are kept until the next hourly update (localStorage): reopening the map soon after doesn't fetch them again.
 const ST_KEY = 'ski-stations';
 // NWAC's stations report once an hour (on the hour); the readings are in by ~20 past. So the stations are fetched
@@ -2323,8 +2325,33 @@ function buildWindField() {
     const dx = q[0] - a[0], dy = q[1] - a[1], dl = Math.hypot(dx, dy), o = j * gx + i; if (dl < 1e-6) continue;
     FX[o] = dx / dl; FY[o] = dy / dl; FS[o] = sp; FA[o] = fade * zfade; FL[o] = dl; // (dl: screen px per 200 m here: perspective)
   }
-  windField = { gx, gy, FX, FY, FS, FA, FL, w, h };
-  windParts = Array.from({ length: Math.round(w * h / 2400) }, () => { const life = 70 + Math.random() * 90; return { x: Math.random() * w, y: Math.random() * h, age: Math.random() * life, life }; });
+  // Smoothed once (each cell with its neighbours, by their speed): the sources change cell to cell (WindNinja, the
+  // solver, the forecast), and unsmoothed the streaks kinked at every cell edge (7% of neighbours turned > 45°).
+  const SX = new Float32Array(FX), SY = new Float32Array(FY);
+  for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++) {
+    const o = j * gx + i; if (FS[o] < 1) continue; let x = 0, y = 0;
+    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= gx || jj >= gy) continue; const q = jj * gx + ii, wt = FS[q] * (a || b ? 0.5 : 1); x += FX[q] * wt; y += FY[q] * wt; }
+    const l = Math.hypot(x, y); if (l > 1e-6) { SX[o] = x / l; SY[o] = y / l; }
+  }
+  windField = { gx, gy, FX: SX, FY: SY, FS, FA, FL, w, h };
+  windParts = Array.from({ length: Math.round(w * h / 1600) }, () => seedPart({}, w, h, true));
+}
+// A streak starts somewhere there's wind (a few tries), part-way through its life at first so they don't all start together.
+function seedPart(p, w, h, first = false) {
+  const F = windField;
+  for (let k = 0; k < 6; k++) { p.x = Math.random() * w; p.y = Math.random() * h; if (!F) break; const i = Math.floor(p.x / WCELL), j = Math.floor(p.y / WCELL); if (F.FS[j * F.gx + i] >= 1) break; }
+  p.life = 90 + Math.random() * 120; p.age = first ? Math.random() * p.life : 0; return p;
+}
+// The field at a screen point, blended from the four cells around it: [dir x, dir y, km/h, fade, px per 200 m].
+function fieldAt(x, y) {
+  const F = windField, fx = x / WCELL - 0.5, fy = y / WCELL - 0.5, i0 = Math.floor(fx), j0 = Math.floor(fy), a = fx - i0, b = fy - j0;
+  let dx = 0, dy = 0, s = 0, fa = 0, fl = 0, wt = 0;
+  for (const [i, j, w] of [[i0, j0, (1 - a) * (1 - b)], [i0 + 1, j0, a * (1 - b)], [i0, j0 + 1, (1 - a) * b], [i0 + 1, j0 + 1, a * b]]) {
+    if (i < 0 || j < 0 || i >= F.gx || j >= F.gy || w <= 0) continue; const o = j * F.gx + i; if (F.FS[o] < 1) continue;
+    dx += F.FX[o] * w; dy += F.FY[o] * w; s += F.FS[o] * w; fa += F.FA[o] * w; fl += F.FL[o] * w; wt += w;
+  }
+  if (wt < 0.25) return null; const l = Math.hypot(dx, dy) || 1;
+  return [dx / l, dy / l, s / wt, fa / wt, fl / wt];
 }
 function windFrame() {
   if (!windOn) return;
@@ -2337,23 +2364,19 @@ function windFrame() {
   if (windFieldDirty) buildWindField();
   const g = windCv.getContext('2d'), { gx, gy, FX, FY, FS, FA, w, h } = windField, dpr = devicePixelRatio || 1;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.globalCompositeOperation = 'destination-in'; g.fillStyle = 'rgba(0,0,0,0.88)'; g.fillRect(0, 0, w, h); // trails fade (short)
+  g.globalCompositeOperation = 'destination-in'; g.fillStyle = 'rgba(0,0,0,0.955)'; g.fillRect(0, 0, w, h); // trails fade over ~25 frames: streamlines
   // (The zoom fade of forecast-only wind is per cell, in FA: buildWindField.)
-  g.globalCompositeOperation = 'source-over'; g.lineWidth = 1.2; g.lineCap = 'round';
+  g.globalCompositeOperation = 'source-over'; g.lineWidth = 1.3; g.lineCap = 'round';
   for (const p of windParts) {
-    const i = Math.floor(p.x / WCELL), j = Math.floor(p.y / WCELL), o = j * gx + i;
-    const inside = i >= 0 && j >= 0 && i < gx && j < gy, sp = inside ? FS[o] : 0;
-    if (!inside || p.age++ > p.life) { p.x = Math.random() * w; p.y = Math.random() * h; p.age = 0; p.life = 70 + Math.random() * 90; continue; }
-    if (sp < 1) continue;
-    // Gentle: ~0.6 px a frame at 40 km/h (each streak fades in and out over its life, and toward the area's edge).
-    // Speed in perspective: by how many screen px 200 m of ground takes here (distant ground: slower), softened; ~0.6 px
-    // a frame at 40 km/h on flat ground at zoom 10.
-    // (Capped: close in, 200 m of ground spans hundreds to thousands of px and the streaks would shoot off screen.)
-    const step = 0.6 * (sp / 40) * clamp(Math.sqrt(Math.max(0.05, windField.FL[o]) / 1.9), 0.25, 3), nx = p.x + FX[o] * step, ny = p.y + FY[o] * step;
-    const a = (0.1 + 0.35 * sstep(5, 70, sp)) * Math.sin(Math.PI * p.age / p.life) * FA[o];
-    if (a < 0.02) { p.x = nx; p.y = ny; continue; }
-    g.strokeStyle = `rgba(235,244,255,${a.toFixed(3)})`;
-    g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(nx, ny); g.stroke();
+    const f = p.x >= 0 && p.y >= 0 && p.x < w && p.y < h ? fieldAt(p.x, p.y) : null;
+    if (!f || p.age++ > p.life) { seedPart(p, w, h); continue; }
+    const [dx, dy, sp, fa, fl] = f;
+    // Speed: light wind still drifts (a floor), stronger moves faster (square root, so a gale doesn't streak across);
+    // in perspective by how many screen px 200 m of ground takes here (distant ground slower), softened and capped
+    // (close in 200 m spans hundreds of px).
+    const step = (0.35 + 1.1 * Math.sqrt(sp / 40)) * clamp(Math.sqrt(Math.max(0.05, fl) / 1.9), 0.3, 2.5), nx = p.x + dx * step, ny = p.y + dy * step;
+    const a = (0.3 + 0.5 * sstep(5, 60, sp)) * Math.sin(Math.PI * p.age / p.life) * fa;
+    if (a > 0.03) { g.strokeStyle = windRGBA(sp * 0.621, a); g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(nx, ny); g.stroke(); }
     p.x = nx; p.y = ny;
   }
 }
@@ -2734,5 +2757,37 @@ addEventListener('blur', () => held.clear());
 setDay(day);
 loadForcing((F) => { FORCING_RAW = F; FORCING = adjustForcing(F); setDay(day); if (H48.size) computeStationK(); }).catch((e) => status(`FORECAST FAILED: ${e.message}`));
 window.skiMap = { map, selectRun, clearRun, ROUTES, AVY };
+// ---------- A 45-second demo tour, for recording (the app starts it with --demo): statewide, into Rainier's peaks
+// with the wind, the day's best run flown, the light, a peak found and clicked. Waits for the map to load first.
+async function skiDemo() {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const idle = () => new Promise((r) => { if (map.loaded()) r(); else map.once('idle', r); });
+  const fly = (o, ms) => new Promise((r) => { map.once('moveend', r); map.flyTo({ ...o, duration: ms, essential: true, curve: 1.2 }); });
+  if (!ready) await new Promise((r) => map.once('load', r));
+  popup.remove(); clearRun(); document.querySelector('#search input')?.blur();
+  applyView('ski'); setDay(DAYS[DAYS.length > 5 ? 5 : 0]);
+  map.jumpTo({ center: [-121.2, 47.4], zoom: 6.9, pitch: 35, bearing: -10 }); await idle(); await wait(400);
+  // 0–7 s: the state, slowly turning, ski quality painted.
+  await fly({ center: [-121.35, 47.25], zoom: 7.6, pitch: 50, bearing: 15 }, 6500);
+  // 7–15 s: down into Rainier with the wind on: streaks breaking over the ridges.
+  applyView('avy');
+  await fly({ center: [-121.72, 46.85], zoom: 12.6, pitch: 62, bearing: 40 }, 4500);
+  await wait(1800);
+  await fly({ center: [-121.70, 46.852], zoom: 13.2, pitch: 66, bearing: 95 }, 2400);
+  // 15–27 s: the day's best run, flown.
+  applyView('ski'); bestRun();
+  const r = bestShown?.r; if (r) { selectRun(r); await wait(11500); stopTour(); }
+  // 27–33 s: another day: the light and the cloud deck.
+  clearRun(); applyView('vis'); setDay(DAYS[DAYS.length > 2 ? 2 : 0], true); await wait(5500);
+  // 33–40 s: a peak found: Shuksan, then its summit clicked (the popup's charts).
+  await fly({ center: [-121.6, 48.83], zoom: 12.8, pitch: 60, bearing: -30 }, 4200);
+  const ll = new maplibregl.LngLat(-121.5976, 48.8312); map.fire('click', { lngLat: ll, point: map.project(ll), originalEvent: {} });
+  await wait(2800);
+  // 40–45 s: pulling back out.
+  popup.remove(); applyView('ski');
+  await fly({ center: [-121.2, 47.6], zoom: 7.2, pitch: 40, bearing: 0 }, 4500);
+}
+window.skiDemo = skiDemo;
+window.__TAURI__?.event?.listen('ski-demo', () => skiDemo());
 </script>
 </body></html>
