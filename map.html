@@ -240,7 +240,10 @@ const FT = 0.3048, WORLD = 40075016.686, TZ = 'America/Los_Angeles', NDAYS = 12;
 const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const comp = (a) => COMPASS[Math.round((((a % 360) + 360) % 360) / 45) % 8];
 const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-const today = new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
+// Replay (map.html?replay=YYYY-MM-DD): that day as today, on Open-Meteo's archive of the forecasts made then - for
+// testing the scores on past days. No avalanche ratings, NOAA snow cover or station corrections (all only live).
+const REPLAY = (() => { const v = new URLSearchParams(location.search).get('replay'); return /^\d{4}-\d{2}-\d{2}$/.test(v ?? '') ? v : null; })();
+const today = REPLAY ?? new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
 const status = (t) => { const s = document.getElementById('status'); s.textContent = t || ''; s.style.display = t ? 'block' : 'none'; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -300,12 +303,12 @@ let FORCING = null, QDAY = null, NEW24 = null, STORM = null; // the day's grades
 let SURFU = null, SURFV = null, SURF = null; // per point: the day's surface wind (NBM 10 m, km/h toward east/north), and whether there is one
 let MOV = null, WDIR = null, MSPD = null, WINDU = null, WINDV = null; // (MSPD: the wind speed that moved it, km/h) // per point and level: snow the wind moved (0.1 in) and where from (0–255 → 0–360°); per point: the day's ridgetop wind (km/h, east/north, toward)
 let INC = null, SHD = null, HAS = null; // HAS: per point, the point whose forecast stands for it (itself, or for a lowland point with none fetched its nearest grid point that has one; −1: none near) // the day's light per point and level (9 am–3 pm, 0–255): in cloud, and direct sun (your shadow)
-const FKEY = 'https://ski-map.local/forcing/wa2'; // (wa2: the grid plus the ski spots)
+const FKEY = REPLAY ? `https://ski-map.local/forcing/replay/${REPLAY}` : 'https://ski-map.local/forcing/wa2'; // (wa2: the grid plus the ski spots)
 let fcache = null;
 async function savedForcing() {
   try {
     fcache ??= await caches.open('ski-forcing');
-    const r = (await fcache.match(FKEY)) ?? (await fcache.match('https://ski-map.local/forcing/wa')); // (the grid-only one, from before the ski spots)
+    const r = (await fcache.match(FKEY)) ?? (REPLAY ? null : await fcache.match('https://ski-map.local/forcing/wa')); // (the grid-only one, from before the ski spots)
     if (r) return { F: await r.json(), at: +r.headers.get('x-at') };
   } catch { /* none */ }
   return null;
@@ -332,7 +335,7 @@ async function fetchFresh(quiet) {
   // 14 days (2 back for storm totals, 12 ahead): past 14 days Open-Meteo charges double.
   const say = (t) => status(quiet ? `UPDATING FORECAST  ${t}` : `LOADING FORECAST  ${t}`);
   const keep = await skiPoints();
-  const got = await SkiForcing.fetchForcing(keep.map((p) => PTS[p]), { start: addDays(today, -2), end: addDays(today, NDAYS - 1), tz: TZ,
+  const got = await SkiForcing.fetchForcing(keep.map((p) => PTS[p]), { start: addDays(today, -2), end: addDays(today, NDAYS - 1), tz: TZ, host: REPLAY ? 'historical-forecast-api.open-meteo.com' : undefined,
     onProgress: (n, t) => say(`${Math.round(n / t * 100)}%`), onWait: () => say('(OPEN-METEO RATE LIMIT: WAITING A MINUTE)') });
   const F = new Array(PTS.length).fill(null); keep.forEach((p, k) => { F[p] = got[k]; });
   try { await fcache?.put(FKEY, new Response(JSON.stringify(F), { headers: { 'x-at': String(Date.now()), 'content-type': 'application/json' } })); } catch { /* too big or blocked */ }
@@ -343,7 +346,7 @@ async function loadForcing(use) {
   if (s && s.F.find(Boolean)?.time?.includes(`${today}T00:00`)) {
     const spotsMissing = !s.F[NG]; s.F.length = PTS.length; // (a forecast saved before the ski spots: grid only, spots filled in by the refresh)
     for (let p = 0; p < PTS.length; p++) s.F[p] ??= null;
-    use(s.F);
+    use(s.F); if (REPLAY) return; // (a replay's past forecasts don't change)
     // Stale (over 12 hr), saved before the cloud layers were fetched, or without the ski spots: refresh in the
     // background, but not again within 2 hours of the last try (it failed, or the window closed before it finished).
     // Sparing on purpose: a refresh is ~500 places × 4 requests, a big share of Open-Meteo's free daily allowance.
@@ -762,6 +765,7 @@ function groundTxt(r) {
 }
 const coverStats = (D, N) => { const ok = D.map((d, k) => d >= N[k]); let top = 0; while (top < D.length && ok[top]) top++; return { cov: ok.filter(Boolean).length / D.length, top: top / D.length, base: D[D.length - 1], D, N }; };
 function coverOf(r) { // the run's cover now, or null while it loads (asks for it once)
+  if (REPLAY) return null; // (NOAA's is today's only)
   const c = COVER.get(r); if (c === 'pending') return null; if (c?.none) { if (Date.now() - c.at < 600e3) return null; } else if (c) return c;
   COVER.set(r, 'pending');
   const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]);
@@ -2016,7 +2020,7 @@ function computeStationK() { // from the stations' last 48 h (H48) and the forec
   FORCING = adjustForcing(FORCING_RAW); setDay(day);
 }
 function adjustForcing(RAW) {
-  if (!STATION_K?.list.length) return RAW;
+  if (!STATION_K?.list.length || REPLAY) return RAW;
   const iNow = RAW.find(Boolean)?.time.indexOf(STATION_K.now) ?? -1, list = STATION_K.list; if (iNow < 0) return RAW;
   return RAW.map((F, p) => {
     if (!F) return F;
@@ -2176,7 +2180,7 @@ function avyDanger(lat, lon, band, dayOffset) {
   const d = dayDanger(z, dayOffset); if (!d) return null;
   return d[BANDS[band]] ?? null;
 }
-fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC').then((r) => r.json()).then(async (j) => {
+(REPLAY ? Promise.reject(new Error('replay: no past ratings')) : fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC')).then((r) => r.json()).then(async (j) => {
   AVY.geo = j;
   (j.features ?? []).forEach((f, k) => {
     const g = f.geometry, rings = g.type === 'Polygon' ? [g.coordinates[0]] : g.type === 'MultiPolygon' ? g.coordinates.map((p) => p[0]) : [];
@@ -3664,7 +3668,23 @@ function setLayer(k, v) {
   const L = LAYERS.find((x) => x && x[0] === k); if (!L || layerState[k] === v) return;
   layerState[k] = v; if (boxes[k]) boxes[k].checked = v; L[3](v);
   stripBtns[k]?.classList.toggle('on', v); updateKey(k === 'sample' ? ['avy'] : [k]);
+  if (k === 'naip' || k === 'cloud') photoShade();
 }
+// Over the aerial imagery the photo carries its own relief (its summer shadows), so the lidar relief's low-sun shadows
+// soften to a third and its highlights to a little; with the cloud layer on too they all but go - in the flat light the
+// cloud layer shows there'd be no crisp shadows - and the cloud's blue flat-light tint turns neutral and lighter, so the
+// photo shows through it. Without the imagery, as before.
+function photoShade() {
+  if (!map.getLayer?.('shade')) return;
+  const im = !!layerState.naip, cl = !!layerState.cloud, k = !im ? 1 : cl ? 0.2 : 0.35;
+  map.setPaintProperty('shade', 'hillshade-exaggeration', ['interpolate', ['linear'], ['zoom'], 10.5, 0, 12, 0.6 * k, 14, 0.9 * k, 16, 1 * k]);
+  map.setPaintProperty('shade', 'hillshade-shadow-color', `rgba(0,0,0,${im ? (cl ? 0.35 : 0.55) : 0.9})`);
+  map.setPaintProperty('shade', 'hillshade-highlight-color', `rgba(255,255,255,${im ? 0.12 : 0.3})`);
+  map.setPaintProperty('shade', 'hillshade-accent-color', `rgba(0,0,0,${im ? 0.25 : 0.55})`);
+  map.setPaintProperty('cloud', 'raster-saturation', im ? -0.7 : 0);
+  map.setPaintProperty('cloud', 'raster-opacity', im ? 0.75 : 1);
+}
+map.on('load', photoShade);
 const stripBtns = {};
 // The layer strip's buttons (short tags; the name and the shortcut key in the tooltip).
 const STRIP = { grades: ['Q', 'q'], snow: ['SN', 's'], cloud: ['CL', 'c'], avy: ['AV', 'a'], slope: ['∠', 'd'], windload: ['WL', 'l'], wind: ['W', 'w'],
