@@ -1823,9 +1823,12 @@ function dayPlan(r, iso) {
   const up = (r.app + extraKm + r.gain / 100) / 4, down = (r.len + (r.zt - r.zb) / 100) / 10, out = (r.exit + extraKm + r.exitGain / 100) / 4;
   const tour = up + down + out + 0.5 + (r.glacier ? 1 : 0), dh = drive / 60; // glacier travel: an hour more (roping up, the slower pace)
   const lat = r.pts[1], lon = r.pts[0], sun = sunTimes(iso, lat, lon);
-  const start = Math.max(4 + dh, sun.rise - 0.5), finish = start + tour, home = finish + dh;
+  // The rest of the day adds up too: gearing up at the car before skinning, changing out of ski gear after, and gas
+  // and dinner on the way home.
+  const GEAR_UP = 0.25, GEAR_OFF = 0.25, STOPS = 0.75;
+  const start = Math.max(4 + dh + GEAR_UP, sun.rise - 0.5), finish = start + tour, home = finish + GEAR_OFF + STOPS + dh;
   const fits = finish <= sun.set + 0.25 && home <= 20;
-  return { depart: start - dh, start, finish, home, tour, drive, via, closed: !!c, sun, fits };
+  return { depart: start - GEAR_UP - dh, start, finish, home, tour, drive, via, closed: !!c, sun, fits };
 }
 // How good a run is that day: the grade at its middle height and aspect, less for too much snow and avalanche danger.
 function runScore(r, iso) {
