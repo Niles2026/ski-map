@@ -242,7 +242,42 @@ fn open_settings(app: &tauri::AppHandle) {
     });
 }
 
+/// The map's pages and scripts, from %USERPROFILE%\Ski map data\web when it holds a newer copy than the one built into
+/// the app (its version.txt, milliseconds, against the built-in one's), else built in. So an update to the map is just
+/// new files in that folder (app/publish-web.mjs): the open map sees version.txt change and reloads itself, where it
+/// was; no reinstall, no restart. Only changes to this program itself need the installer.
+struct DiskAssets<R: tauri::Runtime> { inner: Box<dyn tauri::Assets<R>>, dir: Option<std::path::PathBuf>, built: u64 }
+impl<R: tauri::Runtime> DiskAssets<R> {
+    fn disk_newer(&self) -> Option<&std::path::Path> {
+        let d = self.dir.as_deref()?;
+        let v: u64 = std::fs::read_to_string(d.join("version.txt")).ok()?.trim().parse().ok()?;
+        (v > self.built).then_some(d)
+    }
+}
+impl<R: tauri::Runtime> tauri::Assets<R> for DiskAssets<R> {
+    fn get(&self, key: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let rel = key.as_ref().trim_start_matches('/');
+        let safe = !rel.is_empty() && !rel.contains("..") && rel.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
+        if safe { if let Some(d) = self.disk_newer() { if let Ok(b) = std::fs::read(d.join(rel)) { return Some(std::borrow::Cow::Owned(b)); } } }
+        self.inner.get(key)
+    }
+    fn iter(&self) -> Box<tauri::utils::assets::AssetsIter<'_>> { self.inner.iter() }
+    fn csp_hashes(&self, html_path: &tauri::utils::assets::AssetKey) -> Box<dyn Iterator<Item = tauri::utils::assets::CspHash<'_>> + '_> { self.inner.csp_hashes(html_path) }
+}
+
+struct NoAssets;
+impl<R: tauri::Runtime> tauri::Assets<R> for NoAssets {
+    fn get(&self, _: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> { None }
+    fn iter(&self) -> Box<tauri::utils::assets::AssetsIter<'_>> { Box::new(std::iter::empty()) }
+    fn csp_hashes(&self, _: &tauri::utils::assets::AssetKey) -> Box<dyn Iterator<Item = tauri::utils::assets::CspHash<'_>> + '_> { Box::new(std::iter::empty()) }
+}
+
 fn main() {
+    let mut ctx = tauri::generate_context!();
+    let inner = ctx.set_assets(Box::new(NoAssets)); // (a placeholder while swapping)
+    let built = inner.get(&"/version.txt".into()).and_then(|b| String::from_utf8_lossy(&b).trim().parse().ok()).unwrap_or(0);
+    let dir = std::env::var("USERPROFILE").ok().map(|h| std::path::PathBuf::from(h).join("Ski map data").join("web"));
+    ctx.set_assets(Box::new(DiskAssets { inner, dir, built }));
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![open_meteoblue, meteoblue_cloud])
         // A second start (the desktop shortcut while the app runs in the tray): the map opens in this one.
@@ -324,7 +359,7 @@ fn main() {
                 .build(app)?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(ctx)
         .expect("error while starting Ski Map");
     // Closing the map leaves the app in the tray (for the morning meteoblue update); Quit ends it.
     app.run(|_, ev| { if let tauri::RunEvent::ExitRequested { code: None, api, .. } = ev { api.prevent_exit(); } });

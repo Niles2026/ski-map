@@ -17,6 +17,13 @@ Washington backcountry ski forecast in a 3D map, as a Windows app (Tauri 2). Mov
 - routes.js is onX-derived: keep it local (git-ignored).
 - No weather-model tuning in the settings UI; model settings are tuned against observations (stations, webcams).
 
+## Updating the installed app
+- Changes to the map's files (map.html, model.js, routes.js, any file prepare.mjs copies): `node app/publish-web.mjs`.
+  It copies them to %USERPROFILE%\Ski map data\web with a new version.txt; the app serves that folder while it's newer
+  than the built-in copy, and an open map reloads itself within ~20 s, where it was. No reinstall, no restart.
+- Changes to the app itself (app/src-tauri: main.rs, Cargo, tauri.conf, icons): build and install (below). A new
+  build is newer than the published folder, so it takes over until the next publish.
+
 ## Build and install
 - npm install (once), then: cd app; npx tauri build
 - Installer: app/src-tauri/target/release/bundle/nsis/Ski Map_1.0.0_x64-setup.exe (installs to %LOCALAPPDATA%\Ski Map).

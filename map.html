@@ -1479,7 +1479,15 @@ map.on('moveend', () => setTimeout(() => { if (map._elevationFreeze && !map.isMo
 let ready = false;
 map.on('load', () => { ready = true; map.setTerrain(terrainNow()); drawContext(); avyRefresh(); drawPeaks(); haze(); });
 // Kept as it settles (not during a fly-by): the view and the selected run, so a reopened map is where it was.
-const saveCam = () => { try { const c = map.getCenter(); localStorage.setItem('ski-map-cam', JSON.stringify({ center: [+c.lng.toFixed(5), +c.lat.toFixed(5)], zoom: +map.getZoom().toFixed(2), pitch: +map.getPitch().toFixed(1), bearing: +map.getBearing().toFixed(1), run: SEL?.name ?? null })); } catch { /* fine */ } };
+// A watchdog too: a camera that has gone invalid (zoom NaN: seen once in the app, close in at 70° tilt; the map then
+// draws nothing and the wind streaks throw on every frame) goes back to the last good one.
+let goodCam = null;
+setInterval(() => {
+  const t = map.transform, ok = Number.isFinite(t._zoom) && Number.isFinite(t._pitch) && Number.isFinite(t._center?.lng) && Number.isFinite(t._center?.lat);
+  if (ok) { goodCam = { center: map.getCenter(), zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() }; return; }
+  try { map.stop(); map.jumpTo(goodCam ?? { center: [-121.5, 47.3], zoom: 7, pitch: 0, bearing: 0 }); } catch (e) { console.warn('camera reset', e); }
+}, 2000);
+const saveCam = () => { if (!Number.isFinite(map.transform._zoom)) return; try { const c = map.getCenter(); localStorage.setItem('ski-map-cam', JSON.stringify({ center: [+c.lng.toFixed(5), +c.lat.toFixed(5)], zoom: +map.getZoom().toFixed(2), pitch: +map.getPitch().toFixed(1), bearing: +map.getBearing().toFixed(1), run: SEL?.name ?? null })); } catch { /* fine */ } };
 onSettled(() => { if (!tour) saveCam(); });
 // The run that was selected comes back too, without its fly-by: the view stays where it was.
 map.on('load', () => {
@@ -3464,7 +3472,7 @@ function clearGround() {
   const cp = map.transform.getCameraPosition(), g = groundAt(cp.lngLat.lng, cp.lngLat.lat); if (g == null) return;
   const need = g * (map.getTerrain()?.exaggeration || 1) + CAM_CLEAR - cp.altitude; if (need <= 0) return;
   const h = camHeight(); if (h <= 0) return;
-  map.jumpTo({ zoom: Math.max(map.getMinZoom(), map.getZoom() - Math.log2((h + need) / h)) });
+  const z = Math.max(map.getMinZoom(), map.getZoom() - Math.log2((h + need) / h)); if (Number.isFinite(z)) map.jumpTo({ zoom: z });
 }
 map.on('moveend', () => { if (!tour && !kbRaf) setTimeout(clearGround, 0); });
 function kbStep(t) {
@@ -3564,6 +3572,18 @@ addEventListener('blur', () => held.clear());
 setDay(day);
 loadForcing((F) => { FORCING_RAW = F; FORCING = adjustForcing(F); SNOW_WALK.clear(); setDay(day); if (H48.size) computeStationK(); }).catch((e) => status(`FORECAST FAILED: ${e.message}`));
 window.skiMap = { map, selectRun, clearRun, ROUTES, AVY };
+// Updates in the background (the app, main.rs DiskAssets): when the map's files are republished (app/publish-web.mjs)
+// their version.txt changes; the map saves where it is and reloads itself (it opens again on the same view, day, run
+// and layers). Checked every 20 s; not during a fly-by or the demo, nor while you're typing.
+if (window.__TAURI__) {
+  let v0 = null;
+  const ver = () => fetch('/version.txt', { cache: 'no-store' }).then((r) => (r.ok ? r.text() : null)).catch(() => null);
+  ver().then((v) => { v0 = v?.trim() ?? null; });
+  setInterval(async () => {
+    const v = (await ver())?.trim(); if (!v || !v0 || v === v0 || tour || document.activeElement?.closest?.('input, textarea')) return;
+    saveCam(); location.reload();
+  }, 20000);
+}
 // ---------- A 2-minute demo tour, for recording (the app starts it with --demo). One journey round Rainier, done the
 // way you'd use the map: a cursor moves to each thing and clicks it (a ripple shows the click) - a day, a long run on
 // Rainier (flown), a peak searched, the avalanche view with the wind (the camera still), the light on a cloudy day, a
