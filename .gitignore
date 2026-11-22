@@ -5,3 +5,5 @@ node_modules/
 app/dist/
 app/src-tauri/target/
 app/src-tauri/gen/
+# The one-file app with the data packed in (tools/pack-exe.mjs): gigabytes
+release/

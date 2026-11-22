@@ -265,6 +265,30 @@ impl<R: tauri::Runtime> tauri::Assets<R> for DiskAssets<R> {
     fn csp_hashes(&self, html_path: &tauri::utils::assets::AssetKey) -> Box<dyn Iterator<Item = tauri::utils::assets::CspHash<'_>> + '_> { self.inner.csp_hashes(html_path) }
 }
 
+/// Data packed onto the end of the exe itself (tools/pack-exe.mjs: the lidar tiles and WindNinja grids), so one file
+/// carries everything: [the program][each file's bytes][index JSON {"lidar/14/x/y.png": [offset, length], …}]
+/// [index length, u64 little-endian]["SKIPACK1"]. Read on demand; a file in %USERPROFILE%\Ski map data wins (newer
+/// downloads), and a plain exe (no pack) just uses that folder.
+struct Pack { file: std::sync::Mutex<std::fs::File>, index: std::collections::HashMap<String, (u64, u32)> }
+static PACK: std::sync::OnceLock<Option<Pack>> = std::sync::OnceLock::new();
+fn load_pack() -> Option<Pack> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    let len = f.metadata().ok()?.len(); if len < 16 { return None; }
+    let mut tail = [0u8; 16]; f.seek(SeekFrom::Start(len - 16)).ok()?; f.read_exact(&mut tail).ok()?;
+    if &tail[8..] != b"SKIPACK1" { return None; }
+    let n = u64::from_le_bytes(tail[..8].try_into().ok()?); if n > len - 16 { return None; }
+    let mut idx = vec![0u8; n as usize]; f.seek(SeekFrom::Start(len - 16 - n)).ok()?; f.read_exact(&mut idx).ok()?;
+    let index = serde_json::from_slice(&idx).ok()?;
+    Some(Pack { file: std::sync::Mutex::new(f), index })
+}
+fn pack_read(key: &str) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let p = PACK.get_or_init(load_pack).as_ref()?; let &(off, n) = p.index.get(key)?;
+    let mut f = p.file.lock().ok()?; let mut b = vec![0u8; n as usize];
+    f.seek(SeekFrom::Start(off)).ok()?; f.read_exact(&mut b).ok()?; Some(b)
+}
+
 struct NoAssets;
 impl<R: tauri::Runtime> tauri::Assets<R> for NoAssets {
     fn get(&self, _: &tauri::utils::assets::AssetKey) -> Option<std::borrow::Cow<'_, [u8]>> { None }
@@ -300,11 +324,10 @@ fn main() {
             let safe = !path.is_empty() && !path.contains("..") && path.chars().all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '.' || c == '-' || c == '_');
             let res = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
             // wind/… : the WindNinja grids (wallpaper/ski/windninja.mjs); meteoblue/captures.json: the meteogram captures; anything else: lidar tiles.
-            let file = std::env::var("USERPROFILE").ok().filter(|_| safe).map(|h| {
-                let base = std::path::PathBuf::from(h).join("Ski map data");
-                if path.starts_with("wind/") || path == "meteoblue/captures.json" { base.join(&path) } else { base.join("lidar").join(&path) }
-            });
-            match file.and_then(|f| std::fs::read(f).ok()) {
+            let key = if path.starts_with("wind/") || path == "meteoblue/captures.json" { path.clone() } else { format!("lidar/{path}") };
+            let file = std::env::var("USERPROFILE").ok().filter(|_| safe).map(|h| std::path::PathBuf::from(h).join("Ski map data").join(&key));
+            // (the folder first; else what's packed in the exe)
+            match file.and_then(|f| std::fs::read(f).ok()).or_else(|| if safe { pack_read(&key) } else { None }) {
                 Some(bytes) => res.status(200).header("Content-Type", if path.ends_with(".png") { "image/png" } else if path.ends_with(".json") { "application/json" } else { "application/octet-stream" }).body(bytes).unwrap(),
                 None => res.status(404).body(Vec::new()).unwrap(),
             }
