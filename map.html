@@ -1690,6 +1690,12 @@ function screenAt(lng, lat, elev) { // a place at a given height (m) to screen p
 // faster free wind above, and behind a crest in strong wind the flow separates and the lee slope sits in slack,
 // eddying air.
 let WSOL = null, wsolSeq = 0;
+// The solver's settings. lid: the layer's top over the high ground (m); ex0/ex1: how far (m) a summit must stand
+// above its ~1 km surroundings to start / fully reach into the free wind; exMax: how far it goes toward that wind;
+// sep: how much the lee slows in separated flow; noSurf: the share of the free wind used where there's no surface wind.
+// Tuned against 17 NWAC stations and WindNinja's grids (21 Nov 2026): a shallower layer helps a little; reaching
+// summits into the free wind made sheltered high points too windy (Hurricane Ridge, White Chuck), so it's off.
+const WP = { lid: 250, ex0: 50, ex1: 300, exMax: 0, sep: 0.65, noSurf: 0.7, ...(window.WIND_PARAMS ?? {}) };
 function windAtCell(lat, lon, m) { // [free u, v at height m; surface u, v (or null)] from the forecast points (km/h toward)
   const fl = clamp((m / FT - L0) / LD, 0, NL - 1.001), lv = Math.floor(fl), wl = fl - lv;
   let u = 0, v = 0, su = 0, sv = 0, sw = 0;
@@ -1720,10 +1726,10 @@ async function solveWind() {
     const lat = lat0 + (j + 0.5) / n * (lat1 - lat0), lon = lon0 + (i + 0.5) / n * (lon1 - lon0), fx = mx(lon), fy = my(lat);
     const E = tiles.get(`${Math.floor(fx)},${Math.floor(fy)}`), e = E ? Math.max(0, E[Math.floor((fy % 1) * 256) * 256 + Math.floor((fx % 1) * 256)]) : 0;
     const [u, v, s] = windAtCell(lat, lon, e), o = j * n + i;
-    Z[o] = e; FU[o] = u; FV[o] = v; U[o] = s ? s[0] : u * 0.7; V[o] = s ? s[1] : v * 0.7;
+    Z[o] = e; FU[o] = u; FV[o] = v; U[o] = s ? s[0] : u * WP.noSurf; V[o] = s ? s[1] : v * WP.noSurf;
   }
   // The layer: its top a few hundred metres over the high ground.
-  const zs = Float32Array.from(Z).sort(), top = zs[Math.floor(n * n * 0.97)] + 500, H = new Float32Array(n * n);
+  const zs = Float32Array.from(Z).sort(), top = zs[Math.floor(n * n * 0.97)] + WP.lid, H = new Float32Array(n * n);
   for (let o = 0; o < n * n; o++) H[o] = Math.max(120, top - Z[o]);
   const hf = (a, b) => (H[a] + H[b]) / 2; // layer depth on a cell face
   const B = new Float32Array(n * n), P = new Float32Array(n * n);
@@ -1745,14 +1751,14 @@ async function solveWind() {
     // Exposed summits reach into the free wind: blend toward it by how far the ground stands above its ~1 km surroundings.
     let around = 0, na = 0; const r = Math.max(1, Math.round(1000 / dx));
     for (const [a, b] of [[r, 0], [-r, 0], [0, r], [0, -r]]) { const ii = i + a, jj = j + b; if (ii >= 0 && jj >= 0 && ii < n && jj < n) { around += Z[jj * n + ii]; na++; } }
-    const tpi = na ? Z[o] - around / na : 0, ex = sstep(50, 300, tpi);
+    const tpi = na ? Z[o] - around / na : 0, ex = WP.exMax * sstep(WP.ex0, WP.ex1, tpi);
     u += (FU[o] - u) * ex; v += (FV[o] - v) * ex;
     // Lee separation: upwind within ~600 m, ground well above this spot, and wind strong enough to leave the slope.
     const sp = Math.hypot(u, v);
     if (sp > 15) {
       let zup = Z[o]; const sx = -u / sp, sy = -v / sp;
       for (let d = dx; d <= 600; d += Math.min(dx, dy)) { const ii = Math.round(i + sx * d / dx), jj = Math.round(j + sy * d / dy); if (ii < 0 || jj < 0 || ii >= n || jj >= n) break; zup = Math.max(zup, Z[jj * n + ii]); }
-      const k = 1 - 0.65 * sstep(40, 200, zup - Z[o]) * sstep(15, 45, sp); u *= k; v *= k;
+      const k = 1 - WP.sep * sstep(40, 200, zup - Z[o]) * sstep(15, 45, sp); u *= k; v *= k;
     }
     OU[o] = u; OV[o] = v;
   }
