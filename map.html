@@ -2757,57 +2757,113 @@ addEventListener('blur', () => held.clear());
 setDay(day);
 loadForcing((F) => { FORCING_RAW = F; FORCING = adjustForcing(F); setDay(day); if (H48.size) computeStationK(); }).catch((e) => status(`FORECAST FAILED: ${e.message}`));
 window.skiMap = { map, selectRun, clearRun, ROUTES, AVY };
-// ---------- A 45-second demo tour, for recording (the app starts it with --demo): statewide, into Rainier's peaks
-// with the wind, the day's best run flown, the light, a peak found and clicked. Waits for the map to load first.
+// ---------- A 2-minute demo tour, for recording (the app starts it with --demo). One journey round Rainier, done the
+// way you'd use the map: a cursor moves to each thing and clicks it (a ripple shows the click) - the best day, its
+// card (the run flown), the avalanche view with the wind, a peak searched, the light on a cloudy day, a spot's
+// charts - then a long, slow pull back. Camera moves are slow and joined up; every wait has a time limit; a newer
+// tour stops this one.
 let demoTok = null;
 async function skiDemo() {
-  // Every wait has a time limit (a flight's end or the map going idle can be missed: never hang), and a newer tour
-  // stops this one.
   const tok = demoTok = {}, alive = () => demoTok === tok;
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const idle = () => Promise.race([new Promise((r) => { if (map.loaded()) r(); else map.once('idle', r); }), wait(8000)]);
-  const fly = (o, ms) => { if (!alive()) return Promise.resolve(); map.flyTo({ ...o, duration: ms, essential: true, curve: 1.2 }); return wait(ms + 150); };
+  const idle = (max = 8000) => Promise.race([new Promise((r) => { if (map.loaded()) r(); else map.once('idle', r); }), wait(max)]);
+  const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+  const fly = (o, ms, curve = 1.1) => { if (!alive()) return Promise.resolve(); map.flyTo({ ...o, duration: ms, essential: true, curve, easing: ease }); return wait(ms + 120); };
+  const glide = (o, ms) => { if (!alive()) return Promise.resolve(); map.easeTo({ ...o, duration: ms, essential: true, easing: (t) => t }); return wait(ms + 60); }; // steady orbits
+  // The cursor: an arrow drawn over the page, moved smoothly; a click is a ring spreading from its tip.
+  let cur = document.getElementById('demo-cursor');
+  if (!cur) {
+    cur = document.createElement('div'); cur.id = 'demo-cursor';
+    cur.innerHTML = '<svg width="30" height="30" viewBox="0 0 24 24"><path d="M4.5 2.5l14 8.6-6.1 1.4-3 5.7z" fill="#fff" stroke="#0b1018" stroke-width="1.4" stroke-linejoin="round"/></svg>';
+    cur.style.cssText = 'position:fixed;left:0;top:0;z-index:99999;pointer-events:none;filter:drop-shadow(0 2px 5px #000c);transform-origin:4px 3px;transition:transform .12s';
+    document.body.append(cur);
+  }
+  let cx = innerWidth * 0.62, cy = innerHeight * 0.55;
+  const place = () => { cur.style.left = `${cx - 4}px`; cur.style.top = `${cy - 3}px`; };
+  cur.style.display = ''; place();
+  const move = (x, y, ms = 900) => new Promise((r) => { const x0 = cx, y0 = cy, t0 = performance.now(); const step = (n) => { const t = Math.min(1, (n - t0) / ms), e = ease(t); cx = x0 + (x - x0) * e; cy = y0 + (y - y0) * e; place(); if (t < 1) requestAnimationFrame(step); else r(); }; requestAnimationFrame(step); });
+  const ripple = () => { const d = document.createElement('div'); d.style.cssText = `position:fixed;left:${cx - 22}px;top:${cy - 22}px;width:44px;height:44px;border-radius:50%;border:2.5px solid #9fe3ff;box-shadow:0 0 14px #9fe3ffaa;pointer-events:none;z-index:99998;transform:scale(.15);opacity:1;transition:transform .55s cubic-bezier(.2,.7,.3,1),opacity .6s ease-out`; document.body.append(d); requestAnimationFrame(() => { d.style.transform = 'scale(1)'; d.style.opacity = '0'; }); setTimeout(() => d.remove(), 700); cur.style.transform = 'scale(.82)'; setTimeout(() => { cur.style.transform = ''; }, 140); };
+  const center = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  const clickEl = async (el, act, ms = 900) => { if (!el || !alive()) return; await move(...center(el), ms); await wait(160); ripple(); await wait(90); (act ?? (() => el.click()))(); };
+  const viewBtn = (v) => document.querySelector(`#views button[data-v="${v}"]`);
+  const dayBtn = (iso) => btns[DAYS.indexOf(iso)];
+  const near = (r, km) => kmBetween(r.pts[1], r.pts[0], 46.853, -121.76) < km;
+
+  // A fade from black hides the setting up (the days scored), and the tour fades back to black at its end.
+  let fade = document.getElementById('demo-fade');
+  if (!fade) { fade = document.createElement('div'); fade.id = 'demo-fade'; fade.style.cssText = 'position:fixed;inset:0;background:#000;z-index:99997;pointer-events:none;opacity:1;transition:opacity 1.6s ease'; document.body.append(fade); }
+  fade.style.transition = 'none'; fade.style.opacity = '1'; cur.style.display = 'none';
   if (!ready) await new Promise((r) => map.once('load', r));
-  popup.remove(); clearRun(); document.querySelector('#search input')?.blur();
-  applyView('ski'); setDay(DAYS[DAYS.length > 5 ? 5 : 0]);
-  map.jumpTo({ center: [-121.2, 47.4], zoom: 6.9, pitch: 35, bearing: -10 }); await idle(); await wait(400);
-  if (!alive()) return;
-  window.__demoStep = '0–7 s:';
-  // 0–7 s: the state, slowly turning, ski quality painted.
-  await fly({ center: [-121.35, 47.25], zoom: 7.6, pitch: 50, bearing: 15 }, 6500);
-  if (!alive()) return;
-  window.__demoStep = '7–15 s:';
-  // 7–15 s: down into Rainier with the wind on: streaks breaking over the ridges.
-  applyView('avy');
-  await fly({ center: [-121.72, 46.85], zoom: 12.6, pitch: 62, bearing: 40 }, 4500);
-  await wait(1800);
-  await fly({ center: [-121.70, 46.852], zoom: 13.2, pitch: 66, bearing: 95 }, 2400);
-  if (!alive()) return;
-  window.__demoStep = '15–27 s:';
-  // 15–27 s: the day's best run, flown.
-  applyView('ski'); bestRun();
-  const r = bestShown?.r; if (r) { selectRun(r); await wait(11500); stopTour(); }
-  if (!alive()) return;
-  window.__demoStep = '27–33 s:';
-  // 27–33 s: another day: the light and the cloud deck.
-  clearRun(); applyView('vis'); setDay(DAYS[DAYS.length > 2 ? 2 : 0], true); await wait(5500);
-  if (!alive()) return;
-  window.__demoStep = '33–40 s:';
-  // 33–40 s: a peak found: Shuksan, then its summit clicked (the popup's charts).
-  await fly({ center: [-121.6, 48.83], zoom: 12.8, pitch: 60, bearing: -30 }, 4200);
-  // (the click goes to the spot nearest the summit with no route or station under it: those would take the click)
-  const s0 = map.project([-121.5976, 48.8312]), hitL = ['r-hit', 'st-dot', 'rose-bg', 'rose-petal'].filter((l) => map.getLayer(l));
+  popup.remove(); clearRun(); document.querySelector('#find input')?.blur();
+  // The days: the best near Rainier (its best run within 40 km), and the cloudiest at Paradise for the light.
+  const scoreOf = (iso) => { const keep = day; setDay(iso); const b = bestShown; setDay(keep); return b ? { iso, q: b.s.q, r: b.r } : null; };
+  const opts = DAYS.map(scoreOf).filter(Boolean);
+  const goodDay = (opts.filter((o) => near(o.r, 40) && !(o.q < STAY_Q)).sort((a, b) => b.q - a.q)[0] ?? opts.sort((a, b) => b.q - a.q)[0])?.iso ?? DAYS[0];
+  const pW = gridW(46.786, -121.735), pP = pW.reduce((a, b) => (b[1] > a[1] ? b : a))[0], PF = FORCING[pP];
+  const cloudDay = DAYS.filter((d) => d !== goodDay).map((d) => ({ d, c: lightDay(PF, PF.time.indexOf(`${d}T00:00`), 1650)?.inCloud ?? 0 })).sort((a, b) => b.c - a.c)[0]?.d ?? DAYS[1];
+  applyView('ski'); setDay(DAYS[0]);
+  map.jumpTo({ center: [-121.15, 47.35], zoom: 6.85, pitch: 38, bearing: -14 }); await idle(10000); await wait(1200);
+  fade.style.transition = 'opacity 1.6s ease'; fade.style.opacity = '0'; cur.style.display = '';
+
+  if (!alive()) return; window.__demoStep = 'state';
+  // 0–10 s: the whole state, slowly turning.
+  await glide({ center: [-121.3, 47.25], zoom: 7.25, pitch: 48, bearing: 6 }, 8500);
+
+  if (!alive()) return; window.__demoStep = 'day';
+  // 10–16 s: the best day picked; the map glides to its best run.
+  await clickEl(dayBtn(goodDay), () => setDay(goodDay));
+  const best = bestShown?.r;
+  if (best) { const P = co(best.pts), m = P[P.length >> 1]; await fly({ center: m, zoom: 11.6, pitch: 58, bearing: 25 }, 5200, 1.3); }
+
+  if (!alive()) return; window.__demoStep = 'run';
+  // 16–34 s: its card clicked: the run flown.
+  await clickEl(panel, () => { if (best) selectRun(best); }, 1000);
+  await move(innerWidth * 0.5, innerHeight * 0.62, 1400);
+  await wait(12500); stopTour();
+
+  if (!alive()) return; window.__demoStep = 'avy';
+  // 34–52 s: the avalanche view, with the wind: a slow turn round Rainier's upper mountain.
+  await clickEl(viewBtn('avy'));
+  clearRun(); await move(innerWidth * 0.48, innerHeight * 0.5, 900);
+  await fly({ center: [-121.74, 46.86], zoom: 12.2, pitch: 62, bearing: 60 }, 4500, 1.2);
+  await glide({ bearing: 150, pitch: 66 }, 9000);
+
+  if (!alive()) return; window.__demoStep = 'search';
+  // 52–70 s: a peak searched: Little Tahoma, close in, the wind breaking over it.
+  const box = document.querySelector('#find input');
+  await clickEl(box, () => box.focus());
+  for (const ch of 'little tahoma') { box.value += ch; box.dispatchEvent(new Event('input', { bubbles: true })); await wait(85 + Math.random() * 70); }
+  await wait(500); ripple(); box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); box.blur();
+  await move(innerWidth * 0.55, innerHeight * 0.45, 1200);
+  await wait(3200);
+  await glide({ bearing: map.getBearing() + 60, pitch: 68 }, 8500);
+
+  if (!alive()) return; window.__demoStep = 'light';
+  // 70–80 s: the light: a cloudy day, the deck round Paradise.
+  await clickEl(viewBtn('vis'));
+  await clickEl(dayBtn(cloudDay), () => setDay(cloudDay), 800);
+  await fly({ center: [-121.73, 46.80], zoom: 11.3, pitch: 64, bearing: 20 }, 4800, 1.2);
+
+  if (!alive()) return; window.__demoStep = 'spot';
+  // 80–92 s: a spot clicked at Paradise: its charts (height and cloud deck, snow, wind, the day hour by hour).
+  const s0 = map.project([-121.735, 46.786]), hitL = ['r-hit', 'st-dot', 'rose-bg', 'rose-petal'].filter((l) => map.getLayer(l));
   let pt = s0; for (let d = 0, found = false; d <= 120 && !found; d += 12) for (let a = 0; a < 360 && !found; a += 30) { const q = { x: s0.x + d * Math.cos(a * D2R), y: s0.y + d * Math.sin(a * D2R) }; if (!map.queryRenderedFeatures([[q.x - 8, q.y - 8], [q.x + 8, q.y + 8]], { layers: hitL }).length) { pt = q; found = true; } }
+  await move(pt.x, pt.y, 1100); await wait(200); ripple(); await wait(80);
   const ll = map.unproject([pt.x, pt.y]); map.fire('click', { lngLat: ll, point: new maplibregl.Point(pt.x, pt.y), originalEvent: {} });
-  await wait(2800);
-  if (!alive()) return;
-  window.__demoStep = '40–45 s:';
-  // 40–45 s: pulling back out.
-  popup.remove(); applyView('ski');
-  await fly({ center: [-121.2, 47.6], zoom: 7.2, pitch: 40, bearing: 0 }, 4500);
+  await wait(1200); await move(innerWidth * 0.3, innerHeight * 0.7, 1500); await wait(6500);
+
+  if (!alive()) return; window.__demoStep = 'out';
+  // 92–120 s: back to ski quality, and a long, slow pull back out to the whole state.
+  popup.remove();
+  await clickEl(viewBtn('ski'));
+  await move(innerWidth * 0.75, innerHeight * 0.85, 1200);
+  await fly({ center: [-121.25, 47.15], zoom: 8.6, pitch: 52, bearing: -10 }, 7500, 1.05);
+  cur.style.display = 'none';
+  setTimeout(() => { if (alive()) fade.style.opacity = '1'; }, 7200); // (fade out over the last of the pull back)
+  await glide({ center: [-121.2, 47.35], zoom: 7.0, pitch: 40, bearing: -25 }, 9000);
+  await wait(800);
   window.__demoStep = 'done';
-}
-window.skiDemo = skiDemo;
+}window.skiDemo = skiDemo;
 window.__TAURI__?.event?.listen('ski-demo', () => skiDemo());
 </script>
 </body></html>
