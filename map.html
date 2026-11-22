@@ -241,7 +241,8 @@ const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const comp = (a) => COMPASS[Math.round((((a % 360) + 360) % 360) / 45) % 8];
 const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 // Replay (map.html?replay=YYYY-MM-DD): that day as today, on Open-Meteo's archive of the forecasts made then - for
-// testing the scores on past days. No avalanche ratings, NOAA snow cover or station corrections (all only live).
+// testing the scores on past days. Snow cover from NOAA's SNODAS for that day (tools/snodas.mjs); no avalanche ratings
+// (the sample forecast can stand in) or station corrections (both only live).
 const REPLAY = (() => { const v = new URLSearchParams(location.search).get('replay'); return /^\d{4}-\d{2}-\d{2}$/.test(v ?? '') ? v : null; })();
 const today = REPLAY ?? new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date());
 const status = (t) => { const s = document.getElementById('status'); s.textContent = t || ''; s.style.display = t ? 'block' : 'none'; };
@@ -678,7 +679,7 @@ const tile2lon = (x, z) => x / 2 ** z * 360 - 180;
 const merc = (x, y, z) => { const n = 2 ** z, s = WORLD / n; return [x * s - WORLD / 2, WORLD / 2 - (y + 1) * s, (x + 1) * s - WORLD / 2, WORLD / 2 - y * s]; };
 const SUN = (() => { const az = 315 * D2R, alt = 35 * D2R; return [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)]; })();
 const GREEN = [0.30, 0.92, 0.52], AMBER = [1.0, 0.69, 0.28];
-let SHOW_WATER = true, SHOW_SNOW = true, SHOW_CLOUD = true, SHOW_GRADES = true, SCENIC = false;
+let SHOW_WATER = true, SHOW_SNOW = true, SHOW_CLOUD = true, SHOW_GRADES = true, SCENIC = false, SHOW_NAIP = false;
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 // Snow on the ground today: NOAA NOHRSC's SNODAS analysis (1 km). Its map paints depth classes in colours; they're
@@ -732,7 +733,21 @@ function fitSnow(D, Ez) {
   }
   return { A, B: Bv, Mx };
 }
+// A replay's snow depth: NOAA's SNODAS for that day (the same snow analysis as the live layer; tools/snodas.mjs saves
+// it as replay/snodas/YYYY-MM-DD), in place of today's.
+const SNODAS = REPLAY ? Promise.all([fetch(`replay/snodas/${REPLAY}.json`).then((r) => (r.ok ? r.json() : null)), fetch(`replay/snodas/${REPLAY}.bin`).then((r) => (r.ok ? r.arrayBuffer() : null))])
+  .then(([m, b]) => (m && b ? { ...m, a: new Int16Array(b) } : null)).catch(() => null) : null;
 async function snowDepth(c, n = 256) { // inches, n×n over the tile; null if NOAA can't be reached
+  if (REPLAY) {
+    const S = await SNODAS; if (!S) return null;
+    const D = new Float32Array(n * n), N = 2 ** c.z;
+    for (let j = 0; j < n; j++) {
+      const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (c.y + (j + 0.5) / n) / N))) / D2R, r = Math.floor((S.lat0 - lat) / S.d);
+      if (r < 0 || r >= S.nrow) continue;
+      for (let i = 0; i < n; i++) { const k = Math.floor(((c.x + (i + 0.5) / n) / N * 360 - 180 - S.lon0) / S.d); if (k >= 0 && k < S.ncol) D[j * n + i] = Math.max(0, S.a[r * S.ncol + k]) / 25.4; }
+    }
+    return D;
+  }
   try {
     const url = `${SNOW}/export?bbox=${merc(c.x, c.y, c.z).join(',')}&bboxSR=3857&imageSR=3857&size=${n},${n}&format=png32&transparent=true&layers=show:3&f=image&d=${today}`;
     const [pal, im] = await Promise.all([snowPalette, fetch(url).then((r) => r.blob()).then((b) => createImageBitmap(b))]);
@@ -765,7 +780,6 @@ function groundTxt(r) {
 }
 const coverStats = (D, N) => { const ok = D.map((d, k) => d >= N[k]); let top = 0; while (top < D.length && ok[top]) top++; return { cov: ok.filter(Boolean).length / D.length, top: top / D.length, base: D[D.length - 1], D, N }; };
 function coverOf(r) { // the run's cover now, or null while it loads (asks for it once)
-  if (REPLAY) return null; // (NOAA's is today's only)
   const c = COVER.get(r); if (c === 'pending') return null; if (c?.none) { if (Date.now() - c.at < 600e3) return null; } else if (c) return c;
   COVER.set(r, 'pending');
   const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]);
@@ -911,10 +925,15 @@ function paintCore(job) {
       if (job.scenic) {
         const slS = Math.atan(Math.hypot(gx, gy)) / D2R, cont = lit * lit * (3 - 2 * lit);
         R = 0.05 + 0.30 * cont; Gc = 0.058 + 0.32 * cont; B = 0.075 + 0.37 * cont;
-        const dp = snow ? depthAt(r, k, e) : null, cover = (dp == null ? sstep(1100, 1450, e) : sstep(1, 8, dp)) * (1 - sstep(40, 54, slS)) * (0.3 + 0.7 * sstep(1350, 1900, e)); // (below treeline the timber hides most of it)
+        // (Snow at any depth, from half an inch: a dusting shows too. With the aerial photo under the tile (job.photo),
+        // the timber is the photo's, so snow isn't thinned below treeline, and everything that isn't snow is left clear
+        // for the photo - the summer image shows only below the snow line.)
+        const dp = snow ? depthAt(r, k, e) : null, cover = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 4, dp)) * (1 - sstep(40, 54, slS)) * (job.photo ? 1 : 0.3 + 0.7 * sstep(1350, 1900, e)); // (below treeline the timber hides most of it)
         if (cover > 0) { const w = 0.34 + 0.74 * cont; R += (0.87 * w - R) * cover; Gc += (0.91 * w - Gc) * cover; B += (0.98 * w - B) * cover; }
+        const o = (r * N + k) * 4;
+        if (job.photo) { px[o] = 0.87 * (0.34 + 0.74 * cont) * 255; px[o + 1] = 0.91 * (0.34 + 0.74 * cont) * 255; px[o + 2] = 0.98 * (0.34 + 0.74 * cont) * 255; px[o + 3] = 255 * cover; continue; }
         if (showWater) { const k2 = Math.min(N - 1, k + 2), r2 = Math.min(N - 1, r + 2), k0 = Math.max(0, k - 2), r0 = Math.max(0, r - 2); if (e <= 0.5 || (E[r * N + k2] === e && E[r * N + k0] === e && E[r2 * N + k] === e && E[r0 * N + k] === e)) { R = 0.04; Gc = 0.06; B = 0.09; } }
-        const o = (r * N + k) * 4; px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255; continue;
+        px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255; continue;
       }
       if (snow) {
         // Skiable snow reads as white peaks: strong, and brighter the deeper it is (still shaded by the relief).
@@ -1104,7 +1123,7 @@ function avyCore(job) {
 }
 async function encode(px, N, type) {
   const cv = new OffscreenCanvas(N, N); cv.getContext('2d').putImageData(new ImageData(px, N, N), 0, 0);
-  return (await cv.convertToBlob(type === 'jpeg' ? { type: 'image/jpeg', quality: 0.93 } : { type: 'image/png' })).arrayBuffer();
+  return (await cv.convertToBlob(type === 'jpeg' ? { type: 'image/jpeg', quality: 0.93 } : type === 'webp' ? { type: 'image/webp', quality: 0.92 } : { type: 'image/png' })).arrayBuffer();
 }
 // The worker pool: each worker gets the painters and their helpers as source, and the day's grades when they change.
 // A worker paints and encodes the tile image; MapLibre uploads it to the GPU.
@@ -1122,7 +1141,7 @@ try {
     `onmessage = async (m) => { const d = m.data; if (d.state) { STS.set(d.key, d.state); if (STS.size > 8) STS.delete(STS.keys().next().value); return; }
        const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; WINDU = s.WINDU; WINDV = s.WINDV; }
        const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : paintCore(j);
-       const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
+       const buf = await encode(px, j.N, j.kind === 'grade' ? (j.photo ? 'webp' : 'jpeg') : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
   ].join('\n');
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
@@ -1167,7 +1186,7 @@ function runJob(job, signal, bg = false, own = false) {
     if (S) ({ Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV } = S);
     const px = job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : job.kind === 'cloud' ? cloudCore(job) : job.kind === 'load' ? loadCore(job) : paintCore(job);
     [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV] = keep;
-    return encode(px, job.N, job.kind === 'grade' ? 'jpeg' : 'png');
+    return encode(px, job.N, job.kind === 'grade' ? (job.photo ? 'webp' : 'jpeg') : 'png'); // (webp: the photo-scenic tile is clear where there's no snow)
   }
   return new Promise((resolve, reject) => { QUEUE.push({ seq: ++jobSeq, job, signal, bg, resolve, reject, own }); pump(); });
 }
@@ -1194,7 +1213,7 @@ function paint(c, E, N, z, snowArea, signal, iso = day, bg = false) {
     snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
   }
   // (elevation() merged a fresh grid for this tile when it went a zoom deeper; at its own zoom E is the shared decoded tile)
-  return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES, scenic: SCENIC }, signal, bg, z > c.z);
+  return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES, scenic: SCENIC, photo: SCENIC && SHOW_NAIP && c.z >= 11 }, signal, bg, z > c.z);
 }
 const tileOf = (url, scheme) => { const [z, x, y] = url.slice(scheme.length + 3).split(/[?.]/)[0].split('/').map(Number); return { z, x, y }; };
 const gone = (ac) => { if (ac?.signal?.aborted) throw new DOMException('aborted', 'AbortError'); };
@@ -3682,17 +3701,19 @@ const LAYERS = [ // key, label, on, set
   ['lights', 'CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['borders', 'STATE LINES', true, (v) => visible(['borders'], v)],
   null,
-  ['scenic', 'SCENIC: SNOW AND ROCK', false, (v) => { SCENIC = v; refreshTiles(); }],
+  ['scenic', 'SCENIC: SNOW AND ROCK', false, (v) => { SCENIC = v; photoOrder(); refreshTiles(); }],
   ['cloudsea', 'CLOUD SEA (3D, THE DAY\'S DECK)', false, (v) => setCloudSea(v)],
-  ['naip', 'AERIAL IMAGERY (NAIP)', false, (v) => visible(['naip'], v)],
+  ['naip', 'AERIAL IMAGERY (NAIP)', false, (v) => { SHOW_NAIP = v; visible(['naip'], v); photoOrder(); if (SCENIC) refreshTiles(); }],
   ['lidar', 'LIDAR RELIEF CLOSE IN', true, (v) => { LIDAR_ON = v; visible(['shade'], v); refreshTiles(); }],
   ['3d', '3D TERRAIN', true, (v) => { if (v) { map.setTerrain(terrainNow()); if (map.getPitch() < 20) map.easeTo({ pitch: 50 }); } else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0 }); } }],
 ];
 const VIEWS = {
-  ski: { label: 'SKI QUALITY', rc: 'snow', set: { scenic: false, grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
-  vis: { label: 'VISIBILITY', rc: 'vis', set: { scenic: false, grades: false, snow: true, cloud: true, avy: false, slope: false, windload: false, wind: false } },
-  avy: { label: 'AVALANCHE', rc: 'avy', set: { scenic: false, grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
-  scenic: { label: 'SCENIC', rc: 'off', set: { scenic: true, cloudsea: true, grades: false, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
+  ski: { label: 'SKI QUALITY', rc: 'snow', set: { scenic: false, routes: true, roads: true, stations: true, grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
+  vis: { label: 'VISIBILITY', rc: 'vis', set: { scenic: false, routes: true, roads: true, stations: true, grades: false, snow: true, cloud: true, avy: false, slope: false, windload: false, wind: false } },
+  avy: { label: 'AVALANCHE', rc: 'avy', set: { scenic: false, routes: true, roads: true, stations: true, grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
+  // (Scenic hides the working layers - routes, roads, stations - and shows the aerial photo below the snow line; the
+  // other views bring the layers back. The photo stays as you set it there.)
+  scenic: { label: 'SCENIC', rc: 'off', set: { scenic: true, cloudsea: true, naip: true, grades: false, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false, routes: false, roads: false, stations: false } },
 };
 const layerState = Object.fromEntries(LAYERS.filter(Boolean).map(([k, , on]) => [k, on])), boxes = {};
 function setLayer(k, v) {
@@ -3716,6 +3737,15 @@ function photoShade() {
   map.setPaintProperty('cloud', 'raster-opacity', im ? 0.75 : 1);
 }
 map.on('load', photoShade);
+// In Scenic with the photo on, the photo goes under the painted tile (which is then clear except for the snow); else
+// over it, as before.
+function photoOrder() {
+  if (!map.getLayer?.('naip')) return; const under = SCENIC && SHOW_NAIP;
+  map.moveLayer('naip', under ? 'ski' : 'shade');
+  // (under the tile, fully opaque: where the tile is clear only the photo is there; over it, faded in from zoom 11)
+  map.setPaintProperty('naip', 'raster-opacity', under ? 1 : ['interpolate', ['linear'], ['zoom'], 11, 0, 12, 0.85]);
+}
+map.on('load', photoOrder);
 const stripBtns = {};
 // The layer strip's buttons (short tags; the name and the shortcut key in the tooltip).
 const STRIP = { grades: ['Q', 'q'], snow: ['SN', 's'], cloud: ['CL', 'c'], avy: ['AV', 'a'], slope: ['∠', 'd'], windload: ['WL', 'l'], wind: ['W', 'w'],
