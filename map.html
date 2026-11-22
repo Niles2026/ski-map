@@ -186,6 +186,7 @@
 <script src="routes.js"></script>
 <script src="towns.js"></script>
 <script src="avy-sample.js"></script>
+<script src="settings.js"></script>
 </head>
 <body>
 <div id="map"></div>
@@ -245,8 +246,13 @@ const NL = LEVELS.length, L0 = LEVELS[0], LD = 500;
 
 // ---------- Day picker (remembers the last day picked; first time, next Wednesday).
 const DAYS = Array.from({ length: NDAYS }, (_, i) => addDays(today, i));
-let day = (() => { try { const s = localStorage.getItem('ski-map-day'); if (DAYS.includes(s)) return s; } catch { /* none */ }
-  const d = new Date(today + 'T12:00:00Z'); return addDays(today, ((3 - d.getUTCDay()) + 7) % 7 || 7); })();
+const SK = window.SKISET?.v ?? {}; // the settings (settings.js), one live object
+let day = (() => { // as the settings say: the last day picked (first time: next Wednesday), today, tomorrow, next Sat / Wed
+  const d = new Date(today + 'T12:00:00Z'), next = (wd) => addDays(today, ((wd - d.getUTCDay()) + 7) % 7 || 7);
+  if (SK.openDay === 'today') return today; if (SK.openDay === 'tomorrow') return addDays(today, 1);
+  if (SK.openDay === 'sat') return next(6); if (SK.openDay === 'wed') return next(3);
+  try { const s = localStorage.getItem('ski-map-day'); if (DAYS.includes(s)) return s; } catch { /* none */ }
+  return next(3); })();
 const btns = DAYS.map((iso, i) => {
   const d = new Date(iso + 'T12:00:00Z'), b = document.createElement('button');
   b.innerHTML = `${d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }).toUpperCase()}<small>${d.getUTCDate()}</small><i class="cf"></i>`;
@@ -318,7 +324,7 @@ async function loadForcing(use) {
     // background, but not again within 2 hours of the last try (it failed, or the window closed before it finished).
     // Sparing on purpose: a refresh is ~500 places × 4 requests, a big share of Open-Meteo's free daily allowance.
     let tried = 0; try { tried = +localStorage.getItem('ski-forcing-tried') || 0; } catch { /* none */ }
-    const want = Date.now() - s.at > 12 * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.hrrr10 || !s.F.find(Boolean)?.rh800 || spotsMissing;
+    const want = Date.now() - s.at > (SK.refreshH ?? 12) * 3600e3 || !s.F.find(Boolean)?.rh850 || !s.F.find(Boolean)?.hrrr10 || !s.F.find(Boolean)?.rh800 || spotsMissing;
     const go = want && Date.now() - tried > 2 * 3600e3;
     if (go) try { localStorage.setItem('ski-forcing-tried', String(Date.now())); } catch { /* fine */ }
     if (go) fetchFresh(true).then((F) => { use(F); status(''); }, (e) => {
@@ -368,7 +374,7 @@ function gradesFor(iso) {
 // Paradise and Crystal get the same profile.)
 const MB_KEY = 'ski-mb-cloud', MB_HOURS = 36, MB_NEAR = 12, MB_FAR = 25;
 let MBCAP = [], MB_GEN = 0;
-const mbLive = () => MBCAP.filter((c) => Date.now() - c.at < MB_HOURS * 3600e3);
+const mbLive = () => (SK.mbUse === false ? [] : MBCAP.filter((c) => Date.now() - c.at < (SK.mbHours ?? MB_HOURS) * 3600e3)); // (settings: use them at all, and for how long)
 try { MBCAP = JSON.parse(localStorage.getItem(MB_KEY) || '[]'); MBCAP = mbLive(); } catch { MBCAP = []; }
 function applyMB(FS) {
   if (!FS) return; const live = mbLive();
@@ -417,7 +423,7 @@ window.__TAURI__?.event?.listen('mb-cloud', (e) => {
   MBCAP = mbLive().filter((x) => kmBetween(x.lat, x.lon, c.lat, c.lon) > 3); MBCAP.push(c); // (a newer one for the same spot replaces it)
   try { localStorage.setItem(MB_KEY, JSON.stringify(MBCAP)); } catch { /* fine */ }
   MB_GEN++; if (FORCING) setDay(day);
-  if (!mbLoading) { status(`METEOBLUE CLOUD IN USE AROUND ${c.lat.toFixed(2)}, ${c.lon.toFixed(2)} FOR ${MB_HOURS} HR`); setTimeout(() => status(''), 6000); }
+  if (!mbLoading) { status(`METEOBLUE CLOUD IN USE AROUND ${c.lat.toFixed(2)}, ${c.lon.toFixed(2)} FOR ${SK.mbHours ?? MB_HOURS} HR`); setTimeout(() => status(''), 6000); }
 });
 const DS = new Map(); let DS_F = null, DS_MB = -1, GEN = 0, HAS_G = null;
 function dayState(iso) {
@@ -618,7 +624,7 @@ function settleSnow() {
 function snowFor(c) {
   const zs = Math.min(c.z, 9), dz = c.z - zs, ax = c.x >> dz, ay = c.y >> dz, key = `${zs}/${ax}/${ay}`;
   if (!snowAreas.has(key)) snowAreas.set(key, Promise.all([snowDepth({ x: ax, y: ay, z: zs }).then((D) => D ?? snowDepth({ x: ax, y: ay, z: zs })), terrarium(zs, ax, ay).catch(() => null)])
-    .then(([D, Ez]) => { const f = D && Ez ? fitSnow(D, Ez) : null; if (f) { snowFits.set(key, f); settleSnow(); } return f; }));
+    .then(([D, Ez]) => { const f = D && Ez ? fitSnow(D, Ez) : null; if (f) { f.D = D; snowFits.set(key, f); settleSnow(); } return f; }));
   return snowAreas.get(key).then((fit) => (fit ? { fit, zs, ax, ay, dz, ox: c.x - (ax << dz), oy: c.y - (ay << dz) } : null));
 }
 // Snow following the contours: in each ~6 km block (8×8 over the area, each fitted with its neighbours), NOAA's
@@ -631,13 +637,17 @@ function fitSnow(D, Ez) {
     let n = 0, se = 0, sd = 0, see = 0, sed = 0, nAll = 0;
     const y0 = Math.max(0, (bj - 1) * BS), y1 = Math.min(256, (bj + 2) * BS), x0 = Math.max(0, (bi - 1) * BS), x1 = Math.min(256, (bi + 2) * BS);
     for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
-      nAll++; const d = D[y * 256 + x]; if (d <= 0) continue;
+      nAll++; const d = D[y * 256 + x]; if (d <= 0 || d >= 100) continue; // (glacier depths, 100"+, left out of the season's line)
       const e = Ez[y * 256 + x]; n++; se += e; sd += d; see += e * e; sed += e * d;
     }
     const o = bj * NB + bi;
     if (n < 12) continue;                                  // (next to) no snow: none
     const vee = see / n - (se / n) ** 2, b = vee > 100 ? (sed / n - (se / n) * (sd / n)) / vee : 0;
-    if (b > 0) { const bb = Math.min(b, 0.12); Bv[o] = bb; A[o] = sd / n - bb * (se / n); } // deeper higher up (at most 12" more per 100 m): a snow line
+    // Deeper higher up: a snow line, at most 5" more per 100 m. (Glaciers are left out above, and the cap was 12": near
+    // the volcanoes the glaciers' 150-600" pulled the line that steep, and runs below them came out 3-10 times deeper
+    // than NWAC's stations measure: Paradise 46" against 5", 22 Nov 2026. Against 12 NWAC stations that day the
+    // average miss went from 13.5" to 4.8".)
+    if (b > 0) { const bb = Math.min(b, 0.05); Bv[o] = bb; A[o] = sd / n - bb * (se / n); }
     else { A[o] = (sd / n) * (n / nAll); Bv[o] = 0; }      // no clear trend: the block's average
   }
   return { A, B: Bv };
@@ -678,7 +688,8 @@ function coverOf(r) { // the run's cover now, or null while it loads (asks for i
     return snowFor({ x: Math.floor(fx), y: Math.floor(fy), z: 9 }).then((t) => {
       if (!t) return null;
       const px = Math.min(255, Math.floor((fx % 1) * 256)), py = Math.min(255, Math.floor((fy % 1) * 256)), o = Math.floor(py / BS) * NB + Math.floor(px / BS);
-      return Math.max(0, t.fit.A[o] + t.fit.B[o] * s.z);
+      const g = t.fit.D?.[py * 256 + px] ?? 0; // (on a glacier, NOAA's own depth there: the line leaves glaciers out)
+      return Math.max(0, t.fit.A[o] + t.fit.B[o] * s.z, g >= 100 ? g : 0);
     });
   })), Promise.all(S.map((s) => exposureAt(s.lat, s.lon).catch(() => 0)))]).then(([D, X]) => {
     if (D.some((d) => d == null)) { COVER.set(r, { none: true, at: Date.now() }); return; } // no NOAA data there: no judgment (asked again in 10 min, not on every re-pick)
@@ -1338,6 +1349,7 @@ const map = new maplibregl.Map({
   container: 'map', attributionControl: false, center: CAM0?.center ?? [-120.85, 47.3], zoom: CAM0?.zoom ?? startZoom, pitch: CAM0?.pitch ?? 40, bearing: CAM0?.bearing ?? 0,
   maxPitch: 70, // (steeper puts mostly far-off horizon on screen: lots to load for little to see)
   minZoom: 5.5, maxZoom: 17,
+  pixelRatio: Math.min(devicePixelRatio || 1, SK.pixelCap || 3), // (settings, Resources: map sharpness on high-DPI screens)
   style: {
     version: 8,
     glyphs: 'https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf', // (for the text lying flat in the wind roses)
@@ -1430,7 +1442,7 @@ map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribut
 const TERRAIN = { source: 'dem', exaggeration: 1.4 };
 // Height exaggeration by zoom: 1.4× for the statewide view (the range reads as mountains), easing to true scale
 // close in (at 1.4× a peak like Little Tahoma turned into a needle). Applied when the view settles.
-const exagAt = (z) => 1.4 - 0.4 * clamp((z - 9) / 4, 0, 1);
+const exagAt = (z) => { const far = SK.exagFar ?? 1.4, near = SK.exagNear ?? 1; return far - (far - near) * clamp((z - 9) / 4, 0, 1); }; // (settings)
 const terrainNow = () => ({ ...TERRAIN, exaggeration: +exagAt(map.getZoom()).toFixed(2) });
 // Work for when the view settles: once the camera has been still for 150 ms. The arrow keys, a peak orbit and a run
 // fly-by move the camera a step every frame, and each step ends a "move": running this on every one made them choppy.
@@ -1485,7 +1497,7 @@ function prefetchSoon() { // (one listener at a time: an orbit or fly-by ends a 
   map.once('idle', () => { pfWaiting = false; const tok = pfTok; setTimeout(() => { if (tok === pfTok) prefetch(tok); }, 400); });
 }
 async function prefetch(tok) {
-  if (!FORCING || !ready) return;
+  if (!FORCING || !ready || SK.prefetch === false) return; // (settings, Resources: off on a light computer)
   const kinds = [['ski', 'ski', skiTile], ['cloud', 'cloud', cloudTile], ['load-t', 'load', loadTile], ['avy-t', 'avy', avyTile]]
     .filter(([id]) => map.getStyle().layers.some((l) => l.source === id && (l.layout?.visibility ?? 'visible') !== 'none'));
   const i = DAYS.indexOf(day);
@@ -2069,14 +2081,16 @@ function dayPlan(r, iso) {
   let drive = a[4], extraKm = 0, via = a[0];
   const c = a[6] === 'trailhead' ? closureOf(a[0]) : null;
   if (c) { const rr = reroute(c, a[0]); drive = rr.gate.min; extraKm = rr.mi * 1.609; via = rr.gate.name; }
-  const up = (r.app + extraKm + r.gain / 100) / 4, down = (r.len + (r.zt - r.zb) / 100) / 10, out = (r.exit + extraKm + r.exitGain / 100) / 4;
-  const tour = up + down + out + 0.5 + (r.glacier ? 1 : 0), dh = drive / 60; // glacier travel: an hour more (roping up, the slower pace)
+  // (Paces, transitions, glacier time, gear and stops, earliest start and latest home: the settings' Trip planning.)
+  const upP = SK.upPace ?? 4, dnP = SK.downPace ?? 10;
+  const up = (r.app + extraKm + r.gain / 100) / upP, down = (r.len + (r.zt - r.zb) / 100) / dnP, out = (r.exit + extraKm + r.exitGain / 100) / upP;
+  const tour = up + down + out + (SK.transMin ?? 30) / 60 + (r.glacier ? SK.glacierH ?? 1 : 0), dh = drive / 60; // glacier travel: more time (roping up, the slower pace)
   const lat = r.pts[1], lon = r.pts[0], sun = sunTimes(iso, lat, lon);
   // The rest of the day adds up too: gearing up at the car before skinning, changing out of ski gear after, and gas
   // and dinner on the way home.
-  const GEAR_UP = 0.25, GEAR_OFF = 0.25, STOPS = 0.75;
-  const start = Math.max(4 + dh + GEAR_UP, sun.rise - 0.5), finish = start + tour, home = finish + GEAR_OFF + STOPS + dh;
-  const fits = finish <= sun.set + 0.25 && home <= 20;
+  const GEAR_UP = (SK.gearMin ?? 15) / 60, GEAR_OFF = GEAR_UP, STOPS = (SK.stopsMin ?? 45) / 60;
+  const start = Math.max((SK.leaveFrom ?? 4) + dh + GEAR_UP, sun.rise - 0.5), finish = start + tour, home = finish + GEAR_OFF + STOPS + dh;
+  const fits = finish <= sun.set + (SK.darkMin ?? 15) / 60 && home <= (SK.homeBy ?? 20);
   return { depart: start - GEAR_UP - dh, start, finish, home, tour, drive, via, closed: !!c, sun, fits };
 }
 // How good a run is that day: the grade at its middle height and aspect, less for too much snow and avalanche danger.
@@ -2226,7 +2240,7 @@ function card(r, plan, s, head, foot) {
       ${stat('DRIVE EACH WAY', plan ? hm(plan.drive) : '–', plan ? (plan.drive < 120 ? GOOD : plan.drive < 180 ? OKC : BAD) : DIM)}
     </div>${s.danger != null ? `<div class="bf" style="font-size:10px;color:${probs.length ? '#ffb048' : '#8e9db2'}">${probs.length ? `ON ITS ASPECT (${comp(r.aspect)}) AND ELEVATION: ${probs.map((q) => `${q.name.toUpperCase()} (${(q.likelihood || '').toUpperCase()})`).join(', ')}` : `NO FORECAST AVALANCHE PROBLEM ON ITS ASPECT (${comp(r.aspect)}) AND ELEVATION`}${AVY_SAMPLE ? ` · ${sampleTag()}` : ''}</div>` : ''}`;
   } else if (r.zt != null) h += `<div class="bf">${FORCING ? '' : 'FORECAST LOADING'}</div>`;
-  if (plan && !plan.fits) h += `<div class="times" style="align-items:center;justify-content:flex-start;gap:10px;color:#f1dfb8">${TENT(22)}<span style="color:#f1dfb8;font-size:10px">OVERNIGHT: ${plan.tour.toFixed(1)} HR OF TOURING DOESN'T FIT A 4 AM – 8 PM DAY</span></div>`;
+  if (plan && !plan.fits) h += `<div class="times" style="align-items:center;justify-content:flex-start;gap:10px;color:#f1dfb8">${TENT(22)}<span style="color:#f1dfb8;font-size:10px">OVERNIGHT: ${plan.tour.toFixed(1)} HR OF TOURING DOESN'T FIT A ${fmtT(SK.leaveFrom ?? 4).replace(':00', '')} – ${fmtT(SK.homeBy ?? 20).replace(':00', '')} DAY</span></div>`;
   else if (plan) h += `<div class="times"><div><span>LEAVE SEATTLE</span><b>${fmtT(plan.depart)}</b></div><div><span>SKIING</span><b>${fmtT(plan.start)} – ${fmtT(plan.finish)}</b></div><div><span>HOME</span><b style="${plan.fits ? '' : `color:${BAD}`}">${fmtT(plan.home)}</b></div></div>`;
   return `${h}<div class="bf">${foot}</div>`;
 }
@@ -2235,10 +2249,14 @@ function dayRuns(iso) {
   let n = 0; const all = [];
   for (const r of ROUTES) {
     if (r.kind !== 'down' || r.acc == null) continue;
-    const plan = dayPlan(r, iso); if (!plan?.fits) continue; n++;
+    const plan = dayPlan(r, iso); if (!plan?.fits) continue;
+    // Your limits (settings, Run picks): drive, tour length, glacier travel, the steepest you'll ski, unnamed lines.
+    if ((SK.maxDrive && plan.drive > SK.maxDrive) || (SK.maxTour && plan.tour > SK.maxTour) || (SK.glacier === false && r.glacier)
+      || (SK.maxSteep && (r.steep ?? r.slope) > SK.maxSteep) || (SK.unnamed === false && r.name.startsWith('Unnamed'))) continue;
+    n++;
     const s = runScore(r, iso); if (!s) continue;
     // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it.
-    s.q *= (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - 4)) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
+    s.q *= (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - (SK.preferTour ?? 4))) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
     all.push({ r, plan, s });
   }
   return { n, all };
@@ -2287,12 +2305,12 @@ function bestRun() {
   // The 2nd and 3rd choices: other lines (another name, starting 2 km or more from the ones above, so not a variant).
   const top = [];
   for (const x of all) {
-    if (top.some((t) => t.r.name === x.r.name || kmBetween(t.r.pts[1], t.r.pts[0], x.r.pts[1], x.r.pts[0]) < 2)) continue;
-    top.push(x); if (top.length === 3) break;
+    if (top.some((t) => t.r.name === x.r.name || kmBetween(t.r.pts[1], t.r.pts[0], x.r.pts[1], x.r.pts[0]) < (SK.altKm ?? 2))) continue;
+    top.push(x); if (top.length >= 1 + (SK.alts ?? 2)) break;
   }
   const best = top[0];
   bestShown = best ? { ...best, n, alts: top.slice(1) } : null;
-  if (bestShown) bestShown.stay = best.s.q < STAY_Q ? stayReasons(day) : null;
+  if (bestShown) bestShown.stay = best.s.q < (SK.stayQ ?? STAY_Q * 100) / 100 ? stayReasons(day) : null;
   confBars();
   showCard();
 }
@@ -2494,7 +2512,7 @@ function showConfidence() {
   const num = confEl.querySelector('.cv b'), target = Math.round(k.c * 100), t0 = performance.now();
   const count = (now) => { const t = Math.min(1, (now - t0) / 900); num.textContent = Math.round(target * (1 - (1 - t) ** 3)); if (t < 1) requestAnimationFrame(count); };
   requestAnimationFrame(count);
-  confEl.classList.add('on'); clearTimeout(confT); confT = setTimeout(() => confEl.classList.remove('on'), 9000);
+  confEl.classList.add('on'); clearTimeout(confT); confT = setTimeout(() => confEl.classList.remove('on'), (SK.confSecs ?? 9) * 1000);
 }
 // Some days the answer is not to go: even the best run scores under 10 (of 100). Why, from the ten best runs: rain on
 // most of them, too little snow on most, whiteout, high avalanche danger - else just poor snow everywhere.
@@ -2863,8 +2881,8 @@ function solvedAt(lat, lon) { // the solved wind (km/h toward east, north) at a 
 // pans, tilts and zooms - nothing to rebuild - and a pan just shows them from a new angle. The wind at a place: the
 // solved field (WindNinja where it has run, else the layer solve; with the lee rotors and tumbling) where it covers,
 // else WindNinja, else the forecast surface wind (~25 km grain: it fades out from zoom 11.5 to 13).
-const TRAIL = 18; // points kept behind each streak (more since they slowed: about the same length on screen)
-const STREAK_SPEED = 0.5; // how fast streaks move on screen (1: the earlier pace; slowed by half, 22 Nov 2026)
+let TRAIL = SK.trail ?? 18; // points kept behind each streak (more since they slowed: about the same length on screen) (settings)
+let STREAK_SPEED = SK.streakSpeed ?? 0.5; // how fast streaks move on screen (1: the earlier pace; slowed by half, 22 Nov 2026) (settings)
 const EDDIES = []; let EDDY_SIGN = 1; // eddies shed in the lee pockets (windFrame)
 function buildWindField() { // (now only the canvas size; the field lives on the ground)
   windFieldDirty = false;
@@ -2937,7 +2955,7 @@ function windFrame() {
   if (!windField || windFieldDirty) buildWindField();
   const { w, h } = windField, g = windCv.getContext('2d'), dpr = devicePixelRatio || 1;
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h); g.lineCap = 'round';
-  const want = Math.round(w * h / 1600); while (windParts.length < want) windParts.push(seedPart({}, w, h, true)); if (windParts.length > want) windParts.length = want;
+  const want = Math.round(w * h / 1600 * (SK.streakDensity ?? 1)); while (windParts.length < want) windParts.push(seedPart({}, w, h, true)); if (windParts.length > want) windParts.length = want;
   // Ground metres per screen pixel at the centre: streaks move a steady few pixels a frame at any zoom (world-anchored,
   // so distant ground, in perspective, moves less on screen - as it should).
   const c = map.getCenter(), mpp = WORLD * Math.cos(c.lat * D2R) / (512 * 2 ** map.getZoom());
@@ -3113,6 +3131,7 @@ function windFrame() {
     if (p.snow && p.dep) { // settled snow: a lilac ball with a soft glow (the slab building)
       // (Sized and thinned with the zoom: all of them, full size, close in; a third, smaller, zoomed out - else they
       // swamped the wide views.)
+      if (SK.snowDots === false) continue; // (settings: hidden)
       const zk = sstep(9.5, 14, map.getZoom()); if (p.ph / 6.3 > 0.33 + 0.67 * zk) continue;
       const al = Math.min(1, a * 1.7), r = 1.3 + 1.3 * zk;
       g.fillStyle = `rgba(206,150,255,${(al * 0.28).toFixed(3)})`; g.beginPath(); g.arc(head[0], head[1], r * 1.9, 0, 2 * Math.PI); g.fill();
@@ -3230,7 +3249,7 @@ map.addControl({
 // isolated low hill in the Columbia Basin isn't a ski peak); most important first, and a label that would overlap one
 // already placed is skipped. Sparse on purpose: at most ~25 on screen, well spaced.
 const ISO = { 7: 60, 8: 40, 9: 25, 10: 14, 11: 8, 12: 4.5, 13: 2.5, 14: 1.5 }, MINFT = { 7: 7000, 8: 6000, 9: 5000, 10: 4000, 11: 3000, 12: 2000, 13: 0, 14: 0 };
-const MAXLABELS = 25, PAD = 28;
+let MAXLABELS = SK.peaksMax ?? 25; const PAD = 28; // (settings)
 let peakMarkers = [], peakT = 0;
 const label = (lon, lat, html, anchor) => { const el = document.createElement('div'); el.innerHTML = html; el.style.pointerEvents = 'none'; return new maplibregl.Marker({ element: el, anchor: 'top-left', offset: anchor }).setLngLat([lon, lat]).addTo(map); };
 function drawPeaks() {
@@ -3411,7 +3430,7 @@ const camHeight = () => { // the camera's height (m) over the ground point it lo
 };
 // Never underground: if the camera comes within ~150 m of the terrain under it, it backs off along its view (zooms out)
 // until it's clear. Checked every step of a keyboard flight, and when any other move ends.
-const CAM_CLEAR = 150;
+let CAM_CLEAR = SK.camClear ?? 150; // (settings)
 function clearGround() {
   if (!map.terrain || typeof map.transform.getCameraPosition !== 'function') return;
   const cp = map.transform.getCameraPosition(), g = groundAt(cp.lngLat.lng, cp.lngLat.lat); if (g == null) return;
@@ -3424,7 +3443,7 @@ function kbStep(t) {
   const dt = Math.min(0.05, (t - (kbLast || t)) / 1000); kbLast = t;
   const x = (held.has('ArrowRight') ? 1 : 0) - (held.has('ArrowLeft') ? 1 : 0), y = (held.has('ArrowDown') ? 1 : 0) - (held.has('ArrowUp') ? 1 : 0), l = Math.hypot(x, y) || 1;
   const turning = held.shift;
-  const tp = turning ? [0, 0] : [x / l * 450, y / l * 450], tr = turning ? [x * 45, -y * 25] : [0, 0]; // px/s; deg/s of turn and tilt
+  const tp = turning ? [0, 0] : [x / l * (SK.keyPan ?? 450), y / l * (SK.keyPan ?? 450)], tr = turning ? [x * 45, -y * 25] : [0, 0]; // px/s; deg/s of turn and tilt
   const h = camHeight(), tz = held.has(' ') ? (held.shift ? -1 : 1) * Math.max(100, h * 0.5) : 0; // m/s up or down, faster the higher (half the height a second)
   // Momentum: speeding up gently while a key is held, gliding to a stop over ~2–3 s once let go (eased by time, not
   // by frame, so it feels the same at any frame rate).
@@ -3629,5 +3648,18 @@ async function skiDemo() {
   window.__demoStep = 'done';
 }window.skiDemo = skiDemo;
 window.__TAURI__?.event?.listen('ski-demo', () => skiDemo());
+
+// ---------- Settings changed (settings.js): applied straight away. The run picks and card re-done for trip and pick
+// settings; streaks, peaks, terrain, sharpness and meteoblue as they change.
+window.SKISET?.on((k) => {
+  TRAIL = SK.trail; STREAK_SPEED = SK.streakSpeed; MAXLABELS = SK.peaksMax; CAM_CLEAR = SK.camClear;
+  if (k === 'exagFar' || k === 'exagNear') { if (layerState['3d'] !== false) map.setTerrain(terrainNow()); }
+  if (k === 'pixelCap') map.setPixelRatio?.(Math.min(devicePixelRatio || 1, SK.pixelCap || 3));
+  if (k === 'mbUse' || k === 'mbHours') { MB_GEN++; if (FORCING) setDay(day); return; }
+  if (k === 'peaksMax') { drawPeaks(); return; }
+  if (FORCING) bestRun();
+});
+// First launch: the setup questions, then the tour (settings.js); again from the settings' About tab.
+window.SKISET?.firstRun?.();
 </script>
 </body></html>
