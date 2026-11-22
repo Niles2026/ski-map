@@ -2060,9 +2060,12 @@ function runScore(r, iso) {
   // couloir walls or the crevasses). The worst of the run's top and middle counts: a summit in the cloud spoils it.
   // Trees are the storm day's contrast: among them you can still read the slope in a whiteout, so a run in the trees
   // loses up to three quarters less.
-  const [inC, shd] = skyAt(W, ft), [inT, shT] = skyAt(W, r.zt / FT);
+  // (On the run's own aspect: windward faces in cloud more, shaded faces in flat light, blowing snow; model.js lightHour.)
+  let [inC, shd] = skyAt(W, ft), [inT, shT] = skyAt(W, r.zt / FT);
   const pv = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING[pv], i0 = F ? F.time.indexOf(`${iso}T00:00`) : -1;
-  const vk = i0 >= 0 ? Math.min(lightDay(F, i0, zmid)?.visKm ?? 20, lightDay(F, i0, r.zt)?.visKm ?? 20) : 20;
+  const asp = { az: r.aspect, slope: r.slope }, Lm = i0 >= 0 ? lightDay(F, i0, zmid, asp) : null, Lt = i0 >= 0 ? lightDay(F, i0, r.zt, asp) : null;
+  if (Lm) { inC = Lm.inCloud; shd = Lm.shadow; } if (Lt) { inT = Lt.inCloud; shT = Lt.shadow; }
+  const vk = Math.min(Lm?.visKm ?? 20, Lt?.visKm ?? 20);
   const poor = Math.max(inC, inT, clamp((1.5 - vk) / 1.2, 0, 1)) * (1 - 0.75 * tr), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
   s.q *= (0.8 + 0.2 * Math.max(Math.min(shd, shT), 0.7 * tr)) * (1 - poor * (0.4 + 0.55 * steep));
   // On a storm day, open alpine ground (out of the trees, from ~5,500 ft; in full by ~8,000) is wind, cloud and
@@ -2130,7 +2133,7 @@ function card(r, plan, s, head, foot) {
     const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null;
     const st = b ? SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }) : null; // the surface on this run's aspect, aged
     const ty = b ? snowType(b, s.zmid, st) : { key: 'firm', label: 'UNKNOWN' };
-    const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid) : null;
+    const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid, { az: r.aspect, slope: r.slope }) : null;
     const qcol = s.q >= 0.38 ? GOOD : s.q >= 0.22 ? OKC : BAD, qtxt = s.q >= 0.38 ? 'GOOD' : s.q >= 0.22 ? 'FAIR' : 'POOR'; // the run overall: snow, light, avalanche danger
     const mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
     const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
@@ -3257,7 +3260,7 @@ map.on('click', async (ev) => {
     const F = FORCING[p];
     if (!F) body += '<span style="color:#8e9db2">lowland: no forecast fetched here (no terrain above 3,000 ft nearby)</span>';
     else {
-      const i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s }, Lt = lightDay(F, i0, e);
+      const i0 = F.time.indexOf(`${day}T00:00`), sun = sunOf(day, lat), b = { ...scoreDay(F, i0, e, e, sun.s), sunS: sun.s }, Lt = lightDay(F, i0, e, sl >= 10 ? { az, slope: sl } : null);
       const q = gradeBand(b)[Math.round(az / 45) % 8];
       const lbl = (q >= 0.38 ? '<span style="color:#4deb85">GOOD</span>' : q >= 0.22 ? '<span style="color:#ffb048">FAIR</span>' : 'POOR')
         + (sl < 22 ? ' <span style="color:#8e9db2">(gentler than 22°: not shaded)</span>' : sl > 45 ? ' <span style="color:#8e9db2">(steeper than 45°: not shaded)</span>' : '');

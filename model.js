@@ -307,28 +307,43 @@
     const f = (km - K[r]) / (K[r + 1] - K[r]); return (1 - f) * v(r) + f * v(r + 1);
   }
   // One hour at height z: inCloud (0–1), shadow (0–1: direct sun reaches you), visKm (how far you can see).
-  function lightHour(F, i, z, sunUp = 1) {
-    const inC = cloudAt(F, i, z); if (inC == null) return null;
-    let above = 0; for (let h = z + 150; h <= 5500; h += 250) above = Math.max(above, cloudAt(F, i, h) ?? 0);
+  // o (optional): the slope, { az: the way it faces, slope: degrees }. Aspect then counts three ways (weighted by
+  // judgment, not fitted: the webcams and stations it was tested on don't say which way they face):
+  //  - windward faces sit in cloud more (the air lifted up them cools and condenses): the deck there acts ~250 m lower
+  //    in a 40 km/h wind, lee faces ~250 m higher (the air sinking off the crest dries out), less in lighter wind;
+  //  - a face the low winter sun doesn't reach (shaded by its own angle) has no shadows: flat light even when clear;
+  //  - in strong wind with new snow (2+ mm water in the last 24 h) blowing snow cuts how far you see on windward faces
+  //    (~5 km at 50 km/h, ~1.5 km at 70, ~0.5 km at 80+), less across the wind, not in the lee.
+  function lightHour(F, i, z, sunUp = 1, o = null) {
+    let zc = z, wf = 0, wsp = 0;
+    if (o?.az != null) {
+      const w = windAt(F, i, z);
+      if (w) { wsp = Math.hypot(w[0], w[1]); const from = (Math.atan2(w[0], w[1]) / D2R + 360) % 360; wf = Math.cos(angDiff(o.az, from) * D2R) * clamp(wsp / 40, 0, 1) * clamp((o.slope ?? 25) / 30, 0.3, 1); zc = z + 250 * wf; }
+    }
+    const inC = cloudAt(F, i, zc); if (inC == null) return null;
+    let above = 0; for (let h = zc + 150; h <= 5500; h += 250) above = Math.max(above, cloudAt(F, i, h) ?? 0);
     const P = F.P?.[i] ?? 0, hi = (F.ch?.[i] ?? 0) / 100;
     // The model's low cloud over you dims the sun along its slanted path: the lower the sun (winter), the longer the
     // way through the layer (1 / sin of its height). Tested on 284 webcam noons (Aug–Nov 2026, sun 22–54° up): sun vs
     // flat light right 82% -> 85%, holding up as the sun got lower. (Mid / high cloud the same way made it worse.)
-    const sa = F.time?.[i] ? sunPos(F.time[i], 47.5, -121.5).alt : 30, path = Math.min(4, 1 / Math.sin(Math.max(sa, 5) * D2R));
+    const spos = F.time?.[i] ? sunPos(F.time[i], 47.5, -121.5) : { alt: 30, az: 180 }, sa = spos.alt, path = Math.min(4, 1 / Math.sin(Math.max(sa, 5) * D2R));
     const lowDim = (F.cl?.[i] ?? 0) / 100 * (1 - inC) * (1 - Math.exp(-0.2 * path));
-    const shadow = sunUp * (1 - inC) * (1 - above) * (1 - lowDim) * (1 - 0.45 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a faint shadow
+    let onSlope = 1; // the sun on this face: none when it faces away from a low sun
+    if (o?.az != null && o.slope != null) { const sl = o.slope * D2R, ca = Math.cos(sa * D2R); const cosI = Math.sin(sl) * Math.sin(o.az * D2R) * ca * Math.sin(spos.az * D2R) + Math.sin(sl) * Math.cos(o.az * D2R) * ca * Math.cos(spos.az * D2R) + Math.cos(sl) * Math.sin(sa * D2R); onSlope = sstep(0.02, 0.15, cosI); }
+    const shadow = sunUp * onSlope * (1 - inC) * (1 - above) * (1 - lowDim) * (1 - 0.45 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a faint shadow
     // In cloud: ~1 km, more toward its edge (Stampede Pass last winter mostly reported ½–3 mi inside the deck; the
     // whiteouts come from heavy snowfall and the model's own visibility, below).
     let vis = inC > 0.15 ? 1 + 2 * (1 - inC) ** 2 : 30;
     if (P > 0.1) vis = Math.min(vis, clamp(1.2 / P, 0.2, 20));                    // snowfall: ~1 km at 1 mm/h
     if (F.vis?.[i] != null && z < (F.elevation ?? 0) + 400) vis = Math.min(vis, F.vis[i] / 1000); // the model's own, near its ground
+    if (wsp >= 40 && wf > -0.2) { let p24 = 0; for (let k = Math.max(0, i - 24); k <= i; k++) p24 += F.P?.[k] ?? 0; if (p24 >= 2) { const bs = clamp(5 * Math.exp(-(wsp - 50) / 17), 0.5, 15), exp = clamp(wf + 0.3, 0, 1); vis = Math.min(vis, bs + (30 - bs) * (1 - exp)); } } // blowing snow
     return { inCloud: inC, shadow, visKm: vis };
   }
   // The ski day (9 am–3 pm) at height z: means of the hours, the deck's base and top, and a plain verdict.
-  function lightDay(F, i0, z) {
+  function lightDay(F, i0, z, o = null) {
     let n = 0, inC = 0, sh = 0, lv = 0; const bases = [], tops = [];
     for (let i = i0 + 9; i <= i0 + 15; i++) {
-      const L = lightHour(F, i, z); if (!L) continue;
+      const L = lightHour(F, i, z, 1, o); if (!L) continue;
       n++; inC += L.inCloud; sh += L.shadow; lv += Math.log(L.visKm);
       let base = null, top = null; for (let h = 300; h <= 5000; h += 100) { const c = cloudAt(F, i, h) ?? 0; if (c > 0.4) { base ??= h; top = h; } else if (base != null) break; }
       if (base != null) { bases.push(base); tops.push(top); }
