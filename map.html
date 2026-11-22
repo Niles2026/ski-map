@@ -336,10 +336,10 @@ function gradesFor(iso) {
 // a few days' states too, so a tile for any of them can be painted at any time (and the day before and after are
 // painted ahead while the map is idle: see prefetch). GEN counts forecasts (a new one, or the stations' correction).
 // ---------- meteoblue's cloud, where its meteogram was opened: the app reads the cloud cover by height from the page
-// you opened (main.rs, CAPTURE) and hands it here. Kept 12 hours; within 12 km of that spot it replaces our cloud
+// you opened (main.rs, CAPTURE) and hands it here. Kept 36 hours (in the app's captures.json too, so across restarts); within 12 km of that spot it replaces our cloud
 // (the layer, the light, the deck, the run scores), fading back to ours by 25 km. (meteoblue's own grid is coarse:
 // Paradise and Crystal get the same profile.)
-const MB_KEY = 'ski-mb-cloud', MB_HOURS = 12, MB_NEAR = 12, MB_FAR = 25;
+const MB_KEY = 'ski-mb-cloud', MB_HOURS = 36, MB_NEAR = 12, MB_FAR = 25;
 let MBCAP = [], MB_GEN = 0;
 const mbLive = () => MBCAP.filter((c) => Date.now() - c.at < MB_HOURS * 3600e3);
 try { MBCAP = JSON.parse(localStorage.getItem(MB_KEY) || '[]'); MBCAP = mbLive(); } catch { MBCAP = []; }
@@ -3168,7 +3168,7 @@ map.on('click', async (ev) => {
         + `</div></div></div>`
         + (Lt ? `${lightIcon(Lt)} ${lightHTML(Lt)}` : '')
         + (i0 >= 0 ? dayStrip(F, i0, e) + pvLegend() : '')
-        + `<span style="color:#8e9db2">${p >= NG ? 'ski-spot forecast' : 'grid forecast'} ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)${F.mb?.w >= 0.5 ? ' · cloud: meteoblue' : ''}</span>`;
+        + `<span style="color:#8e9db2">${p >= NG ? 'ski-spot forecast' : 'grid forecast'} ${PTS[p][0].toFixed(2)}, ${PTS[p][1].toFixed(2)} (model ground ${Math.round(F.elevation / FT).toLocaleString('en-US')} ft)${F.mb?.w >= 0.5 ? ` · cloud: meteoblue${F.mb.c.upd ? ` (updated ${F.mb.c.upd.slice(5).replace('-', '/')})` : ''}` : ''}</span>`;
     }
   } else body += '<span style="color:#8e9db2">forecast still loading</span>';
   body += avyHTML(lat, lng, ft, az);
