@@ -4646,19 +4646,24 @@ function seaHides(lng, lat, z) {
 // it lies under that surface, so the stack draws the domes with depth. Light: a low sun from the south-east (the pale
 // sunrise) - the surface's slope toward or away from it and a march along the field toward the sun for self-shadow;
 // deeper inside the deck is bluer and darker (it shows in the gaps between domes). Wisps of 3D noise fray the tops.
-const SEA_SL = 18, SEA_BASE = 450, SEA_DZ = 900;
+const SEA_SL = 18, SEA_BASE = 450, SEA_DZ = 900; let SEA_SOFT = 300; // (SEA_SOFT: m, the slices' fade in front of the ground)
 const SEA_VS = `
 attribute vec2 a_pos; attribute vec2 a_loc; attribute vec3 a_dat; attribute vec2 a_uv;
 uniform mat4 u_m; uniform float u_elev, u_mpm, u_h, u_exg, u_base, u_dz;
-varying vec2 v_loc, v_uv; varying float v_a;
+varying vec2 v_loc, v_uv; varying float v_a; varying vec4 v_clip;
 void main() {
   float alt = a_dat.x - u_base + u_h * u_dz;
   v_loc = a_loc; v_uv = a_uv; v_a = a_dat.y * smoothstep(0.0, 140.0, alt - a_dat.z) * step(1.0, a_dat.x);
-  gl_Position = u_m * vec4(a_pos, (alt * u_exg - u_elev) * u_mpm, 1.0);
+  gl_Position = u_m * vec4(a_pos, (alt * u_exg - u_elev) * u_mpm, 1.0); v_clip = gl_Position;
 }`;
 const SEA_FS = `
 precision highp float;
-varying vec2 v_loc, v_uv; varying float v_a; uniform float u_t, u_h, u_dh; uniform sampler2D u_sh;
+varying vec2 v_loc, v_uv; varying float v_a; varying vec4 v_clip; uniform float u_t, u_h, u_dh; uniform sampler2D u_sh;
+// The terrain's depth at this pixel (MapLibre's packed depth image, as terrainDist reads it), for soft edges: each
+// slice fades out over its last ~300 m in front of the ground (SEA_SOFT), so where it meets a slope there's no line (the stack of
+// slices drew contour terraces down every slope). u_nf: near and far; u_ppm: map units a metre.
+uniform sampler2D u_dep; uniform vec2 u_vp, u_nf; uniform float u_ppm, u_hasdep, u_soft;
+float seaLin(float d) { return 2.0 * u_nf.y * u_nf.x / ((u_nf.y + u_nf.x) - d * (u_nf.y - u_nf.x)); }
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float nz(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
 float billow(vec2 p) { float s = 0.0, a = 0.55; for (int k = 0; k < 4; k++) { s += a * (1.0 - abs(2.0 * nz(p) - 1.0)); p = p * 2.1 + 31.0; a *= 0.45; } return s; }
@@ -4673,7 +4678,12 @@ void main() {
   float S = surf(v_loc), dep = S - u_h;                 // how far under the surface this slice is (slab units)
   vec2 pw = v_loc * 2.3 + vec2(u_h * 7.0, -u_t * 0.03);
   float wisp = 0.06 * (nz(pw) - 0.5) + 0.04 * (nz(pw * 2.7 + 5.0) - 0.5);
-  float a = smoothstep(-0.06, 0.08, dep + wisp + (h(gl_FragCoord.xy + u_h * 91.0) - 0.5) * 0.05); // (dithered so the slices don't band)
+  float a = smoothstep(-0.06, 0.08, dep + wisp + (h(gl_FragCoord.xy + u_h * 91.0) - 0.5) * 0.07); // (dithered a slice's spacing, so the slices don't band)
+  if (u_hasdep > 0.5) {
+    vec4 tx = texture2D(u_dep, gl_FragCoord.xy / u_vp);
+    float dt = dot(tx, vec4(255.0 / 16777216.0, 255.0 / 65536.0, 255.0 / 256.0, 255.0)) / 256.0 + 1.0 / 255.0;
+    if (dt < 1.0) a *= smoothstep(0.0, u_soft * u_ppm, seaLin(dt) - seaLin(v_clip.z / v_clip.w));
+  }
   if (a < 0.003) discard;
   // light: low sun from the south-east (x east, y north, in km)
   vec2 L = normalize(vec2(0.75, -0.66)); float e = 0.18;
@@ -4694,7 +4704,7 @@ const seaLayer = {
   onAdd(m, gl) {
     const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error('cloud sea shader', gl.getShaderInfoLog(s)); return s; };
     const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, SEA_VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, SEA_FS)); gl.linkProgram(pr);
-    seaGL = { pr, bp: gl.createBuffer(), bl: gl.createBuffer(), bd: gl.createBuffer(), bu: gl.createBuffer(), bi: gl.createBuffer(), tex: gl.createTexture(), n: 0, loc: Object.fromEntries(['a_pos', 'a_loc', 'a_dat', 'a_uv'].map((k) => [k, gl.getAttribLocation(pr, k)])), u: Object.fromEntries(['u_m', 'u_elev', 'u_mpm', 'u_h', 'u_exg', 'u_t', 'u_base', 'u_dz', 'u_dh', 'u_sh'].map((k) => [k, gl.getUniformLocation(pr, k)])) };
+    seaGL = { pr, bp: gl.createBuffer(), bl: gl.createBuffer(), bd: gl.createBuffer(), bu: gl.createBuffer(), bi: gl.createBuffer(), tex: gl.createTexture(), n: 0, loc: Object.fromEntries(['a_pos', 'a_loc', 'a_dat', 'a_uv'].map((k) => [k, gl.getAttribLocation(pr, k)])), u: Object.fromEntries(['u_m', 'u_elev', 'u_mpm', 'u_h', 'u_exg', 'u_t', 'u_base', 'u_dz', 'u_dh', 'u_sh', 'u_dep', 'u_vp', 'u_nf', 'u_ppm', 'u_hasdep', 'u_soft'].map((k) => [k, gl.getUniformLocation(pr, k)])) };
   },
   render(gl, args) {
     if (!seaGL || !seaMesh?.any) return;
@@ -4719,6 +4729,14 @@ const seaLayer = {
     const t = map.transform;
     gl.uniformMatrix4fv(S.u.u_m, false, M); gl.uniform1f(S.u.u_elev, t.elevation ?? 0); gl.uniform1f(S.u.u_mpm, maplibregl.MercatorCoordinate.fromLngLat(t.center, 1).z);
     gl.uniform1f(S.u.u_exg, map.getTerrain()?.exaggeration || 1); gl.uniform1f(S.u.u_t, performance.now() / 1000);
+    // (the terrain's depth image on unit 1, read texel by texel - packed values can't be blended)
+    const dfb = map.terrain?.getFramebuffer?.('depth'), dtex = dfb?.colorAttachment?.get?.();
+    if (dtex) {
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dtex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.uniform1i(S.u.u_dep, 1); gl.uniform2f(S.u.u_vp, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform2f(S.u.u_nf, t.nearZ, t.farZ);
+      gl.uniform1f(S.u.u_ppm, maplibregl.MercatorCoordinate.fromLngLat(t.center, 1).z * t.worldSize); gl.uniform1f(S.u.u_hasdep, 1); gl.uniform1f(S.u.u_soft, SEA_SOFT);
+      gl.activeTexture(gl.TEXTURE0);
+    } else gl.uniform1f(S.u.u_hasdep, 0);
     gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false);
     gl.uniform1f(S.u.u_base, SEA_BASE); gl.uniform1f(S.u.u_dz, SEA_DZ); gl.uniform1f(S.u.u_dh, 18 / SEA_SL);
     for (let k = 0; k < SEA_SL; k++) { gl.uniform1f(S.u.u_h, k / (SEA_SL - 1)); gl.drawElements(gl.TRIANGLES, S.n, gl.UNSIGNED_INT, 0); } // bottom first (seen from above)
