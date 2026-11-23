@@ -983,12 +983,12 @@ const coverFactor = (c) => (!c ? 1 : c.cov >= 0.9 ? 1 : c.cov >= 0.5 ? 0.45 + 0.
 
 // A generic cliff face, for the aerial photo's steep ground: a summer photo taken from straight above has next to
 // nothing of a 50°+ face to show, and laying it on the terrain smears what it has down the fall line. Painted from
-// noise in ground metres (the same at every zoom and across tiles), fine down to the pixel, by height: bushy low down
+// noise (the same at every zoom and across tiles; on the face, cliffFace), fine down to the pixel, by height: bushy low down
 // (alder and fir clumps, most on the ledges; gone by ~1,600 m), bare rock above (grey andesite, browner and darker
 // patches, cracks), rime plastered on the high faces from ~1,650 m (more on the windward west and south-west faces;
 // near all of it from ~2,700 m). The strata as ledges along the contours; water streaks and gullies down the fall line.
 // Into CLF (0-1 RGB). (ux, uy: the downslope direction, east and north; lit: the relief's light, 0.5 flat.)
-const CLF = new Float64Array(4);
+const CLF = new Float64Array(8);
 function cliffHash(x, y) { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
 function cliffNoise(x, y) {
   const xi = Math.floor(x), yi = Math.floor(y), u = x - xi, v = y - yi, su = u * u * (3 - 2 * u), sv = v * v * (3 - 2 * v);
@@ -997,18 +997,33 @@ function cliffNoise(x, y) {
 }
 // Octaves from s0 metres down to the pixel (pm metres): ~0-1 about 0.5. (Finer than the pixel would only flicker.)
 function cliffFbm(x, y, s0, pm) { let s = s0, amp = 0.5, t = 0, w = 0, i = 0; while (s >= pm * 0.7 && i < 8) { t += amp * cliffNoise(x / s + i * 17.3, y / s - i * 9.1); w += amp; s *= 0.5; amp *= 0.55; i++; } return w ? t / w : 0.5; }
-// Streaks down the fall line: noise stretched 6× along it, from the two of four fixed directions either side of it
-// (fixed, so neighbouring pixels and tiles agree).
-function cliffStreak(x, y, ux, uy, pm) {
+// The face's own texture - laid out on the face, not the map: across the slope (metres along the contour) by height
+// (metres up), so a 60° face isn't the map's few metres stretched down it. Its detail (CLF[4]), streaks and gullies
+// down the fall line (noise stretched 5× up and down, CLF[5]) and cracks (CLF[6]). Across the slope from the two of
+// four fixed directions either side of it, blended (fixed, so neighbouring pixels and tiles agree).
+function cliffFace(x, y, e, ux, uy, pm) {
   const f = (((Math.atan2(uy, ux) % Math.PI) + Math.PI) % Math.PI) / (Math.PI / 4), i0 = Math.floor(f) % 4, t = f - Math.floor(f);
-  let v = 0;
+  CLF[4] = CLF[5] = CLF[6] = CLF[7] = 0;
+  // (and the rock's jointing, CLF[7], about -0.5 to 0.5: blocks a few metres across between bedding by height and
+  // joints up and down, each its own shade, dark along the joints; bigger blocks zoomed out, none once a pixel is wider
+  // than them)
+  const fb = 1 - sstep(1.2, 3, pm), fB = 1 - sstep(3, 8, pm);
   for (let n = 0; n < 2; n++) {
     const w = n ? t : 1 - t; if (w < 0.02) continue;
-    const a = ((i0 + n) % 4) * Math.PI / 4, ca = Math.cos(a), sa = Math.sin(a), al = x * ca + y * sa, ac = y * ca - x * sa;
-    let s = 8, amp = 0.5, tt = 0, ww = 0, i = 0; while (s >= pm * 0.7 && i < 5) { tt += amp * cliffNoise(ac / s + i * 5.7, al / (6 * s) - i * 3.3); ww += amp; s *= 0.5; amp *= 0.6; i++; }
-    v += w * (ww ? tt / ww : 0.5);
+    const a = ((i0 + n) % 4) * Math.PI / 4, ac = y * Math.cos(a) - x * Math.sin(a);
+    for (let L = 0; L < 2; L++) {
+      const fl = L ? fB : fb; if (fl <= 0) continue;
+      const sx = L ? 9 : 3.2, sy = L ? 6 : 2.2, bx = ac / sx + 0.6 * cliffNoise(e / (3 * sy) + L * 7, ac / (3 * sx)), by = e / sy + 0.5 * cliffNoise(ac / (2 * sx) - L * 5, e / (3 * sy));
+      const fx = bx - Math.floor(bx), fy = by - Math.floor(by), jw = Math.min(0.5, 0.12 * pm / (L ? 3 : 1));
+      const joint = 1 - Math.min(sstep(0, jw + 0.04, Math.min(fx, 1 - fx)), sstep(0, jw + 0.06, Math.min(fy, 1 - fy)));
+      CLF[7] += w * fl * ((cliffHash(Math.floor(bx) + L * 911, Math.floor(by) - n * 577) - 0.5) * (L ? 0.7 : 1) - 0.35 * joint);
+    }
+    let s = 24, amp = 0.5, tt = 0, ww = 0, i = 0; while (s >= pm * 0.7 && i < 8) { tt += amp * cliffNoise(ac / s + i * 17.3, e / s - i * 9.1); ww += amp; s *= 0.5; amp *= 0.55; i++; }
+    CLF[4] += w * (ww ? tt / ww : 0.5);
+    s = 8; amp = 0.5; tt = 0; ww = 0; i = 0; while (s >= pm * 0.7 && i < 5) { tt += amp * cliffNoise(ac / s + i * 5.7, e / (5 * s) - i * 3.3); ww += amp; s *= 0.5; amp *= 0.6; i++; }
+    CLF[5] += w * (ww ? tt / ww : 0.5);
+    if (pm < 3) CLF[6] += w * (1 - sstep(0, 0.045, Math.abs(cliffNoise(ac / 6 + 1.3, e / 4 + 2.9) - 0.5)));
   }
-  return v;
 }
 // How much of a pixel is cliff, by its slope - lower bars zoomed out, where a pixel averages more ground (z: the
 // elevation grid's zoom).
@@ -1021,15 +1036,16 @@ function cliffGrid(c, N) {
   return { WX, WY, PM: WORLD / (N * n) * K };
 }
 function cliffAt(wx, wy, e, ux, uy, lit, pm) {
-  const det = cliffFbm(wx, wy, 24, pm), tone = cliffNoise(wx / 90 + 3.1, wy / 90 - 7.7), str = cliffStreak(wx, wy, ux, uy, pm);
+  cliffFace(wx, wy, e, ux, uy, pm);
+  const det = CLF[4], str = CLF[5], crack = CLF[6], tone = cliffNoise(wx / 90 + 3.1, wy / 90 - 7.7);
   // (ledges: bands of height, wandering and broken, so they don't read as contour lines)
   const warp = cliffNoise(wx / 25, wy / 25) * 10 + cliffNoise(wx / 7 + 9.2, wy / 7) * 3;
   const ledge = sstep(0.6, 0.74, 0.55 * cliffNoise((e + warp) / 9, 41.5) + 0.45 * cliffNoise((e + warp) / 2.5, 77.1)) * sstep(0.38, 0.62, cliffNoise(wx / 14 + 5.1, wy / 14 - 3.7));
-  const crack = pm < 3 ? 1 - sstep(0, 0.045, Math.abs(cliffNoise(wx / 6 + 1.3, wy / 6 + 2.9) - 0.5)) : 0;
   const shade = 0.62 + 0.76 * lit; // (gentle: the map's own relief shading goes on top)
   // rock
   const kb = sstep(0.55, 0.8, tone), kd = 1 - sstep(0.18, 0.42, tone);
-  let v = (0.55 + 0.9 * (det - 0.5)) / 0.55; v *= 0.72 + 0.5 * str; v *= 1 - 0.5 * crack; v *= 1 + 0.18 * ledge; v *= shade;
+  // (the detail spread out: an average of noise sits near 0.5 and would read flat)
+  let v = 1 + 0.45 * clamp((det - 0.5) * 2.6, -1, 1); v *= 1 + 0.32 * clamp((str - 0.5) * 2.6, -1, 1); v *= 1 + 0.6 * CLF[7]; v *= 1 - 0.5 * crack; v *= 1 + 0.18 * ledge; v *= shade;
   let R = (0.46 + 0.03 * kb - 0.19 * kd) * v, G = (0.45 - 0.05 * kb - 0.18 * kd) * v, B = (0.43 - 0.11 * kb - 0.15 * kd) * v;
   // brush and trees on the ledges and in clumps, low down; a little heather and lichen higher
   const bush = 1 - sstep(1000, 1600, e), mid = (1 - bush) * (1 - sstep(1700, 2100, e));
@@ -1050,7 +1066,7 @@ function photoCore(job) {
   // The cliff takes the photo's light: its brightness and colour cast from the photo round it (a box ~6 pixels out,
   // the smeared face included), so a face in the photo's shade stays in shade; the texture gives the detail, with only
   // a touch of the map's own light.
-  const { c, E, N, z, photoPx: px } = job, ex = 1.4, h = Math.max(1, 2 ** (c.z - 14)), W = new Float32Array(N * N), GX = new Float32Array(N * N), GY = new Float32Array(N * N);
+  const { c, E, N, z, photoPx: px } = job, ex = 1.4, h = Math.max(1, 2 ** (c.z + Math.log2(N / 256) - 14)), W = new Float32Array(N * N), GX = new Float32Array(N * N), GY = new Float32Array(N * N);
   let any = false;
   for (let r = 0; r < N; r++) {
     const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z), rm = Math.max(0, r - h), rp = Math.min(N - 1, r + h);
@@ -1072,7 +1088,7 @@ function photoCore(job) {
       const q = (r + 1) * M + k + 1, p = r * M + k + 1; SR[q] = SR[p] + ar; SG[q] = SG[p] + ag; SB[q] = SB[p] + ab; SA[q] = SA[p] + aa;
     }
   }
-  const RB = 6, CG = cliffGrid(c, N), box = (S, r0, k0, r1, k1) => S[r1 * M + k1] - S[r0 * M + k1] - S[r1 * M + k0] + S[r0 * M + k0];
+  const RB = 6 * N / 256, CG = cliffGrid(c, N), box = (S, r0, k0, r1, k1) => S[r1 * M + k1] - S[r0 * M + k1] - S[r1 * M + k0] + S[r0 * M + k0];
   for (let r = 0; r < N; r++) for (let k = 0; k < N; k++) {
     const i = r * N + k, cw = W[i]; if (!cw) continue;
     const gx = GX[i], gy = GY[i], gl = Math.hypot(gx, gy), nl = Math.hypot(gx * ex, gy * ex, 1);
@@ -1375,7 +1391,7 @@ try {
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
     `const WT_P = new Int32Array(${4 + SPOTS.length}), WT_W = new Float64Array(${4 + SPOTS.length}), WT_SI = new Int32Array(${SPOTS.length}), WT_S = new Float64Array(${SPOTS.length}), SKYV = new Float64Array(2), LOADV = new Float64Array(2); let WT_N = 0;`,
-    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), 'const CLF = new Float64Array(4);', cliffHash.toString(), cliffNoise.toString(), cliffFbm.toString(), cliffStreak.toString(), cliffW.toString(), cliffGrid.toString(), cliffAt.toString(), photoCore.toString(), photoType.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
+    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), 'const CLF = new Float64Array(8);', cliffHash.toString(), cliffNoise.toString(), cliffFbm.toString(), cliffFace.toString(), cliffW.toString(), cliffGrid.toString(), cliffAt.toString(), photoCore.toString(), photoType.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
     `onmessage = async (m) => { const d = m.data; if (d.state) { STS.set(d.key, d.state); if (STS.size > 8) STS.delete(STS.keys().next().value); return; }
        const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; WINDU = s.WINDU; WINDV = s.WINDV; }
        const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : j.kind === 'photo' ? photoCore(j) : paintCore(j);
@@ -1508,22 +1524,25 @@ const naipNone = async () => (naipClear ??= await (await new OffscreenCanvas(1, 
 // From zoom 12 its cliffs are painted over (photoCore: the photo has nothing of a steep face to show) - by the workers,
 // from the tile's own elevation; kept with the painted tiles.
 maplibregl.addProtocol('naip', track('IMAGERY', (p, ac) => { const c = tileOf(p.url, 'naip'); return c.z < 12 ? naipData(c, ac) : cachedData(p.url, () => naipTile(c, ac)); }));
+// (512 pixels a tile from zoom 13: twice the pixels down a steep face, where the painted cliff has its detail)
 async function naipTile(c, ac) {
-  const [P, el] = await Promise.all([photoPixels(c, 256, c.z, ac), naipElev(c).catch(() => null)]); gone(ac);
+  const N = c.z >= 13 ? 512 : 256;
+  const [P, el] = await Promise.all([photoPixels(c, N, c.z, ac), naipElev(c, N).catch(() => null)]); gone(ac);
   if (!P) return naipNone();
   if (!el) return (await naipData(c, ac)).data;
-  return runJob({ kind: 'photo', c, E: el.E, N: 256, z: el.z, photoPx: P }, ac?.signal, false, !!el.own);
+  return runJob({ kind: 'photo', c, E: el.E, N, z: el.z, photoPx: P }, ac?.signal, false, !!el.own);
 }
-// The elevation under an imagery tile, 256×256: the terrain tile itself to zoom 15; past that (the terrain tiles stop
-// at 15) its part of the zoom-15 tile, bilinear.
-async function naipElev(c) {
-  if (c.z <= 15) return { E: await terrarium(c.z, c.x, c.y), z: c.z };
-  const d = c.z - 15, f = 2 ** d, T = await terrarium(15, c.x >> d, c.y >> d), ox = (c.x % f) * 256 / f, oy = (c.y % f) * 256 / f, E = new Float32Array(65536);
-  for (let r = 0; r < 256; r++) {
-    const y = clamp(oy + (r + 0.5) / f - 0.5, 0, 255), y0 = Math.min(254, Math.floor(y)), v = y - y0;
-    for (let k = 0; k < 256; k++) {
-      const x = clamp(ox + (k + 0.5) / f - 0.5, 0, 255), x0 = Math.min(254, Math.floor(x)), u = x - x0, i = y0 * 256 + x0;
-      E[r * 256 + k] = (T[i] * (1 - u) + T[i + 1] * u) * (1 - v) + (T[i + 256] * (1 - u) + T[i + 257] * u) * v;
+// The elevation under an imagery tile, N×N: the terrain tile itself (256) or its four next-zoom tiles (512) to zoom
+// 15; past that (the terrain tiles stop at 15) its part of the zoom-15 tile, bilinear.
+async function naipElev(c, N) {
+  if (N === 256 && c.z <= 15) return { E: await terrarium(c.z, c.x, c.y), z: c.z };
+  if (N === 512 && c.z <= 14) { const t = await elevation(c); return { E: t.E, z: t.z, own: true }; }
+  const d = c.z - 15, F = 2 ** d, T = await terrarium(15, c.x >> d, c.y >> d), ox = (c.x % F) * 256 / F, oy = (c.y % F) * 256 / F, st = 256 / (F * N), E = new Float32Array(N * N);
+  for (let r = 0; r < N; r++) {
+    const y = clamp(oy + (r + 0.5) * st - 0.5, 0, 255), y0 = Math.min(254, Math.floor(y)), v = y - y0;
+    for (let k = 0; k < N; k++) {
+      const x = clamp(ox + (k + 0.5) * st - 0.5, 0, 255), x0 = Math.min(254, Math.floor(x)), u = x - x0, i = y0 * 256 + x0;
+      E[r * N + k] = (T[i] * (1 - u) + T[i + 1] * u) * (1 - v) + (T[i + 256] * (1 - u) + T[i + 257] * u) * v;
     }
   }
   return { E, z: 15, own: true };
