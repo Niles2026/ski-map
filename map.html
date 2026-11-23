@@ -1533,9 +1533,9 @@ const naipURL = (x, y, z, size = 256) => `${NAIP}?bbox=${merc(x, y, z).join(',')
 const naipBlank = (src) => { const t = new OffscreenCanvas(16, 16), g = t.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0, 16, 16); const d = g.getImageData(0, 0, 16, 16).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]; return s / (256 * 3) < 6; };
 let naipClear = null; // (a clear tile, made once)
 const naipNone = async () => (naipClear ??= await (await new OffscreenCanvas(1, 1).convertToBlob({ type: 'image/png' })).arrayBuffer()).slice(0);
-// From zoom 12 its cliffs are painted over (photoCore: the photo has nothing of a steep face to show) - by the workers,
+// From zoom 11 its cliffs are painted over (photoCore: the photo has nothing of a steep face to show) - by the workers,
 // from the tile's own elevation; kept with the painted tiles.
-maplibregl.addProtocol('naip', track('IMAGERY', (p, ac) => { const c = tileOf(p.url, 'naip'); return c.z < 12 ? naipData(c, ac) : cachedData(p.url, () => naipTile(c, ac)); }));
+maplibregl.addProtocol('naip', track('IMAGERY', (p, ac) => { const c = tileOf(p.url, 'naip'); return c.z < 11 ? naipData(c, ac) : cachedData(p.url, () => naipTile(c, ac)); }));
 // (The cliff's colour only, with NOAA's snow - the same every day, so these aren't repainted for each day; again when
 // more of it arrives, NAIP_GEN. The face's detail is the terrain shader's, CLIFF_FS.)
 let NAIP_GEN = 0;
@@ -1858,7 +1858,7 @@ highp vec2 cFace(highp vec2 q, highp float fw) {
   for (int i = 0; i < 7; i++) { highp float k = smoothstep(fw * 1.5, fw * 4.0, s); if (k <= 0.0) break; t += a * k * (cN(q / s + float(i) * 7.31, vec2(8192.0 / s, 65536.0)) - 0.5); w += a; s *= 0.5; a *= 0.62; }
   highp float det = clamp(t / max(w, 0.001) * 2.6, -1.0, 1.0);
   s = 8.0; a = 0.5; t = 0.0; w = 0.0;
-  for (int i = 0; i < 5; i++) { highp float k = smoothstep(fw * 1.5, fw * 4.0, s); if (k <= 0.0) break; t += a * k * (cN(vec2(q.x / s + float(i) * 3.17, q.y / (6.0 * s)), vec2(8192.0 / s, 65536.0)) - 0.5); w += a; s *= 0.5; a *= 0.6; }
+  for (int i = 0; i < 5; i++) { highp float k = smoothstep(fw * 1.5, fw * 4.0, s); if (k <= 0.0) break; t += a * k * (cN(vec2(q.x / s + float(i) * 3.17, q.y / (2.5 * s)), vec2(8192.0 / s, 65536.0)) - 0.5); w += a; s *= 0.5; a *= 0.6; }
   highp float str = clamp(t / max(w, 0.001) * 2.6, -1.0, 1.0);
   highp float m = 1.0, sh = 0.0;
   for (int L = 0; L < 2; L++) {
@@ -1873,13 +1873,15 @@ highp vec2 cFace(highp vec2 q, highp float fw) {
     m *= 1.0 + kf * ((L == 0 ? 0.32 : 0.3) * bs - (L == 0 ? 0.22 : 0.18) * joint);
     sh += kf * (bs - joint);
   }
-  m *= (1.0 + 0.4 * det) * (1.0 + 0.28 * str);
+  m *= (1.0 + 0.5 * det) * (1.0 + 0.14 * str);
   return vec2(m, smoothstep(0.1, 0.55, str * 0.6 + sh * 0.5 + det * 0.3));
 }
 highp vec3 cliffColor(highp vec3 c) {
   if (u_cw.w < 0.5) return c;
   highp vec2 g = v_cg / max(u_cx, 0.1); highp float gl = length(g);
-  highp float cw = smoothstep(1.0, 1.43, gl);
+  // (cliff from 45° on the finest terrain; lower bars on the coarser terrain far off, whose slopes read gentler)
+  highp float dem = u_cw.z * 32.0, a0 = dem <= 6.0 ? 1.0 : dem <= 12.0 ? 0.87 : dem <= 25.0 ? 0.73 : 0.62;
+  highp float cw = smoothstep(a0, a0 * 1.45, gl);
   if (cw <= 0.0) return c;
   highp vec3 p = vec3(v_cw.xy, v_cw.z / max(u_cx, 0.1));
   highp float fw = max(max(length(dFdx(p)), length(dFdy(p))), 0.02);
@@ -1897,10 +1899,10 @@ highp vec3 cliffColor(highp vec3 c) {
   const orig = P.shaderSource;
   P.shaderSource = function (sh, src) {
     if (typeof src === 'string' && !src.startsWith('#version')) {
-      // (vertex: where on the face, and the ground's slope from the elevation 64 units either side - smooth, not the triangles')
+      // (vertex: where on the face, and the ground's slope from the elevation a terrain pixel either side - smooth, not the triangles')
       if (src.includes(CLIFF_VS_KEY)) src = '#version 300 es\n#define attribute in\n#define varying out\n#define texture2D texture\n' + src.replace(CLIFF_VS_KEY,
         'varying float v_fog_depth;uniform highp vec4 u_cw;varying highp vec3 v_cw;varying highp vec2 v_cg;void main() {float ele=get_elevation(a_pos3d.xy);' +
-        '{highp float dd=64.0;highp vec2 q=a_pos3d.xy;v_cg=vec2(get_elevation(q+vec2(dd,0.0))-get_elevation(q-vec2(dd,0.0)),get_elevation(q-vec2(0.0,dd))-get_elevation(q+vec2(0.0,dd)))/(2.0*dd*max(u_cw.z,1e-6));v_cw=vec3(u_cw.xy+vec2(q.x,-q.y)*u_cw.z,ele);}');
+        '{highp float dd=32.0;highp vec2 q=a_pos3d.xy;v_cg=vec2(get_elevation(q+vec2(dd,0.0))-get_elevation(q-vec2(dd,0.0)),get_elevation(q-vec2(0.0,dd))-get_elevation(q+vec2(0.0,dd)))/(2.0*dd*max(u_cw.z,1e-6));v_cw=vec3(u_cw.xy+vec2(q.x,-q.y)*u_cw.z,ele);}');
       else if (src.includes(CLIFF_FS_KEY)) src = '#version 300 es\n#define varying in\n#define texture2D texture\nout highp vec4 cliff_FragColor;\n#define gl_FragColor cliff_FragColor\n' + src.replace(CLIFF_FS_KEY,
         CLIFF_FS + CLIFF_FS_KEY + 'surface_color.rgb=cliffColor(surface_color.rgb);');
     }
@@ -1909,20 +1911,24 @@ highp vec3 cliffColor(highp vec3 c) {
 })();
 // Before each terrain tile is drawn: where it is (metres from the middle of Washington, ground-scaled like cliffGrid,
 // wrapped every 8,192 m - the noise repeats that often, so float precision holds), metres per tile unit, whether the
-// cliffs are on; and the height exaggeration. From the tile's matrix: the camera matrix's inverse times it.
+// cliffs are on; and the height exaggeration. From the tile itself (exact, in doubles): its matrix is looked up in
+// CLIFF_TILE, filled as MapLibre makes each tile's matrix. (Not worked back from the matrix: it's kept in 32-bit
+// floats, a metre or two off close in and differently each frame - the rock swam as the map moved.)
+const CLIFF_TILE = new WeakMap();
 function cliffHook() {
   const any = Object.values(map.painter?.cache ?? {})[0]; if (!any) return false;
   const proto = Object.getPrototypeOf(any); if (proto.__cliff) return true; proto.__cliff = true;
+  const tp = Object.getPrototypeOf(map.transform), cpm = tp.calculatePosMatrix;
+  tp.calculatePosMatrix = function (t, aligned) { const m = cpm.call(this, t, aligned); if (t?.canonical) CLIFF_TILE.set(m, t); return m; };
+  map.transform._posMatrixCache = {}; // (made again, through the hook)
   const draw = proto.draw;
   proto.draw = function (context, ...rest) {
     if (this.__cw === undefined) { const gl = context.gl, a = gl.getUniformLocation(this.program, 'u_cw'); this.__cw = a ? [a, gl.getUniformLocation(this.program, 'u_cx')] : null; }
-    const U = this.__cw && rest[5]?.u_matrix, Pi = U && map.transform.invModelViewProjectionMatrix;
-    if (Pi) try {
-      const m0 = Pi[0] * U[0] + Pi[4] * U[1] + Pi[8] * U[2] + Pi[12] * U[3];
-      const m12 = Pi[0] * U[12] + Pi[4] * U[13] + Pi[8] * U[14] + Pi[12] * U[15], m13 = Pi[1] * U[12] + Pi[5] * U[13] + Pi[9] * U[14] + Pi[13] * U[15];
-      const ws = map.transform.worldSize, K = 0.68, wrap = (v) => ((v % 8192) + 8192) % 8192;
+    const id = this.__cw && CLIFF_TILE.get(rest[5]?.u_matrix);
+    if (id) try {
+      const n = 2 ** id.canonical.z, mx = id.canonical.x / n + id.wrap, my = id.canonical.y / n, K = 0.68, wrap = (v) => ((v % 8192) + 8192) % 8192;
       const gl = context.gl; context.program.set(this.program);
-      gl.uniform4f(this.__cw[0], wrap((m12 / ws * WORLD - WORLD / 2 + 1.347e7) * K), wrap((WORLD / 2 - m13 / ws * WORLD - 5.99e6) * K), m0 / ws * WORLD * K, SHOW_NAIP ? 1 : 0);
+      gl.uniform4f(this.__cw[0], wrap((mx * WORLD - WORLD / 2 + 1.347e7) * K), wrap((WORLD / 2 - my * WORLD - 5.99e6) * K), WORLD / n / 8192 * K, SHOW_NAIP ? 1 : 0);
       gl.uniform1f(this.__cw[1], map.getTerrain()?.exaggeration || 1);
     } catch { /* never in the way of the map's drawing */ }
     return draw.call(this, context, ...rest);
