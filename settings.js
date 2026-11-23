@@ -140,10 +140,12 @@
         ['Arrows', 'Fly'], ['Shift+arrows', 'Turn and tilt'], ['Space / Shift+Space', 'Climb / descend'], ['Esc', 'Close the selected run'], ['Ctrl+,', 'Settings']];
       body.innerHTML = `<div class="row"><label>First-launch setup</label><button type="button" class="act" data-a="setup">Run again</button></div>
         <div class="row"><label>Tour of the map</label><button type="button" class="act" data-a="tour">Start</button></div>
+        <div class="row"><label>Benchmark (~1 min, this view)</label><button type="button" class="act" data-a="bench">Run</button></div>
         <div class="row"><label>All settings</label><button type="button" class="act" data-a="reset">Reset to defaults</button></div>
         ${keys.map(([k, t]) => `<div class="row"><label>${t}</label><span class="kb">${k}</span></div>`).join('')}`;
       body.querySelector('[data-a=setup]').onclick = () => { show(false); setup(); };
       body.querySelector('[data-a=tour]').onclick = () => { show(false); tour(); };
+      body.querySelector('[data-a=bench]').onclick = () => { show(false); window.skiBench?.(); };
       body.querySelector('[data-a=reset]').onclick = () => { for (const s of S) set1(s[0], s[1]); render(); };
       return;
     }

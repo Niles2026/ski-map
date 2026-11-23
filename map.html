@@ -4299,6 +4299,46 @@ addEventListener('blur', () => held.clear());
 setDay(day);
 loadForcing((F) => { FORCING_RAW = F; FORCING = adjustForcing(F); SNOW_WALK.clear(); setDay(day); if (H48.size) computeStationK(); }).catch((e) => status(`FORECAST FAILED: ${e.message}`));
 window.skiMap = { map, selectRun, clearRun, ROUTES, AVY };
+// Benchmark (Settings > About): on the view as it is, clicks through the 12 days with no run selected, picks the day's
+// best run and clicks through them again, then turns the wind on and clicks through six more - each day held 1.5 s
+// while the frames are counted. Shown in a panel beside the last run's results (kept); the day, run, wind and view
+// are put back after. Esc stops it.
+window.skiBench = async () => {
+  if (!FORCING || !bestShown || window.skiBench.on) return; window.skiBench.on = true;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms)), el = document.createElement('div'); el.id = 'bench'; document.body.append(el);
+  el.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:40;width:440px;max-width:calc(100vw - 32px);background:#0b1018f2;border:1px solid #222d3d;border-radius:10px;padding:14px 16px;color:#e8eef8;font:500 11px Inter,sans-serif;letter-spacing:.6px;box-shadow:0 10px 40px #000c';
+  let stop = false; const esc = (e) => { if (e.key === 'Escape') stop = true; }; addEventListener('keydown', esc, true);
+  const keep = { day, sel: SEL, wind: !!layerState.wind }, res = { noRun: [], run: [], wind: [] };
+  const frames = (ms) => new Promise((res2) => { let n = 0, worst = 0, last = performance.now(); const t1 = last + ms; const f = (t) => { n++; worst = Math.max(worst, t - last); last = t; if (t < t1) requestAnimationFrame(f); else res2({ fps: n * 1000 / ms, worst }); }; requestAnimationFrame(f); });
+  const heap = () => (performance.memory ? performance.memory.usedJSHeapSize / 1048576 : null);
+  const step = async (into, fn) => { const t = performance.now(); fn(); const sync = performance.now() - t; const f = await frames(1500); into.push({ sync, ...f, heap: heap() }); };
+  const say = (t) => { el.innerHTML = `<div style="font:600 10px Inter,sans-serif;letter-spacing:2.5px;color:#8e9db2;margin-bottom:8px">BENCHMARK</div>${t}<div style="margin-top:8px;color:#6f7d90;font-size:10px">ESC STOPS IT</div>`; };
+  try {
+    clearRun(); if (layerState.wind) setLayer('wind', false); await wait(1200);
+    for (let i = 0; i < DAYS.length && !stop; i++) { say(`DAYS, NO RUN · ${i + 1} / ${DAYS.length}`); await step(res.noRun, () => btns[i].click()); }
+    const r = bestShown?.r; if (r && !stop) { selectRun(r); await wait(2500); }
+    for (let i = 0; i < DAYS.length && !stop; i++) { say(`DAYS, RUN SELECTED · ${i + 1} / ${DAYS.length}`); await step(res.run, () => btns[i].click()); }
+    if (!stop) { setLayer('wind', true); await wait(2000); }
+    for (let i = 0; i < 6 && !stop; i++) { say(`DAYS, WIND ON · ${i + 1} / 6`); await step(res.wind, () => btns[i].click()); }
+  } finally {
+    removeEventListener('keydown', esc, true);
+    setLayer('wind', keep.wind); setDay(keep.day); if (keep.sel) selectRun(keep.sel); else clearRun();
+    window.skiBench.on = false;
+  }
+  // Summary per part: the median click (the main thread blocked), mean frame rate, the worst frame, the peak heap.
+  const med = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
+  const sum = (a) => (a.length ? { click: med(a.map((x) => x.sync)), fps: a.reduce((s, x) => s + x.fps, 0) / a.length, worst: Math.max(...a.map((x) => x.worst)), heap: Math.max(...a.map((x) => x.heap ?? 0)) || null } : null);
+  const now = { at: new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), zoom: map.getZoom(), pitch: map.getPitch(), noRun: sum(res.noRun), run: sum(res.run), wind: sum(res.wind), stopped: stop };
+  let prev = null; try { prev = JSON.parse(localStorage.getItem('ski-map-bench') || 'null'); localStorage.setItem('ski-map-bench', JSON.stringify(now)); } catch { /* fine */ }
+  const fpsCol = (f) => (f >= 50 ? GOOD : f >= 30 ? OKC : BAD), msCol = (m) => (m <= 50 ? GOOD : m <= 150 ? OKC : BAD);
+  const cell = (x, p, k) => { if (!x) return '<td>–</td>'; const v = x[k], pv = p?.[k]; const col = k === 'fps' ? fpsCol(v) : k === 'heap' ? '#cfd8e6' : msCol(v); return `<td style="text-align:right;padding:3px 0 3px 12px"><b style="color:${col}">${Math.round(v)}</b>${pv != null ? `<span style="color:#6f7d90"> · ${Math.round(pv)}</span>` : ''}</td>`; };
+  const row = (label, k) => `<tr><td style="color:#8e9db2;padding:3px 0">${label}</td>${['click', 'fps', 'worst', 'heap'].map((c) => cell(now[k], prev?.[k], c)).join('')}</tr>`;
+  el.innerHTML = `<div style="display:flex;justify-content:space-between;font:600 10px Inter,sans-serif;letter-spacing:2.5px;color:#8e9db2"><span>BENCHMARK${stop ? ' (STOPPED)' : ''} · ZOOM ${now.zoom.toFixed(1)}, ${Math.round(now.pitch)}° TILT</span><span class="x" style="cursor:pointer;font-size:18px;line-height:10px">×</span></div>
+    <table style="width:100%;border-collapse:collapse;margin-top:10px;font-variant-numeric:tabular-nums"><tr style="color:#6f7d90;font-size:9.5px;letter-spacing:1.2px"><td></td><td style="text-align:right">DAY CLICK MS</td><td style="text-align:right">FPS</td><td style="text-align:right">WORST MS</td><td style="text-align:right">HEAP MB</td></tr>
+    ${row('NO RUN', 'noRun')}${row('RUN SELECTED', 'run')}${row('WIND ON', 'wind')}</table>
+    <div style="margin-top:8px;color:#6f7d90;font-size:10px">${prev ? `GREY: THE LAST RUN (${prev.at}, ZOOM ${prev.zoom?.toFixed(1)}, ${Math.round(prev.pitch ?? 0)}°)` : 'THE NEXT RUN WILL SHOW THESE BESIDE IT'} · DAY CLICK: MEDIAN TIME THE MAP IS FROZEN</div>`;
+  el.querySelector('.x').onclick = () => el.remove();
+};
 // Frame rate, bottom right (F shows or hides it): frames a second over the last half second, and the slowest frame in
 // it - the stutter you'd feel. Grey at 50+, amber 30-49, red under 30.
 {
