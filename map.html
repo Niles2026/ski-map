@@ -4504,9 +4504,10 @@ const LAYERS = [ // key, label, on, set
   ['3d', '3D TERRAIN', true, (v) => { if (v) { map.setTerrain(terrainNow()); if (map.getPitch() < 20) map.easeTo({ pitch: 50 }); } else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0 }); } }],
 ];
 const VIEWS = {
-  ski: { label: 'SKI QUALITY', rc: 'snow', set: { scenic: false, routes: true, roads: true, stations: true, grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
-  vis: { label: 'VISIBILITY', rc: 'vis', set: { scenic: false, routes: true, roads: true, stations: true, grades: false, snow: true, cloud: true, avy: false, slope: false, windload: false, wind: false } },
-  avy: { label: 'AVALANCHE', rc: 'avy', set: { scenic: false, routes: true, roads: true, stations: true, grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
+  // (The 3D cloud sea is Scenic's; the other views have the flat low-cloud layer - VISIBILITY's - and turn the sea off.)
+  ski: { label: 'SKI QUALITY', rc: 'snow', set: { scenic: false, cloudsea: false, routes: true, roads: true, stations: true, grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
+  vis: { label: 'VISIBILITY', rc: 'vis', set: { scenic: false, cloudsea: false, routes: true, roads: true, stations: true, grades: false, snow: true, cloud: true, avy: false, slope: false, windload: false, wind: false } },
+  avy: { label: 'AVALANCHE', rc: 'avy', set: { scenic: false, cloudsea: false, routes: true, roads: true, stations: true, grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
   // (Scenic hides the working layers - routes, roads, stations - and shows the aerial photo below the snow line; the
   // other views bring the layers back. The photo stays as you set it there.)
   scenic: { label: 'SCENIC', rc: 'off', set: { scenic: true, cloudsea: true, naip: true, grades: false, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: true, routes: false, roads: false, stations: false } },
@@ -4516,6 +4517,7 @@ function setLayer(k, v) {
   const L = LAYERS.find((x) => x && x[0] === k); if (!L || layerState[k] === v) return;
   layerState[k] = v; if (boxes[k]) boxes[k].checked = v; L[3](v);
   stripBtns[k]?.classList.toggle('on', v); updateKey(k === 'sample' ? ['avy'] : [k]);
+  if (k === 'scenic' || k === 'cloudsea' || k === 'cloud') stripBtns.cloud?.classList.toggle('on', !!(SCENIC ? layerState.cloudsea : layerState.cloud)); // (CL lit for the cloud it toggles)
   if (k === 'naip' || k === 'cloud') photoShade();
 }
 // Over the aerial imagery the photo carries its own relief (its summer shadows), so the lidar relief's low-sun shadows
@@ -4549,8 +4551,10 @@ const STRIP = { grades: ['Q', 'q'], snow: ['SN', 's'], cloud: ['CL', 'c'], avy: 
 addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.altKey || e.metaKey || e.repeat || e.target.closest?.('input, textarea, [contenteditable]')) return;
   const k = Object.keys(STRIP).find((x) => STRIP[x][1] && STRIP[x][1] === e.key.toLowerCase()); if (!k) return;
-  e.preventDefault(); setLayer(k, !layerState[k]);
+  e.preventDefault(); toggleLayer(k);
 });
+// A layer button or key: in Scenic, CL is the 3D cloud sea; elsewhere the flat low-cloud layer.
+function toggleLayer(k) { const kk = k === 'cloud' && SCENIC ? 'cloudsea' : k; setLayer(kk, !layerState[kk]); }
 let view = (() => { try { const v = localStorage.getItem('ski-map-view'); return VIEWS[v] ? v : 'ski'; } catch { return 'ski'; } })();
 function applyView(v) {
   view = v; try { localStorage.setItem('ski-map-view', v); } catch { /* fine */ }
@@ -4741,7 +4745,7 @@ map.addControl({
     for (const [k, [tag, key]] of Object.entries(STRIP)) {
       const L = LAYERS.find((x) => x && x[0] === k); if (!L || !tag) continue;
       const b = document.createElement('button'); b.textContent = tag; b.title = `${L[1]}${key ? ` (${key.toUpperCase()})` : ''}`;
-      b.classList.toggle('on', !!layerState[k]); b.onclick = () => setLayer(k, !layerState[k]); b.dataset.k = k; stripBtns[k] = b; strip.append(b);
+      b.classList.toggle('on', !!layerState[k]); b.onclick = () => toggleLayer(k); b.dataset.k = k; stripBtns[k] = b; strip.append(b);
     }
     { const b = document.createElement('button'); b.textContent = 'RANK'; b.title = 'Every run on every day (K)'; b.onclick = () => openRank(); b.dataset.k = 'rank'; stripBtns.rank = b; strip.append(b); }
     { const b = document.createElement('button'); b.textContent = RC_TAG[RUN_COL]; b.title = 'Colour the runs: off, by snow quality, by score, by visibility, by avalanche danger (U)'; b.classList.toggle('on', RUN_COL !== 'off'); b.onclick = () => setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); rcBtn = b; b.dataset.k = 'rc'; strip.append(b); }
