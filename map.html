@@ -1040,6 +1040,25 @@ function cliffGrid(c, N) {
 // lo: the colour alone, no detail - for the 3D map, whose terrain shader paints the detail on the face itself
 // (CLIFF_FS: a picture laid on the terrain has only a few pixels for a steep face, stretched down it). dp: the snow
 // depth there (inches, NOAA's), plastered on the face with the rime.
+// Where an N×N tile's photo already shows snow or ice (0-1 a pixel): bright and grey, or the blue of snow in shade -
+// feathered over ~4 pixels (per 256) so the photo's snow fades into the painted snow and rock, no hard edge.
+function photoSnowy(P, N) {
+  const M = N + 1, S = new Float64Array(M * M), out = new Float32Array(N * N), RB = Math.max(1, Math.round(4 * N / 256));
+  for (let r = 0; r < N; r++) {
+    let a = 0;
+    for (let k = 0; k < N; k++) {
+      const o = (r * N + k) * 4;
+      if (P[o + 3]) { const pr = P[o] / 255, pg = P[o + 1] / 255, pb = P[o + 2] / 255, l = 0.3 * pr + 0.59 * pg + 0.11 * pb; a += Math.max(sstep(0.6, 0.75, l) * (1 - sstep(0.05, 0.12, Math.max(pr, pg, pb) - Math.min(pr, pg, pb) - Math.max(0, pb - pr))), sstep(0.07, 0.14, pb - pr) * sstep(0.3, 0.45, l)); }
+      S[(r + 1) * M + k + 1] = S[r * M + k + 1] + a;
+    }
+  }
+  for (let r = 0; r < N; r++) for (let k = 0; k < N; k++) {
+    const r0 = Math.max(0, r - RB), r1 = Math.min(N, r + RB + 1), k0 = Math.max(0, k - RB), k1 = Math.min(N, k + RB + 1);
+    // (the box's share, eased so a solid patch stays solid and a stray bright pixel doesn't count)
+    out[r * N + k] = sstep(0.25, 0.75, (S[r1 * M + k1] - S[r0 * M + k1] - S[r1 * M + k0] + S[r0 * M + k0]) / ((r1 - r0) * (k1 - k0)));
+  }
+  return out;
+}
 // The photo's rock round each pixel (an N×N tile's photo, RGBA 0-255): the average colour of its rock-toned pixels -
 // not snow or ice (bright, or the blue of snow in shade), not timber or brush (greener than red), not black - in a box ~16 pixels
 // out (per 256), widening to ~48 where there's little rock that close. rockAt(r, k) → [r, g, b, rock share, timber
@@ -1197,7 +1216,7 @@ function paintCore(job) {
   // The forecast weights: each column's longitude once, and only the spots near enough to this tile to count.
   const LON = new Float64Array(N); for (let k = 0; k < N; k++) LON[k] = tile2lon(c.x + (k + 0.5) / N, c.z);
   const SP = spotsNear(c), showCloud = !!(job.showCloud && INC), showGrades = !!(Q && job.showGrades);
-  let CG = null, RC = null; // (the cliffs' ground metres and the photo's rock round them, made at the first cliff pixel)
+  let CG = null, RC = null, SNW = null; // (the cliffs' ground metres, the photo's rock round them and its own snow, made when first needed)
   for (let r = 0; r < N; r++) {
     const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
     const rm = Math.max(0, r - 1), rp = Math.min(N - 1, r + 1);
@@ -1231,9 +1250,9 @@ function paintCore(job) {
         // rock that sheds its snow stays the photo's.
         if (P && P[o + 3]) {
           let pr = P[o] / 255, pg = P[o + 1] / 255, pb = P[o + 2] / 255;
-          // (Where the photo already shows snow or ice - bright and grey, or the blue of snow in shade - it stays the
-          // photo's: no cliff and no snow painted over it.)
-          const l0 = 0.3 * pr + 0.59 * pg + 0.11 * pb, snowy = Math.max(sstep(0.6, 0.75, l0) * (1 - sstep(0.05, 0.12, Math.max(pr, pg, pb) - Math.min(pr, pg, pb) - Math.max(0, pb - pr))), sstep(0.07, 0.14, pb - pr) * sstep(0.3, 0.45, l0));
+          // (Where the photo already shows snow or ice it stays the photo's: no cliff and no snow painted over it -
+          // feathered: photoSnowy.)
+          const snowy = (SNW ??= photoSnowy(P, N))[r * N + k];
           // (its cliffs painted over, in the colour of the photo's rock round them: cliffAt with rockCtx - not in the
           // timber: a steep slope there stays the photo's trees)
           let cw = cliffW(slS, z) * (1 - snowy); const dp = snow ? depthAt(r, k, e) : null;
@@ -1458,7 +1477,7 @@ try {
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
     `const WT_P = new Int32Array(${4 + SPOTS.length}), WT_W = new Float64Array(${4 + SPOTS.length}), WT_SI = new Int32Array(${SPOTS.length}), WT_S = new Float64Array(${SPOTS.length}), SKYV = new Float64Array(2), LOADV = new Float64Array(2); let WT_N = 0;`,
-    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), 'const CLF = new Float64Array(8);', cliffHash.toString(), cliffNoise.toString(), cliffFbm.toString(), cliffFace.toString(), cliffW.toString(), cliffGrid.toString(), rockCtx.toString(), cliffAt.toString(), photoCore.toString(), photoType.toString(), snowDepthFn.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
+    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), 'const CLF = new Float64Array(8);', cliffHash.toString(), cliffNoise.toString(), cliffFbm.toString(), cliffFace.toString(), cliffW.toString(), cliffGrid.toString(), photoSnowy.toString(), rockCtx.toString(), cliffAt.toString(), photoCore.toString(), photoType.toString(), snowDepthFn.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
     `onmessage = async (m) => { const d = m.data; if (d.state) { STS.set(d.key, d.state); if (STS.size > 8) STS.delete(STS.keys().next().value); return; }
        const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; WINDU = s.WINDU; WINDV = s.WINDV; }
        const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : j.kind === 'photo' ? photoCore(j) : paintCore(j);
@@ -1925,8 +1944,8 @@ highp vec2 cFace(highp vec2 q, highp float fw) {
     highp float sf = L == 0 ? 32.0 : L == 1 ? 8.0 : L == 2 ? 2.0 : 0.5, kf = 1.0 - smoothstep(sf * 0.35, sf * 0.9, fw);
     if (kf <= 0.0) continue;
     highp vec2 wq = q / sf + 0.7 * vec2(cN(q / (2.0 * sf) + 3.3 + float(L), vec2(4096.0 / sf, 65536.0)), cN(q / (2.0 * sf) - 7.1, vec2(4096.0 / sf, 65536.0)));
-    highp float x = cN(wq + float(L) * 11.7, vec2(8192.0 / sf, 65536.0)) * 4.0, fl = floor(x), d = x - fl - 0.5, ew = clamp(0.08 + 2.0 * fw / sf, 0.08, 0.5);
-    highp float facet = (fl + smoothstep(-ew, ew, d)) / 4.0 - 0.5, bevel = (1.0 - smoothstep(0.0, ew * 2.5, abs(d))) * sign(d);
+    highp float x = cN(wq + float(L) * 11.7, vec2(8192.0 / sf, 65536.0)) * 4.0, fl = floor(x), d = x - fl - 0.5, ew = clamp(0.3 + 2.0 * fw / sf, 0.3, 0.5); // (soft steps: sharp ones read as contour swirls)
+    highp float facet = (fl + smoothstep(-ew, ew, d)) / 4.0 - 0.5, bevel = 0.4 * (1.0 - smoothstep(0.0, ew * 2.5, abs(d))) * sign(d);
     m *= 1.0 + kf * ((L == 0 ? 0.6 : L == 1 ? 0.55 : L == 2 ? 0.45 : 0.3) * facet + 0.16 * bevel);
     sh += kf * facet;
   }
@@ -1940,17 +1959,18 @@ highp vec3 cliffColor(highp vec3 c) {
   // mountain's 35-40° glacier flanks then turned to rock. And only where the picture is rock-toned: not bright, not
   // the blue of snow in shade - snow and ice keep the photo's own look.)
   highp float dem = u_cw.z * 32.0, a0 = dem <= 12.0 ? 1.0 : 0.87;
-  highp float lum = dot(c, vec3(0.3, 0.59, 0.11)), rocky = (1.0 - smoothstep(0.62, 0.8, lum)) * (1.0 - smoothstep(0.18, 0.32, c.b - c.r));
+  highp float lum = dot(c, vec3(0.3, 0.59, 0.11)), rocky = (1.0 - smoothstep(0.5, 0.66, lum)) * (1.0 - smoothstep(0.03, 0.08, c.b - c.r)); // (not snow: bright, or bluer than red - the painted snow is a little blue)
   highp float cw = smoothstep(a0, a0 * 1.45, gl) * rocky;
   if (cw <= 0.0) return c;
   highp vec3 p = vec3(v_cw.xy, v_cw.z / max(u_cx, 0.1));
-  highp float fw = max(max(length(dFdx(p)), length(dFdy(p))), 0.02);
+  // (softened: the detail fades out as if a pixel were 2.5x its size - the fine facets' edges read as contour swirls)
+  highp float fw = max(max(length(dFdx(p)), length(dFdy(p))), 0.02) * 2.5;
   highp vec2 nw = abs(g) / gl; nw /= nw.x + nw.y;
   highp vec2 A = nw.y > 0.02 ? cFace(vec2(p.x, p.z), fw) : vec2(1.0, 0.0);
   highp vec2 B = nw.x > 0.02 ? cFace(vec2(p.y + 1000.0, p.z), fw) : vec2(1.0, 0.0);
   highp vec2 f = A * nw.y + B * nw.x;
   // (the detail as light and shade on the picture's own colour)
-  return clamp(c * (1.0 + (clamp(f.x, 0.4, 1.75) - 1.0) * cw), 0.0, 1.0);
+  return clamp(c * (1.0 + (clamp(f.x, 0.55, 1.5) - 1.0) * cw * 0.7), 0.0, 1.0);
 }
 `;
 (() => {
