@@ -2525,10 +2525,10 @@ const dayTag = () => `${document.getElementById('wd').textContent.slice(0, 3)} $
 // powder and corn green; older powder, settled snow, wind-affected or heavy snow amber; crust, rain, slab and firm
 // old snow red.
 function snowCol(ty) {
-  const age = +(ty.label.match(/(\d+) DAYS? OLD/)?.[1] ?? 0);
+  const age = +(ty.label.match(/(\d+) DAYS?$/)?.[1] ?? 0);
   if (ty.key === 'powder') return age <= 2 ? GOOD : OKC;
   if (ty.key === 'corn') return /^CORN/.test(ty.label) ? GOOD : OKC; // (corn proper; a first melt or a crust going soft amber)
-  if (ty.key === 'settled') return /POWDER/.test(ty.label) && !/DAMPENED/.test(ty.label) && age <= 2 ? GOOD : OKC;
+  if (ty.key === 'settled') return /POWDER/.test(ty.label) && !/DAMP/.test(ty.label) && age <= 2 ? GOOD : OKC;
   if (ty.key === 'wind') return /SLAB/.test(ty.label) ? BAD : OKC;
   if (ty.key === 'heavy' || ty.key === 'medium') return OKC;
   return BAD; // crust, rain, firm

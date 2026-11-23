@@ -257,52 +257,54 @@
   // corn only once it has melted and refrozen twice or more and the sun softens it (a first cycle is still a crust going
   // soft, amber); softening under cloud is warm air wetting it, not corn.
   function crustType(st, b) {
-    const what = st.rainOn >= 1 && st.snowAfterCm < 10 ? 'RAIN CRUST' : st.breakable ? 'BREAKABLE CRUST' : 'MELT-FREEZE CRUST';
+    const what = st.rainOn >= 1 && st.snowAfterCm < 10 ? 'RAIN CRUST' : st.breakable ? 'BREAKABLE CRUST' : 'MELT-FREEZE';
     if (!st.softens) return { key: 'crust', label: what };
-    if (!(b.cloud < 50 && (b.sunS ?? 0) > 0.4)) return { key: 'crust', label: `${what}, WET ON TOP MIDDAY` };
-    if (st.breakable) return { key: 'crust', label: `${what}, SOFTENS MIDDAY` };
-    return st.cycles >= 2 ? { key: 'corn', label: 'CORN (CRUST SOFTENS MIDDAY)' } : { key: 'corn', label: `${what}, SOFTENS MIDDAY (NOT CORN YET)` };
+    if (!(b.cloud < 50 && (b.sunS ?? 0) > 0.4)) return { key: 'crust', label: `${what}, WET MIDDAY` };
+    if (st.breakable) return { key: 'crust', label: `${what}, SOFTENS` };
+    return st.cycles >= 2 ? { key: 'corn', label: 'CORN' } : { key: 'corn', label: 'EARLY CORN' };
   }
+  // (Labels are short, in skiers' words. map.html's snowCol reads some of them: CORN at the start, POWDER, DAMP, SLAB,
+  // and the age as ', N DAYS' at the end.)
   function snowType(b, z, st) {
-    if (b.rain > 3 && b.rain > b.depthIn * 25.4 / Math.max(b.slr, 1)) return { key: 'rain', label: 'RAIN-SOAKED, CRUST AFTER' }; // more of it fell as rain than as snow
+    if (b.rain > 3 && b.rain > b.depthIn * 25.4 / Math.max(b.slr, 1)) return { key: 'rain', label: 'RAIN-SOAKED' }; // more of it fell as rain than as snow
     // Rain into the top of the snow with under 10 cm of snow on it since - whatever fell before it, powder included:
     // a crust once it refreezes, a few inches on a rain crust, or soaked (3 mm+) / dampened while it's still wet.
     if (st && st.rainOn >= 1 && st.snowAfterCm < 10) {
-      if (st.snowAfterCm >= 2.5) return { key: 'crust', label: `${Math.round(st.snowAfterCm / 2.54)}" NEW ON A RAIN CRUST` };
+      if (st.snowAfterCm >= 2.5) return { key: 'crust', label: `${Math.round(st.snowAfterCm / 2.54)}" ON RAIN CRUST` };
       if (st.crust) return crustType(st, b);
-      return st.rainOn >= 3 ? { key: 'rain', label: 'RAIN-SOAKED SNOW' } : { key: 'heavy', label: 'RAIN-DAMPENED SNOW' };
+      return st.rainOn >= 3 ? { key: 'rain', label: 'RAIN-SOAKED' } : { key: 'heavy', label: 'RAIN-DAMPENED' };
     }
     if (b.depthIn >= 4) {
-      if (b.windKmh >= 35) return { key: 'wind', label: 'WIND-AFFECTED NEW SNOW' };
+      if (b.windKmh >= 35) return { key: 'wind', label: 'WIND-AFFECTED' };
       if (b.slr >= 12) return { key: 'powder', label: 'POWDER' };
-      if (b.slr >= 9) return { key: 'medium', label: 'MEDIUM-DENSITY NEW SNOW' };
-      return { key: 'heavy', label: 'HEAVY, WET NEW SNOW' };
+      if (b.slr >= 9) return { key: 'medium', label: 'MEDIUM-DENSITY' };
+      return { key: 'heavy', label: 'HEAVY, WET' };
     }
     if (st) {
-      const days = st.ageH < 999 ? Math.max(1, Math.round(st.ageH / 24)) : null, old = days ? `, ${days} DAY${days > 1 ? 'S' : ''} OLD` : '';
+      const days = st.ageH < 999 ? Math.max(1, Math.round(st.ageH / 24)) : null, old = days ? `, ${days} DAY${days > 1 ? 'S' : ''}` : '';
       if (st.crust) return crustType(st, b);
       // Wind, by how much snow it moved here (inches, after the terrain's share): loaded lee slopes (a slab likely when
       // it's a lot), scoured windward ones, cross-loaded sides.
-      if (st.loadIn >= 6) return { key: 'wind', label: 'WIND-LOADED, SLAB LIKELY' };
+      if (st.loadIn >= 6) return { key: 'wind', label: 'WIND SLAB' };
       if (st.loadIn >= 2) return { key: 'wind', label: 'WIND-LOADED' };
-      if (st.scourIn >= 1.5) return { key: 'wind', label: 'WIND-SCOURED, PACKED' };
-      if (st.facing >= 60 && st.facing <= 120 && st.movedIn * st.exposure >= 2) return { key: 'wind', label: 'WIND-AFFECTED (CROSS-LOADED)' };
+      if (st.scourIn >= 1.5) return { key: 'wind', label: 'SASTRUGI' };
+      if (st.facing >= 60 && st.facing <= 120 && st.movedIn * st.exposure >= 2) return { key: 'wind', label: 'CROSS-LOADED' };
       if (st.recentIn >= 2) {
-        if ((st.moist || st.softens) && st.rho >= 170) return { key: 'heavy', label: 'WET, HEAVY SNOW' };
-        if (st.softens) return { key: 'settled', label: 'POWDER, DAMPENED BY SUN/WARMTH MIDDAY' };
+        if ((st.moist || st.softens) && st.rho >= 170) return { key: 'heavy', label: 'HEAVY, WET' };
+        if (st.softens) return { key: 'settled', label: 'DAMP POWDER' };
         if (st.rho < 125) return { key: 'powder', label: `COLD POWDER${old}` };
         if (st.rho < 200) return { key: 'settled', label: `SETTLED POWDER${old}` };
-        return { key: 'settled', label: `SETTLED, DENSER SNOW${old}` };
+        return { key: 'settled', label: `DENSE, SETTLED${old}` };
       }
       // (Softening with no refreeze behind it yet: the first melt, not corn.)
-      if (st.softens && b.cloud < 50) return { key: 'corn', label: 'SUN-SOFTENED MIDDAY, CRUSTS AFTER' };
-      if (st.unseenSoft) return { key: 'settled', label: st.recentIn >= 0.5 ? 'A DUSTING ON SETTLED SNOW' : 'SETTLED, OLDER SNOW' };
-      return { key: 'firm', label: 'FIRM, OLD SNOW' };
+      if (st.softens && b.cloud < 50) return { key: 'corn', label: 'SUN-SOFTENED' };
+      if (st.unseenSoft) return { key: 'settled', label: st.recentIn >= 0.5 ? 'DUST ON SETTLED' : 'SETTLED' };
+      return { key: 'firm', label: 'FIRM' };
     }
     const warm = b.daySnowLine > z; // above freezing at the run by day
-    if (b.stormIn >= 4) return warm ? { key: 'crust', label: 'STORM SNOW WARMING: CRUST LATER' } : { key: 'settled', label: 'SETTLED POWDER' };
-    if (warm && b.cloud < 50) return (b.sunS ?? 0) > 0.4 ? { key: 'corn', label: 'SUN-SOFTENED MIDDAY, CRUSTS AFTER' } : { key: 'crust', label: 'SUN CRUST' };
-    return { key: 'firm', label: 'FIRM, OLD SNOW' };
+    if (b.stormIn >= 4) return warm ? { key: 'crust', label: 'STORM SNOW, CRUSTING' } : { key: 'settled', label: 'SETTLED POWDER' };
+    if (warm && b.cloud < 50) return (b.sunS ?? 0) > 0.4 ? { key: 'corn', label: 'SUN-SOFTENED' } : { key: 'crust', label: 'SUN CRUST' };
+    return { key: 'firm', label: 'FIRM' };
   }
   // Too much snow: deep new snow bogs you down on low angles, and loads steep slopes (avalanche); a high NWAC danger
   // (3 considerable, 4 high) counts against steep terrain. Multiplies a grade (slope in degrees, depths in inches).
