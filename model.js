@@ -105,20 +105,31 @@
     const { az = null, slope = 30, lat = 47.5, lon = -121.5, dayStart = iEnd - 11, ridgeDrop = null } = opt;
     const sl = slope * D2R, n = az == null ? null : [Math.sin(sl) * Math.sin(az * D2R), Math.sin(sl) * Math.cos(az * D2R), Math.cos(sl)];
     let water = 0, rho = 100, ageH = 999, crust = false, moist = 0, windH = 0, wu = 0, wv = 0, softens = false, moved = 0, movedSp = 0, warmSeen = false;
+    // cycles: melt-freezes the crust on top has been through; meltDH / crustDH: how much melt went into it (°C-hours above
+    // freezing, rain 4 a mm: rain soaks deeper), for how thick it froze; buryCm: snow on the crust since; rainOn: mm of
+    // rain into the top since the last 10 cm of snow, snowAfter: cm of snow since that rain.
+    let cycles = 0, meltDH = 0, crustDH = 0, buryCm = 0, rainOn = 0, snowAfter = 99;
     const short = iEnd - 120 < 0; // (the forecast doesn't reach 5 days back: older snow is there unseen)
     for (let i = Math.max(0, iEnd - 120); i <= Math.max(iEnd, dayStart + 15); i++) {
       if (F.P[i] === undefined) break;
       const L = levels(F, i); if (!L) continue;
       const P = F.P[i] ?? 0, T = tempAt(L, z), f = P > 0.05 ? snowFrac(F, i, L, z) : 0, s = P * f, r = P - s;
       let heat = T; // warmth on the surface, °C-like: the air, plus the sun on this slope through the cloud
-      if (n) { const sp = sunPos(F.time[i], lat, lon); if (sp.alt > 2) { const ca = Math.cos(sp.alt * D2R), cosI = n[0] * ca * Math.sin(sp.az * D2R) + n[1] * ca * Math.cos(sp.az * D2R) + n[2] * Math.sin(sp.alt * D2R); heat += 9 * Math.max(0, cosI) * (1 - (F.cloud[i] ?? 60) / 100); } }
+      // (A clear night: the snow radiates its heat to the sky and freezes below the air's temperature, up to ~6 °C under
+      // a clear sky - so it refreezes at +2 to +4 °C air.)
+      const sp = n ? sunPos(F.time[i], lat, lon) : sunFixed(F.time[i]);
+      if (sp.alt <= 0) heat -= 6 * (1 - (F.cloud[i] ?? 60) / 100);
+      if (n) { if (sp.alt > 2) { const ca = Math.cos(sp.alt * D2R), cosI = n[0] * ca * Math.sin(sp.az * D2R) + n[1] * ca * Math.cos(sp.az * D2R) + n[2] * Math.sin(sp.alt * D2R); heat += 9 * Math.max(0, cosI) * (1 - (F.cloud[i] ?? 60) / 100); } }
       if (i > iEnd) { if (i >= dayStart + 9 && heat > 0.5 && water > 0) softens = true; continue; } // (later in the day: only whether it softens)
       if (s > 0.05) {
         const k = slrAt(F, i, L, z), cm = s * k / 10;
-        if (crust && cm >= 3) { crust = false; water = 0; windH = 0; wu = wv = 0; moved = 0; } // a new layer on the buried crust
+        if (crust && (buryCm += cm) >= 3) { crust = false; water = 0; windH = 0; wu = wv = 0; moved = 0; cycles = 0; crustDH = 0; meltDH = 0; } // a new layer on the buried crust
         rho = water + s > 0 ? (rho * water + (1000 / k) * s) / (water + s) : 1000 / k; water += s;
         if (cm >= 0.5) ageH = 0; else ageH++;
+        if ((snowAfter += cm) >= 10) rainOn = 0; // (10 cm on it: the rained-on snow is below what you ski)
       } else ageH++;
+      // Rain soaks into the snow: the same depth, heavier (5 mm into 10 cm of 14:1 snow takes it from ~70 to ~105 kg/m³).
+      if (r > 0.05) { if (water > 0) { rho = Math.min(550, rho * (water + r) / water); water += r; } rainOn += r; snowAfter = 0; }
       if (r > 0.3 || heat > 0.5) warmSeen = true; // (rain or a thaw anywhere in what we can see: whatever was there before may have crusted)
       if (water <= 0) continue;
       rho += (350 - rho) * 0.006 * Math.exp(0.12 * Math.min(T, 0));               // settling
@@ -132,7 +143,8 @@
       }
       if (r > 0.3) moist = 6;                                                       // rain on it
       if (heat > 0.5) { moist = Math.min(6, moist + 1); rho = Math.min(450, rho + 3); if (i >= dayStart + 9 && i <= dayStart + 15) softens = true; }
-      else if (moist > 0 && heat < -1) { crust = true; moist = 0; }                 // refroze: a crust
+      if (moist > 0) meltDH += Math.max(0, heat - 0.5) + (r > 0.05 ? 4 * r : 0);
+      if (moist > 0 && heat < -1) { crust = true; moist = 0; cycles++; crustDH += meltDH; meltDH = 0; buryCm = 0; } // refroze: a crust
     }
     // Snow moved past this slope, and what the terrain does with it: lee slopes gain it (loaded), windward ones lose it.
     const windKmh = moved > 0 ? movedSp / moved : 0, exposure = exposureOf(z, ridgeDrop, windKmh), windFrom = moved > 0.05 ? (Math.atan2(wu, wv) / D2R + 360) % 360 : null;
@@ -143,7 +155,10 @@
     // unseenSoft: the snow under what we can see is older than the forecast reaches, and nothing we can see would have
     // crusted it (no rain, no thaw on this slope, no crust): it's likely still settled snow, not firm.
     const unseenSoft = short && !warmSeen && !crust;
-    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, driftKmh: windKmh, exposure, facing, loadIn, scourIn, softens, unseenSoft };
+    // Breakable: a thin crust (under ~12 °C-hours of melt went into it: an overcast +2 °C afternoon, not a sunny day or
+    // real rain) over 2"+ of softer snow that won't hold you when it breaks.
+    const breakable = crust && crustDH < 12 && recentIn >= 2;
+    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, driftKmh: windKmh, exposure, facing, loadIn, scourIn, softens, unseenSoft, cycles, crustDH, breakable, rainOn, snowAfterCm: rainOn > 0 ? snowAfter : 99 };
   }
 
   // One location, one elevation band (lo–hi, m), one day (i0: that day's midnight in the hourly series).
@@ -238,8 +253,25 @@
   // What the snow will be like (b from scoreDay plus sunS, at elevation z in m): key for an icon, and a label. With st
   // (ageSnow for that slope's aspect), the aged surface decides once there's little new snow: preserved or settled
   // powder, wind-affected, melt-freeze crust or corn, or firm old snow.
+  // A crust on top: rain crust (rained into the top, not buried since), breakable (thin, over softer snow) or melt-freeze;
+  // corn only once it has melted and refrozen twice or more and the sun softens it (a first cycle is still a crust going
+  // soft, amber); softening under cloud is warm air wetting it, not corn.
+  function crustType(st, b) {
+    const what = st.rainOn >= 1 && st.snowAfterCm < 10 ? 'RAIN CRUST' : st.breakable ? 'BREAKABLE CRUST' : 'MELT-FREEZE CRUST';
+    if (!st.softens) return { key: 'crust', label: what };
+    if (!(b.cloud < 50 && (b.sunS ?? 0) > 0.4)) return { key: 'crust', label: `${what}, WET ON TOP MIDDAY` };
+    if (st.breakable) return { key: 'crust', label: `${what}, SOFTENS MIDDAY` };
+    return st.cycles >= 2 ? { key: 'corn', label: 'CORN (CRUST SOFTENS MIDDAY)' } : { key: 'corn', label: `${what}, SOFTENS MIDDAY (NOT CORN YET)` };
+  }
   function snowType(b, z, st) {
     if (b.rain > 3 && b.rain > b.depthIn * 25.4 / Math.max(b.slr, 1)) return { key: 'rain', label: 'RAIN-SOAKED, CRUST AFTER' }; // more of it fell as rain than as snow
+    // Rain into the top of the snow with under 10 cm of snow on it since - whatever fell before it, powder included:
+    // a crust once it refreezes, a few inches on a rain crust, or soaked (3 mm+) / dampened while it's still wet.
+    if (st && st.rainOn >= 1 && st.snowAfterCm < 10) {
+      if (st.snowAfterCm >= 2.5) return { key: 'crust', label: `${Math.round(st.snowAfterCm / 2.54)}" NEW ON A RAIN CRUST` };
+      if (st.crust) return crustType(st, b);
+      return st.rainOn >= 3 ? { key: 'rain', label: 'RAIN-SOAKED SNOW' } : { key: 'heavy', label: 'RAIN-DAMPENED SNOW' };
+    }
     if (b.depthIn >= 4) {
       if (b.windKmh >= 35) return { key: 'wind', label: 'WIND-AFFECTED NEW SNOW' };
       if (b.slr >= 12) return { key: 'powder', label: 'POWDER' };
@@ -248,8 +280,7 @@
     }
     if (st) {
       const days = st.ageH < 999 ? Math.max(1, Math.round(st.ageH / 24)) : null, old = days ? `, ${days} DAY${days > 1 ? 'S' : ''} OLD` : '';
-      // (Corn only under sun: a crust that softens under cloud is warm air making it wet on top, not corn.)
-      if (st.crust) return !st.softens ? { key: 'crust', label: 'MELT-FREEZE CRUST' } : b.cloud < 50 && (b.sunS ?? 0) > 0.4 ? { key: 'corn', label: 'MELT-FREEZE CRUST, SOFTENS MIDDAY' } : { key: 'crust', label: 'MELT-FREEZE CRUST, WET ON TOP MIDDAY' };
+      if (st.crust) return crustType(st, b);
       // Wind, by how much snow it moved here (inches, after the terrain's share): loaded lee slopes (a slab likely when
       // it's a lot), scoured windward ones, cross-loaded sides.
       if (st.loadIn >= 6) return { key: 'wind', label: 'WIND-LOADED, SLAB LIKELY' };
@@ -258,18 +289,19 @@
       if (st.facing >= 60 && st.facing <= 120 && st.movedIn * st.exposure >= 2) return { key: 'wind', label: 'WIND-AFFECTED (CROSS-LOADED)' };
       if (st.recentIn >= 2) {
         if ((st.moist || st.softens) && st.rho >= 170) return { key: 'heavy', label: 'WET, HEAVY SNOW' };
-        if (st.softens) return { key: 'crust', label: 'POWDER, SUN/WARMTH DAMPENS IT MIDDAY' };
+        if (st.softens) return { key: 'settled', label: 'POWDER, DAMPENED BY SUN/WARMTH MIDDAY' };
         if (st.rho < 125) return { key: 'powder', label: `COLD POWDER${old}` };
         if (st.rho < 200) return { key: 'settled', label: `SETTLED POWDER${old}` };
         return { key: 'settled', label: `SETTLED, DENSER SNOW${old}` };
       }
-      if (st.softens && b.cloud < 50) return (b.sunS ?? 0) > 0.4 ? { key: 'corn', label: 'CORN (SOFTENS MIDDAY)' } : { key: 'crust', label: 'SUN-SOFTENED, CRUST LATER' };
+      // (Softening with no refreeze behind it yet: the first melt, not corn.)
+      if (st.softens && b.cloud < 50) return { key: 'corn', label: 'SUN-SOFTENED MIDDAY, CRUSTS AFTER' };
       if (st.unseenSoft) return { key: 'settled', label: st.recentIn >= 0.5 ? 'A DUSTING ON SETTLED SNOW' : 'SETTLED, OLDER SNOW' };
       return { key: 'firm', label: 'FIRM, OLD SNOW' };
     }
     const warm = b.daySnowLine > z; // above freezing at the run by day
     if (b.stormIn >= 4) return warm ? { key: 'crust', label: 'STORM SNOW WARMING: CRUST LATER' } : { key: 'settled', label: 'SETTLED POWDER' };
-    if (warm && b.cloud < 50) return (b.sunS ?? 0) > 0.4 ? { key: 'corn', label: 'CORN (SOFTENS MIDDAY)' } : { key: 'crust', label: 'SUN CRUST' };
+    if (warm && b.cloud < 50) return (b.sunS ?? 0) > 0.4 ? { key: 'corn', label: 'SUN-SOFTENED MIDDAY, CRUSTS AFTER' } : { key: 'crust', label: 'SUN CRUST' };
     return { key: 'firm', label: 'FIRM, OLD SNOW' };
   }
   // Too much snow: deep new snow bogs you down on low angles, and loads steep slopes (avalanche); a high NWAC danger
