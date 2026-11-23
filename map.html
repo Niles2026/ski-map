@@ -764,7 +764,7 @@ const snowAreas = new Map(), snowFits = new Map(); // fits by area, as they arri
 let settleT = 0, lastSettle = 0;
 function settleSnow() {
   clearTimeout(settleT);
-  settleT = setTimeout(() => { lastSettle = Date.now(); refreshTiles(); }, Math.max(2500, 20000 - (Date.now() - lastSettle)));
+  settleT = setTimeout(() => { lastSettle = Date.now(); refreshTiles(); if (SHOW_NAIP) map.getSource('naip')?.setTiles([`naip://{z}/{x}/{y}?s=${++NAIP_GEN}`]); }, Math.max(2500, 20000 - (Date.now() - lastSettle)));
 }
 function snowFor(c) {
   const zs = Math.min(c.z, 9), dz = c.z - zs, ax = c.x >> dz, ay = c.y >> dz, key = `${zs}/${ax}/${ay}`;
@@ -1035,12 +1035,16 @@ function cliffGrid(c, N) {
   for (let r = 0; r < N; r++) WY[r] = ((0.5 - (c.y + (r + 0.5) / N) / n) * WORLD - Y0) * K;
   return { WX, WY, PM: WORLD / (N * n) * K };
 }
-function cliffAt(wx, wy, e, ux, uy, lit, pm) {
-  cliffFace(wx, wy, e, ux, uy, pm);
+// lo: the colour alone, no detail - for the 3D map, whose terrain shader paints the detail on the face itself
+// (CLIFF_FS: a picture laid on the terrain has only a few pixels for a steep face, stretched down it). dp: the snow
+// depth there (inches, NOAA's), plastered on the face with the rime.
+function cliffAt(wx, wy, e, ux, uy, lit, pm, lo = false, dp = null) {
+  if (lo) { CLF[4] = CLF[5] = 0.5; CLF[6] = CLF[7] = 0; } else cliffFace(wx, wy, e, ux, uy, pm);
   const det = CLF[4], str = CLF[5], crack = CLF[6], tone = cliffNoise(wx / 90 + 3.1, wy / 90 - 7.7);
   // (ledges: bands of height, wandering and broken, so they don't read as contour lines)
-  const warp = cliffNoise(wx / 25, wy / 25) * 10 + cliffNoise(wx / 7 + 9.2, wy / 7) * 3;
-  const ledge = sstep(0.6, 0.74, 0.55 * cliffNoise((e + warp) / 9, 41.5) + 0.45 * cliffNoise((e + warp) / 2.5, 77.1)) * sstep(0.38, 0.62, cliffNoise(wx / 14 + 5.1, wy / 14 - 3.7));
+  const warp = lo ? 0 : cliffNoise(wx / 25, wy / 25) * 10 + cliffNoise(wx / 7 + 9.2, wy / 7) * 3;
+  const ledge = lo ? 0.25 : sstep(0.6, 0.74, 0.55 * cliffNoise((e + warp) / 9, 41.5) + 0.45 * cliffNoise((e + warp) / 2.5, 77.1)) * sstep(0.38, 0.62, cliffNoise(wx / 14 + 5.1, wy / 14 - 3.7));
+  const sn = dp == null ? 0 : 0.8 * sstep(3, 50, dp); // (snow stuck to the face: more the deeper it lies round it)
   const shade = 0.62 + 0.76 * lit; // (gentle: the map's own relief shading goes on top)
   // rock
   const kb = sstep(0.55, 0.8, tone), kd = 1 - sstep(0.18, 0.42, tone);
@@ -1049,11 +1053,11 @@ function cliffAt(wx, wy, e, ux, uy, lit, pm) {
   let R = (0.46 + 0.03 * kb - 0.19 * kd) * v, G = (0.45 - 0.05 * kb - 0.18 * kd) * v, B = (0.43 - 0.11 * kb - 0.15 * kd) * v;
   // brush and trees on the ledges and in clumps, low down; a little heather and lichen higher
   const bush = 1 - sstep(1000, 1600, e), mid = (1 - bush) * (1 - sstep(1700, 2100, e));
-  const veg = Math.min(1, bush * Math.min(1, sstep(0.5, 0.62, cliffFbm(wx + 311, wy - 217, 10, pm)) + 0.9 * ledge) + mid * 0.35 * ledge);
+  const veg = (1 - sn) * Math.min(1, bush * Math.min(1, sstep(0.5, 0.62, cliffFbm(wx + 311, wy - 217, 10, lo ? Math.max(pm, 6) : pm)) + 0.9 * ledge) + mid * 0.35 * ledge);
   if (veg > 0) { const g = (0.75 + 0.5 * det) * (0.7 + 0.6 * lit); R += (0.12 * g - R) * veg; G += (0.17 * g - G) * veg; B += (0.09 * g - B) * veg; }
   // rime: streaks, ledges and knobs, more on the windward faces; the highest near all of it
   const wf = 0.5 + 0.5 * Math.max(0, -0.906 * ux - 0.423 * uy);
-  const rime = Math.max(Math.min(1, sstep(1650, 2300, e) * wf * (sstep(0.52, 0.68, str) + 0.6 * ledge + 0.5 * sstep(0.55, 0.7, det))), 0.9 * sstep(2700, 3700, e));
+  const rime = Math.max(Math.min(1, sstep(1650, 2300, e) * wf * (lo ? 0.75 : sstep(0.52, 0.68, str) + 0.6 * ledge + 0.5 * sstep(0.55, 0.7, det))), 0.9 * sstep(2700, 3700, e), sn);
   if (rime > 0) { const g = (0.92 + 0.16 * det) * (0.72 + 0.5 * lit); R += (0.86 * g - R) * rime; G += (0.89 * g - G) * rime; B += (0.94 * g - B) * rime; }
   // (and CLF[3]: its brightness before the detail and the light - rock, brush, rime - for matching it to a photo's light)
   let L0 = 0.3 * (0.46 + 0.03 * kb - 0.19 * kd) + 0.59 * (0.45 - 0.05 * kb - 0.18 * kd) + 0.11 * (0.43 - 0.11 * kb - 0.15 * kd); L0 += (0.155 - L0) * veg; L0 += (0.885 - L0) * rime;
@@ -1089,11 +1093,13 @@ function photoCore(job) {
     }
   }
   const RB = 6 * N / 256, CG = cliffGrid(c, N), box = (S, r0, k0, r1, k1) => S[r1 * M + k1] - S[r0 * M + k1] - S[r1 * M + k0] + S[r0 * M + k0];
+  const depthAt = job.snow ? snowDepthFn(job.snow, N) : null;
   for (let r = 0; r < N; r++) for (let k = 0; k < N; k++) {
     const i = r * N + k, cw = W[i]; if (!cw) continue;
     const gx = GX[i], gy = GY[i], gl = Math.hypot(gx, gy), nl = Math.hypot(gx * ex, gy * ex, 1);
     const lit = 0.5 + (clamp(0.5 + ((-gx * ex * SUN[0] + gy * ex * SUN[1] + 1) / nl - SUN[2]) * 2.4, 0, 1) - 0.5) * 0.3;
-    cliffAt(CG.WX[k], CG.WY[r], E[i], -gx / gl, gy / gl, lit, CG.PM);
+    // (the colour only: the terrain shader paints the face's detail; the snow lying round it on the face)
+    cliffAt(CG.WX[k], CG.WY[r], E[i], -gx / gl, gy / gl, lit, CG.PM, true, depthAt ? depthAt(r, k, E[i]) : null);
     const r0 = Math.max(0, r - RB), r1 = Math.min(N, r + RB + 1), k0 = Math.max(0, k - RB), k1 = Math.min(N, k + RB + 1), n = Math.max(1, box(SA, r0, k0, r1, k1));
     const br = box(SR, r0, k0, r1, k1) / n / 255, bg = box(SG, r0, k0, r1, k1) / n / 255, bb = box(SB, r0, k0, r1, k1) / n / 255, bl = Math.max(0.02, 0.3 * br + 0.59 * bg + 0.11 * bb);
     // (brightness three-quarters the photo's; the photo's tint at 40%)
@@ -1104,6 +1110,28 @@ function photoCore(job) {
   return px;
 }
 function photoType(px) { for (let i = 3; i < px.length; i += 4) if (px[i] < 255) return 'png'; return 'jpeg'; }
+// Snow depth at a pixel from the block fits (blended between blocks, across areas) and its own elevation. The block
+// position goes with the column (fx) and the row (fy) alone, so each is worked out once; and the fits' A and B at
+// every block corner the tile touches are looked up once a tile (same keys, same fallback), not by a string key four
+// times a pixel. (depthAt(r, k, e): inches.)
+function snowDepthFn(snow, N) {
+  const sc = 2 ** snow.dz, CI = new Int32Array(N), CU = new Float64Array(N), RJ = new Int32Array(N), RV = new Float64Array(N);
+  for (let k = 0; k < N; k++) { const fx = snow.ax * NB + (snow.ox + (k + 0.5) / N) / sc * NB - 0.5, i0 = Math.floor(fx); CI[k] = i0; CU[k] = fx - i0; }
+  for (let r = 0; r < N; r++) { const fy = snow.ay * NB + (snow.oy + (r + 0.5) / N) / sc * NB - 0.5, j0 = Math.floor(fy); RJ[r] = j0; RV[r] = fy - j0; }
+  // (fx only grows with k and fy with r, so the corners run from the first pixel's to one past the last's)
+  const gi0 = CI[0], gj0 = RJ[0], LW = CI[N - 1] - gi0 + 2, LH = RJ[N - 1] - gj0 + 2, LA = new Float64Array(LW * LH), LB = new Float64Array(LW * LH), LC = new Float64Array(LW * LH), LZ = new Float64Array(LW * LH);
+  for (let b = 0; b < LH; b++) for (let a = 0; a < LW; a++) {
+    const gi = gi0 + a, gj = gj0 + b, f = snow.fits[`${snow.zs}/${Math.floor(gi / NB)}/${Math.floor(gj / NB)}`] ?? snow.fits[snow.own];
+    const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB); LA[b * LW + a] = f.A[o]; LB[b * LW + a] = f.B[o]; LC[b * LW + a] = f.C?.[o] ?? 0; LZ[b * LW + a] = f.Z?.[o] ?? 0;
+  }
+  // (the stations' correction, stationFix: C inches at height Z, fading 500 m either way)
+  const dq = (q, e) => Math.max(0, LA[q] + LB[q] * e + (LC[q] ? LC[q] * Math.exp(-(((e - LZ[q]) / 500) ** 2)) : 0));
+  return (r, k, e) => {
+    const q = (RJ[r] - gj0) * LW + (CI[k] - gi0), u = CU[k], v = RV[r];
+    const d00 = dq(q, e), d10 = dq(q + 1, e), d01 = dq(q + LW, e), d11 = dq(q + LW + 1, e);
+    return Math.min(250, (d00 * (1 - u) + d10 * u) * (1 - v) + (d01 * (1 - u) + d11 * u) * v);
+  };
+}
 
 // The per-pixel work (relief, skiable snow, grades, water) as one self-contained function, run in a pool of workers so
 // panning and zooming stay smooth; if workers aren't available it runs here.
@@ -1117,25 +1145,7 @@ function paintCore(job) {
   // position goes with the column (fx) and the row (fy) alone, so each is worked out once; and the fits' A and B at
   // every block corner the tile touches are looked up once a tile (same keys, same fallback), not by a string key four
   // times a pixel.
-  let depthAt = null;
-  if (snow) {
-    const sc = 2 ** snow.dz, CI = new Int32Array(N), CU = new Float64Array(N), RJ = new Int32Array(N), RV = new Float64Array(N);
-    for (let k = 0; k < N; k++) { const fx = snow.ax * NB + (snow.ox + (k + 0.5) / N) / sc * NB - 0.5, i0 = Math.floor(fx); CI[k] = i0; CU[k] = fx - i0; }
-    for (let r = 0; r < N; r++) { const fy = snow.ay * NB + (snow.oy + (r + 0.5) / N) / sc * NB - 0.5, j0 = Math.floor(fy); RJ[r] = j0; RV[r] = fy - j0; }
-    // (fx only grows with k and fy with r, so the corners run from the first pixel's to one past the last's)
-    const gi0 = CI[0], gj0 = RJ[0], LW = CI[N - 1] - gi0 + 2, LH = RJ[N - 1] - gj0 + 2, LA = new Float64Array(LW * LH), LB = new Float64Array(LW * LH), LC = new Float64Array(LW * LH), LZ = new Float64Array(LW * LH);
-    for (let b = 0; b < LH; b++) for (let a = 0; a < LW; a++) {
-      const gi = gi0 + a, gj = gj0 + b, f = snow.fits[`${snow.zs}/${Math.floor(gi / NB)}/${Math.floor(gj / NB)}`] ?? snow.fits[snow.own];
-      const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB); LA[b * LW + a] = f.A[o]; LB[b * LW + a] = f.B[o]; LC[b * LW + a] = f.C?.[o] ?? 0; LZ[b * LW + a] = f.Z?.[o] ?? 0;
-    }
-    // (the stations' correction, stationFix: C inches at height Z, fading 500 m either way)
-    const dq = (q, e) => Math.max(0, LA[q] + LB[q] * e + (LC[q] ? LC[q] * Math.exp(-(((e - LZ[q]) / 500) ** 2)) : 0));
-    depthAt = (r, k, e) => {
-      const q = (RJ[r] - gj0) * LW + (CI[k] - gi0), u = CU[k], v = RV[r];
-      const d00 = dq(q, e), d10 = dq(q + 1, e), d01 = dq(q + LW, e), d11 = dq(q + LW + 1, e);
-      return Math.min(250, (d00 * (1 - u) + d10 * u) * (1 - v) + (d01 * (1 - u) + d11 * u) * v);
-    };
-  }
+  const depthAt = snow ? snowDepthFn(snow, N) : null;
   // The forecast weights: each column's longitude once, and only the spots near enough to this tile to count.
   const LON = new Float64Array(N); for (let k = 0; k < N; k++) LON[k] = tile2lon(c.x + (k + 0.5) / N, c.z);
   const SP = spotsNear(c), showCloud = !!(job.showCloud && INC), showGrades = !!(Q && job.showGrades);
@@ -1174,10 +1184,10 @@ function paintCore(job) {
         if (P && P[o + 3]) {
           let pr = P[o] / 255, pg = P[o + 1] / 255, pb = P[o + 2] / 255;
           // (its cliffs painted over: cliffAt)
-          const cw = cliffW(slS, z);
-          if (cw > 0) { const gl = Math.hypot(gx, gy); CG ??= cliffGrid(c, N); cliffAt(CG.WX[k], CG.WY[r], e, -gx / gl, gy / gl, lit, CG.PM); pr += (CLF[0] - pr) * cw; pg += (CLF[1] - pg) * cw; pb += (CLF[2] - pb) * cw; }
+          const cw = cliffW(slS, z), dp = snow ? depthAt(r, k, e) : null;
+          if (cw > 0) { const gl = Math.hypot(gx, gy); CG ??= cliffGrid(c, N); cliffAt(CG.WX[k], CG.WY[r], e, -gx / gl, gy / gl, lit, CG.PM, true, dp); pr += (CLF[0] - pr) * cw; pg += (CLF[1] - pg) * cw; pb += (CLF[2] - pb) * cw; }
           const lum = 0.3 * pr + 0.59 * pg + 0.11 * pb;
-          const dp = snow ? depthAt(r, k, e) : null, s = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 3, dp)) * (1 - sstep(42, 56, slS));
+          const s =(dp == null ? sstep(1100, 1450, e) : sstep(0.5, 3, dp)) * (1 - sstep(42, 56, slS));
           if (s <= 0) { px[o] = pr * 255; px[o + 1] = pg * 255; px[o + 2] = pb * 255; px[o + 3] = 255; continue; }
           const w = 0.34 + 0.74 * cont, sr = 0.87 * w, sg = 0.91 * w, sb = 0.98 * w;
           const pine = (1 - sstep(0.14, 0.36, lum)) * 0.85, fr = pr * 0.7 + 0.16 * sr, fg = pg * 0.7 + 0.16 * sg, fb = pb * 0.78 + 0.2 * sb;
@@ -1391,7 +1401,7 @@ try {
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
     `const WT_P = new Int32Array(${4 + SPOTS.length}), WT_W = new Float64Array(${4 + SPOTS.length}), WT_SI = new Int32Array(${SPOTS.length}), WT_S = new Float64Array(${SPOTS.length}), SKYV = new Float64Array(2), LOADV = new Float64Array(2); let WT_N = 0;`,
-    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), 'const CLF = new Float64Array(8);', cliffHash.toString(), cliffNoise.toString(), cliffFbm.toString(), cliffFace.toString(), cliffW.toString(), cliffGrid.toString(), cliffAt.toString(), photoCore.toString(), photoType.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
+    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), 'const CLF = new Float64Array(8);', cliffHash.toString(), cliffNoise.toString(), cliffFbm.toString(), cliffFace.toString(), cliffW.toString(), cliffGrid.toString(), cliffAt.toString(), photoCore.toString(), photoType.toString(), snowDepthFn.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
     `onmessage = async (m) => { const d = m.data; if (d.state) { STS.set(d.key, d.state); if (STS.size > 8) STS.delete(STS.keys().next().value); return; }
        const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; WINDU = s.WINDU; WINDV = s.WINDV; }
        const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : j.kind === 'photo' ? photoCore(j) : paintCore(j);
@@ -1456,17 +1466,19 @@ function cachedData(url, make) {
 }
 const urlDay = (url) => url.match(/[?&]d=([\d-]+)/)?.[1] ?? day;
 // Paint a graded tile (image bytes).
+// A tile's snow for a painter job (snowDepthFn): the fits round its area.
+function snowJob(snowArea) {
+  if (!snowArea) return null;
+  // (all paintCore reads of a fit is A and B, 64 floats each, the same arrays by reference, set once and never
+  // replaced; D - the area's 256×256 NOAA depths, 256 KB, kept for coverOf - and Mx stay here instead of being
+  // copied to a worker with every tile)
+  const lite = (f) => f && (f.lite ??= { A: f.A, B: f.B, C: f.C, Z: f.Z });
+  const fits = {}; for (const [k, f] of snowFits) if (k.startsWith(`${snowArea.zs}/`)) { const [, x, y] = k.split('/').map(Number); if (Math.abs(x - snowArea.ax) <= 1 && Math.abs(y - snowArea.ay) <= 1) fits[k] = lite(f); }
+  const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= lite(snowArea.fit);
+  return { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
+}
 function paint(c, E, N, z, snowArea, signal, iso = day, bg = false, P = null) {
-  let snow = null;
-  if (snowArea) {
-    // (all paintCore reads of a fit is A and B, 64 floats each, the same arrays by reference, set once and never
-    // replaced; D - the area's 256×256 NOAA depths, 256 KB, kept for coverOf - and Mx stay here instead of being
-    // copied to a worker with every tile)
-    const lite = (f) => f && (f.lite ??= { A: f.A, B: f.B, C: f.C, Z: f.Z });
-    const fits = {}; for (const [k, f] of snowFits) if (k.startsWith(`${snowArea.zs}/`)) { const [, x, y] = k.split('/').map(Number); if (Math.abs(x - snowArea.ax) <= 1 && Math.abs(y - snowArea.ay) <= 1) fits[k] = lite(f); }
-    const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= lite(snowArea.fit);
-    snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
-  }
+  const snow = snowJob(snowArea);
   // (elevation() merged a fresh grid for this tile when it went a zoom deeper; at its own zoom E is the shared decoded tile)
   return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES, scenic: SCENIC, photoPx: P }, signal, bg, z > c.z);
 }
@@ -1524,13 +1536,15 @@ const naipNone = async () => (naipClear ??= await (await new OffscreenCanvas(1, 
 // From zoom 12 its cliffs are painted over (photoCore: the photo has nothing of a steep face to show) - by the workers,
 // from the tile's own elevation; kept with the painted tiles.
 maplibregl.addProtocol('naip', track('IMAGERY', (p, ac) => { const c = tileOf(p.url, 'naip'); return c.z < 12 ? naipData(c, ac) : cachedData(p.url, () => naipTile(c, ac)); }));
-// (512 pixels a tile from zoom 13: twice the pixels down a steep face, where the painted cliff has its detail)
+// (The cliff's colour only, with NOAA's snow - the same every day, so these aren't repainted for each day; again when
+// more of it arrives, NAIP_GEN. The face's detail is the terrain shader's, CLIFF_FS.)
+let NAIP_GEN = 0;
 async function naipTile(c, ac) {
-  const N = c.z >= 13 ? 512 : 256;
-  const [P, el] = await Promise.all([photoPixels(c, N, c.z, ac), naipElev(c, N).catch(() => null)]); gone(ac);
+  const N = 256;
+  const [P, el, s] = await Promise.all([photoPixels(c, N, c.z, ac), naipElev(c, N).catch(() => null), SHOW_SNOW ? Promise.race([snowFor(c), sleep(1500).then(() => null)]).catch(() => null) : null]); gone(ac);
   if (!P) return naipNone();
   if (!el) return (await naipData(c, ac)).data;
-  return runJob({ kind: 'photo', c, E: el.E, N, z: el.z, photoPx: P }, ac?.signal, false, !!el.own);
+  return runJob({ kind: 'photo', c, E: el.E, N, z: el.z, photoPx: P, snow: snowJob(s) }, ac?.signal, false, !!el.own);
 }
 // The elevation under an imagery tile, N×N: the terrain tile itself (256) or its four next-zoom tiles (512) to zoom
 // 15; past that (the terrain tiles stop at 15) its part of the zoom-15 tile, bilinear.
@@ -1823,8 +1837,100 @@ const startZoom = Math.min(Math.log2(innerWidth * 360 / (7.9 * 512)), Math.log2(
 // colour, width and opacity instead.)
 const dash = () => ({});
 const hov = (a, b) => ['case', ['boolean', ['feature-state', 'hover'], false], a, b];
+// ---------- Cliffs in the terrain's own shader. The map lays its pictures (the aerial photo, the painted tiles) on the
+// terrain as a flat image, a pixel per patch of ground seen from straight above - so a 70° face gets a few pixels,
+// stretched down it, whatever they hold. The rock's detail is instead painted here, for each pixel on screen, from
+// where on the face it is (metres along the face by metres up, from the two upright planes the face is nearest,
+// blended): jointed blocks between bedding and upright joints, the grain, streaks down the fall line, and where the
+// picture is white (rime, snow: cliffAt) the rock showing through it in streaks and joints. Fine detail fades out
+// where a screen pixel covers more than it. Over the picture's colour (which carries the rock, brush, rime and snow
+// by height and NOAA's depth, and the photo's light), only on 45°+ ground, and only with the imagery on. MapLibre
+// 4.7's terrain shaders, patched as they're compiled (GLSL ES 3.00 for the screen derivatives); the tile's place in
+// metres set before each terrain tile is drawn (cliffHook).
+const CLIFF_VS_KEY = 'varying float v_fog_depth;void main() {float ele=get_elevation(a_pos3d.xy);';
+const CLIFF_FS_KEY = 'void main() {vec4 surface_color=texture2D(u_texture,v_texture_pos);';
+const CLIFF_FS = `
+uniform highp vec4 u_cw; uniform highp float u_cx; varying highp vec3 v_cw; varying highp vec2 v_cg;
+highp float cH(highp vec2 i, highp vec2 per) { uvec2 q = uvec2(mod(i, per)); uint h = q.x * 374761393u + q.y * 668265263u; h = (h ^ (h >> 13u)) * 1274126177u; return float((h ^ (h >> 16u)) & 16777215u) / 16777216.0; }
+highp float cN(highp vec2 x, highp vec2 per) { highp vec2 i = floor(x), f = x - i, u = f * f * (3.0 - 2.0 * f); return mix(mix(cH(i, per), cH(i + vec2(1.0, 0.0), per), u.x), mix(cH(i + vec2(0.0, 1.0), per), cH(i + vec2(1.0, 1.0), per), u.x), u.y); }
+highp vec2 cFace(highp vec2 q, highp float fw) {
+  highp float s = 32.0, a = 0.5, t = 0.0, w = 0.0;
+  for (int i = 0; i < 7; i++) { highp float k = smoothstep(fw * 1.5, fw * 4.0, s); if (k <= 0.0) break; t += a * k * (cN(q / s + float(i) * 7.31, vec2(8192.0 / s, 65536.0)) - 0.5); w += a; s *= 0.5; a *= 0.62; }
+  highp float det = clamp(t / max(w, 0.001) * 2.6, -1.0, 1.0);
+  s = 8.0; a = 0.5; t = 0.0; w = 0.0;
+  for (int i = 0; i < 5; i++) { highp float k = smoothstep(fw * 1.5, fw * 4.0, s); if (k <= 0.0) break; t += a * k * (cN(vec2(q.x / s + float(i) * 3.17, q.y / (6.0 * s)), vec2(8192.0 / s, 65536.0)) - 0.5); w += a; s *= 0.5; a *= 0.6; }
+  highp float str = clamp(t / max(w, 0.001) * 2.6, -1.0, 1.0);
+  highp float m = 1.0, sh = 0.0;
+  for (int L = 0; L < 2; L++) {
+    // (blocks ~8 × 4 m and ~32 × 16 m, their edges wandering; joints dark only in patches)
+    highp float sx = L == 0 ? 8.0 : 32.0, sy = L == 0 ? 4.0 : 16.0, kf = L == 0 ? 1.0 - smoothstep(0.4, 1.4, fw) : 1.0 - smoothstep(2.0, 7.0, fw);
+    if (kf <= 0.0) continue;
+    highp vec2 b = vec2(q.x / sx + 0.9 * cN(vec2(q.x / (2.0 * sx), q.y / (2.0 * sy)) + float(L) * 9.1, vec2(8192.0 / (2.0 * sx), 65536.0)),
+                        q.y / sy + 0.8 * cN(vec2(q.x / sx, q.y / (2.0 * sy)) + 5.3 + float(L), vec2(8192.0 / sx, 65536.0)));
+    highp vec2 c = floor(b), fr = b - c, e = min(fr, 1.0 - fr), jw = fw / vec2(sx, sy);
+    highp float joint = (1.0 - min(smoothstep(0.0, 0.03 + jw.x, e.x), smoothstep(0.0, 0.04 + jw.y, e.y))) * smoothstep(0.35, 0.7, cN(q / (4.0 * sx) + 2.7, vec2(8192.0 / (4.0 * sx), 65536.0)));
+    highp float bs = cH(c + float(L) * 97.0, vec2(8192.0 / sx, 65536.0)) - 0.5;
+    m *= 1.0 + kf * ((L == 0 ? 0.32 : 0.3) * bs - (L == 0 ? 0.22 : 0.18) * joint);
+    sh += kf * (bs - joint);
+  }
+  m *= (1.0 + 0.4 * det) * (1.0 + 0.28 * str);
+  return vec2(m, smoothstep(0.1, 0.55, str * 0.6 + sh * 0.5 + det * 0.3));
+}
+highp vec3 cliffColor(highp vec3 c) {
+  if (u_cw.w < 0.5) return c;
+  highp vec2 g = v_cg / max(u_cx, 0.1); highp float gl = length(g);
+  highp float cw = smoothstep(1.0, 1.43, gl);
+  if (cw <= 0.0) return c;
+  highp vec3 p = vec3(v_cw.xy, v_cw.z / max(u_cx, 0.1));
+  highp float fw = max(max(length(dFdx(p)), length(dFdy(p))), 0.02);
+  highp vec2 nw = abs(g) / gl; nw /= nw.x + nw.y;
+  highp vec2 A = nw.y > 0.02 ? cFace(vec2(p.x, p.z), fw) : vec2(1.0, 0.0);
+  highp vec2 B = nw.x > 0.02 ? cFace(vec2(p.y + 1000.0, p.z), fw) : vec2(1.0, 0.0);
+  highp vec2 f = A * nw.y + B * nw.x;
+  highp float bright = smoothstep(0.5, 0.78, dot(c, vec3(0.3, 0.59, 0.11)));
+  highp vec3 o = mix(c * f.x, c * 0.45 * f.x, bright * f.y * 0.75);
+  return mix(c, clamp(o, 0.0, 1.0), cw);
+}
+`;
+(() => {
+  const P = window.WebGL2RenderingContext?.prototype; if (!P) return;
+  const orig = P.shaderSource;
+  P.shaderSource = function (sh, src) {
+    if (typeof src === 'string' && !src.startsWith('#version')) {
+      // (vertex: where on the face, and the ground's slope from the elevation 64 units either side - smooth, not the triangles')
+      if (src.includes(CLIFF_VS_KEY)) src = '#version 300 es\n#define attribute in\n#define varying out\n#define texture2D texture\n' + src.replace(CLIFF_VS_KEY,
+        'varying float v_fog_depth;uniform highp vec4 u_cw;varying highp vec3 v_cw;varying highp vec2 v_cg;void main() {float ele=get_elevation(a_pos3d.xy);' +
+        '{highp float dd=64.0;highp vec2 q=a_pos3d.xy;v_cg=vec2(get_elevation(q+vec2(dd,0.0))-get_elevation(q-vec2(dd,0.0)),get_elevation(q-vec2(0.0,dd))-get_elevation(q+vec2(0.0,dd)))/(2.0*dd*max(u_cw.z,1e-6));v_cw=vec3(u_cw.xy+vec2(q.x,-q.y)*u_cw.z,ele);}');
+      else if (src.includes(CLIFF_FS_KEY)) src = '#version 300 es\n#define varying in\n#define texture2D texture\nout highp vec4 cliff_FragColor;\n#define gl_FragColor cliff_FragColor\n' + src.replace(CLIFF_FS_KEY,
+        CLIFF_FS + CLIFF_FS_KEY + 'surface_color.rgb=cliffColor(surface_color.rgb);');
+    }
+    return orig.call(this, sh, src);
+  };
+})();
+// Before each terrain tile is drawn: where it is (metres from the middle of Washington, ground-scaled like cliffGrid,
+// wrapped every 8,192 m - the noise repeats that often, so float precision holds), metres per tile unit, whether the
+// cliffs are on; and the height exaggeration. From the tile's matrix: the camera matrix's inverse times it.
+function cliffHook() {
+  const any = Object.values(map.painter?.cache ?? {})[0]; if (!any) return false;
+  const proto = Object.getPrototypeOf(any); if (proto.__cliff) return true; proto.__cliff = true;
+  const draw = proto.draw;
+  proto.draw = function (context, ...rest) {
+    if (this.__cw === undefined) { const gl = context.gl, a = gl.getUniformLocation(this.program, 'u_cw'); this.__cw = a ? [a, gl.getUniformLocation(this.program, 'u_cx')] : null; }
+    const U = this.__cw && rest[5]?.u_matrix, Pi = U && map.transform.invModelViewProjectionMatrix;
+    if (Pi) try {
+      const m0 = Pi[0] * U[0] + Pi[4] * U[1] + Pi[8] * U[2] + Pi[12] * U[3];
+      const m12 = Pi[0] * U[12] + Pi[4] * U[13] + Pi[8] * U[14] + Pi[12] * U[15], m13 = Pi[1] * U[12] + Pi[5] * U[13] + Pi[9] * U[14] + Pi[13] * U[15];
+      const ws = map.transform.worldSize, K = 0.68, wrap = (v) => ((v % 8192) + 8192) % 8192;
+      const gl = context.gl; context.program.set(this.program);
+      gl.uniform4f(this.__cw[0], wrap((m12 / ws * WORLD - WORLD / 2 + 1.347e7) * K), wrap((WORLD / 2 - m13 / ws * WORLD - 5.99e6) * K), m0 / ws * WORLD * K, SHOW_NAIP ? 1 : 0);
+      gl.uniform1f(this.__cw[1], map.getTerrain()?.exaggeration || 1);
+    } catch { /* never in the way of the map's drawing */ }
+    return draw.call(this, context, ...rest);
+  };
+  return true;
+}
 // The view comes back where it was left (place, zoom, tilt, turn), e.g. after an update reopens the map.
-const CAM0 = (() => { try { const c = JSON.parse(localStorage.getItem('ski-map-cam') || 'null'); return c && Array.isArray(c.center) ? c : null; } catch { return null; } })();
+const CAM0 =(() => { try { const c = JSON.parse(localStorage.getItem('ski-map-cam') || 'null'); return c && Array.isArray(c.center) ? c : null; } catch { return null; } })();
 const map = new maplibregl.Map({
   container: 'map', attributionControl: false, center: CAM0?.center ?? [-120.85, 47.3], zoom: CAM0?.zoom ?? startZoom, pitch: CAM0?.pitch ?? 40, bearing: CAM0?.bearing ?? 0,
   maxPitch: 70, // (steeper puts mostly far-off horizon on screen: lots to load for little to see)
@@ -1951,6 +2057,7 @@ setInterval(() => {
 }, 2000);
 const saveCam = () => { if (!Number.isFinite(map.transform._zoom)) return; try { const c = map.getCenter(); localStorage.setItem('ski-map-cam', JSON.stringify({ center: [+c.lng.toFixed(5), +c.lat.toFixed(5)], zoom: +map.getZoom().toFixed(2), pitch: +map.getPitch().toFixed(1), bearing: +map.getBearing().toFixed(1), run: SEL?.name ?? null })); } catch { /* fine */ } };
 onSettled(() => { if (!tour) saveCam(); });
+map.on('render', function hookCliffs() { if (cliffHook()) map.off('render', hookCliffs); }); // (once MapLibre has its first shader programs)
 // The run that was selected comes back too, without its fly-by: the view stays where it was.
 map.on('load', () => {
   const r = CAM0?.run && ROUTES.find((x) => x.name === CAM0.run); if (!r) return;
