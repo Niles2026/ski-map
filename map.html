@@ -3241,7 +3241,7 @@ function runScoreRaw(r, iso) {
     const wx = Math.max(inT, inC, clamp((1.5 - vk) / 1.2, 0, 1), ww > 0 ? sstep(15, 40, Math.hypot(wu, wv) / ww) : 1);
     s.q *= 1 - 0.5 * sstep(4, 12, depth) * (1 - tr) * sstep(5500, 8000, ftT) * (0.3 + 0.7 * wx);
   }
-  s.visKm = vk; s.trees = r.trees; s.shadow = Math.min(shd, shT);
+  s.visKm = vk; s.trees = r.trees; s.shadow = Math.min(shd, shT); s.inC = Math.max(inC, inT);
   if (r.slope > 30 && runProblems(r, s, iso).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
   // Enough snow to ski it: NOHRSC's depth along the run (plus the snow forecast by then); bare stretches cut the score.
   s.cover = coverOn(r, iso, s); s.q *= coverFactor(s.cover);
@@ -3320,6 +3320,7 @@ function card(r, plan, s, head, foot) {
         if (!ng) return ''; const d = Math.round(thin), share = Math.round(ng / n * 100);
         const [txt, col] = d < 30 ? [`OPEN · ~${d}″ OF THE SEASON'S SNOW ON THE ICE`, BAD] : d < 60 ? [`THIN BRIDGES · ~${d}″ (60″+ TO START BRIDGING)`, BAD] : [`BRIDGING · ~${d}″ · STILL ROPE UP AND PROBE`, OKC];
         return stat(`CREVASSES · GLACIER ${share}% OF THE RUN`, txt, col).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
+      ${s.haz?.length ? stat('HAZARD', s.haz.join(' · '), BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"') : ''}
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
       ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
       ${stat('SLR', b ? `${b.slr}:1` : '–', b ? (b.slr >= 12 ? GOOD : b.slr >= 9 ? OKC : BAD) : DIM)}
@@ -3357,11 +3358,29 @@ function dayRuns(iso) {
     const plan = dayFits(r, iso); if (!plan) continue;
     n++;
     const s = runScore(r, iso); if (!s) continue; // (a copy: scaled here for the trip)
-    s.q = showQ(s, s.q * tripFactor(r, plan, s));
+    s.q = showQ(s, s.q * tripFactor(r, plan, s)); holdHazards(r, s);
     all.push({ r, plan, s });
   }
   return { n, all };
 }
+// Deadly together, whatever else the day has (Shuksan's Hourglass headwall, 25 Nov 2026: the day's pick at 50 with
+// 3/4 mi visibility, open crevasses and 37" of unrated storm snow on 41-50°): steep ground (its steepest ~150 m 38°+)
+// in poor visibility (under ~1 mi, or in the cloud) out of the trees; a glacier whose crevasses aren't bridged (under
+// 60" of the season's snow) when you can't see them; 35°+ under a storm's load (12" in a day or 24" storm total) with
+// no NWAC rating to go by; and 38°+ on thin cover (rock under it). Such a run is held at 15 or under (stay home),
+// never the pick while anything else goes, and its card says why.
+const HAZ_Q = 0.15;
+function hazardsOf(r, s) {
+  const H = [], st = Math.round(Math.max(r.steep ?? 0, r.slope ?? 0)), lowVis = (s.visKm ?? 20) < 1.5 || (s.inC ?? 0) >= 0.5;
+  if (st >= 38 && lowVis && (s.trees ?? 0) < 0.5) H.push(`${st}° IN POOR VISIBILITY`);
+  const c = s.cover, n = c?.D?.length ?? 0; let thin = Infinity;
+  if (r.gnd?.includes('C') && n) for (let k = 0; k < n; k++) if (gndAt(r, k, n) === 'C') thin = Math.min(thin, c.D[k]);
+  if (thin < 60 && lowVis) H.push('OPEN CREVASSES YOU CAN\'T SEE');
+  if (st >= 35 && s.danger == null && ((s.n24 ?? 0) >= 12 || (s.nst ?? 0) >= 24)) H.push(`${Math.round(s.nst ?? s.n24)}″ STORM SNOW ON ${st}°, NO AVALANCHE RATING`);
+  if (st >= 38 && c && c.cov < 0.6) H.push(`THIN COVER ON ${st}°`);
+  return H;
+}
+function holdHazards(r, s) { s.haz = hazardsOf(r, s); if (s.haz.length) s.q = Math.min(s.q, HAZ_Q); }
 // The score shown (0-1, as 0-100): the model's own (every cut multiplied in, the trip's too: on a storm day a run
 // with a good snow grade ends near 0.01) put on a scale where last December's runs with snow on them average 65.
 // Fitted 22 Nov 2026 on December 2025 replayed (map.html?replay=: Open-Meteo's archived forecasts, NOAA's SNODAS snow
@@ -3473,7 +3492,7 @@ function colorRuns() {
   ROUTES.forEach((r, i) => {
     if (r.kind !== 'down') return;
     const s = RUN_COL === 'off' ? null : runScore(r, day);
-    const c = !s ? null : RUN_COL === 'score' ? qCol(showQ(s, s.q)) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : RUN_COL === 'avy' ? runAvyCol(r, s) : coverCap(runSnowCol(r, s), s.cover?.cov);
+    const c = !s ? null : RUN_COL === 'score' ? qCol(hazardsOf(r, s).length ? HAZ_Q : showQ(s, s.q)) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : RUN_COL === 'avy' ? runAvyCol(r, s) : coverCap(runSnowCol(r, s), s.cover?.cov);
     // (Only clear a colour that was set: removeFeatureState on a run with no state breaks MapLibre 4.7's render -
     // it throws in coalesceChanges on every frame, silently, and the map stays blank.)
     if (c) { if (rcLast.get(i) !== c) { map.setFeatureState({ source: 'routes', id: i }, { c }); rcLast.set(i, c); } rcSet.add(i); }
@@ -3499,7 +3518,9 @@ function bestRun() {
   all.sort((a, b) => (Math.abs(key(a) - key(b)) > 0.01 ? key(b) - key(a) : ease(a) - ease(b)));
   // The 2nd and 3rd choices: other lines (another name, starting 2 km or more from the ones above, so not a variant).
   const top = [];
+  const safeAny = all.some((x) => !x.s.haz?.length);
   for (const x of all) {
+    if (safeAny && x.s.haz?.length) continue; // (a hazard is never the pick or a choice while anything else goes)
     if (top.some((t) => t.r.name === x.r.name || kmBetween(t.r.pts[1], t.r.pts[0], x.r.pts[1], x.r.pts[0]) < (SK.altKm ?? 2))) continue;
     top.push(x); if (top.length >= 1 + (SK.alts ?? 2)) break;
   }
@@ -3802,7 +3823,7 @@ function showCard() {
   }
   if (SEL) {
     const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day), fit = r.acc != null && s ? dayFits(r, day) : null;
-    if (s) s.q = showQ(s, s.q * (fit ? tripFactor(r, fit, s) : 1)); // (as the grid and the day's best: a run that fits a day trip)
+    if (s) { s.q = showQ(s, s.q * (fit ? tripFactor(r, fit, s) : 1)); holdHazards(r, s); } // (as the grid and the day's best: a run that fits a day trip)
     const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
     const others = bestShown ? [bestShown, ...(bestShown.alts ?? [])].filter((x) => x.r !== r) : [];
     panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot) + altRows(others, bestShown && bestShown.r !== r ? ["DAY'S BEST", '2ND', '3RD'] : ['2ND', '3RD']);
