@@ -30,6 +30,8 @@
   #find { position: fixed; top: 10px; right: 52px; z-index: 6; width: 280px; text-shadow: none; } /* top right, left of the map's button column */
   #find input { width: 100%; box-sizing: border-box; font: 600 11px Inter, sans-serif; letter-spacing: 1.8px; color: #eef2f8; background: #0e141ecc; border: 1px solid #1c2533; border-radius: 6px; padding: 7px 10px; outline: none; }
   #find input::placeholder { color: #6f7d90; }
+  #find .gear { position: absolute; left: -36px; top: 0; width: 30px; height: 29px; padding: 0; border: 1px solid #1c2533; border-radius: 6px; background: #0e141ecc; color: #8e9db2; font: 14px Inter, sans-serif; cursor: pointer; }
+  #find .gear:hover { border-color: #8e9db2; color: #eef2f8; }
   #find input:focus { border-color: #8e9db2; background: #0e141e; }
   #find ul { list-style: none; margin: 4px 0 0; padding: 4px 0; background: #0e141e; border: 1px solid #2a3647; border-radius: 6px; box-shadow: 0 4px 20px #000a; display: none; }
   #find li { display: flex; justify-content: space-between; gap: 10px; padding: 5px 10px; font: 500 12px Inter, sans-serif; color: #e8eef8; cursor: pointer; }
@@ -4405,12 +4407,12 @@ map.addControl({
     { const b = document.createElement('button'); b.textContent = RC_TAG[RUN_COL]; b.title = 'Colour the runs: off, by snow quality, by score, by visibility, by avalanche danger (U)'; b.classList.toggle('on', RUN_COL !== 'off'); b.onclick = () => setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); rcBtn = b; b.dataset.k = 'rc'; strip.append(b); }
     { const b = document.createElement('button'); b.textContent = 'UH'; b.title = 'Under the hood: how the forecast is worked out, step by step'; b.onclick = () => underTheHood(); b.dataset.k = 'uh'; strip.append(b); }
     { const b = document.createElement('button'); b.textContent = 'MB'; b.title = 'meteoblue cloud for the main ski zones (G): opens their meteograms one by one'; b.onclick = () => loadMbZones(); mbBtn = b; b.dataset.k = 'mb'; strip.append(b); }
-    // Collapsible: the top button folds the strip to the 10 you press most (counted per button; ties keep the strip's
-    // order, so it starts as the first ten), and unfolds it again. The set is worked out when it folds, so buttons
-    // don't jump about while you use them.
+    // Collapsible: the bottom button unfolds the strip and folds it again to the 10 you press most (counted per button;
+    // ties keep the strip's order, so it starts as the first ten). It always opens folded. The set is worked out when it
+    // folds, so buttons don't jump about while you use them.
     {
       let use = {}; try { use = JSON.parse(localStorage.getItem('ski-strip-use') || '{}'); } catch { use = {}; }
-      let folded = false; try { folded = localStorage.getItem('ski-strip-folded') === '1'; } catch { /* open */ }
+      let folded = true;
       const all = [...strip.querySelectorAll('button[data-k]')], tog = document.createElement('button'); tog.className = 'tog';
       const apply = () => {
         const top = new Set(all.map((b, i) => [b, use[b.dataset.k] ?? 0, i]).sort((a, b) => b[1] - a[1] || a[2] - b[2]).slice(0, 10).map((x) => x[0]));
@@ -4418,8 +4420,8 @@ map.addControl({
         tog.textContent = folded ? '+' : '−'; tog.title = folded ? `Show all ${all.length} buttons` : 'Fold to the 10 you use most';
       };
       strip.addEventListener('click', (e) => { const b = e.target.closest('button[data-k]'); if (!b) return; use[b.dataset.k] = (use[b.dataset.k] ?? 0) + 1; try { localStorage.setItem('ski-strip-use', JSON.stringify(use)); } catch { /* fine */ } });
-      tog.onclick = () => { folded = !folded; try { localStorage.setItem('ski-strip-folded', folded ? '1' : ''); } catch { /* fine */ } apply(); };
-      strip.prepend(tog); apply(); // (at the top: the full strip can run past the bottom of the window)
+      tog.onclick = () => { folded = !folded; apply(); };
+      strip.append(tog); apply();
     }
     requestAnimationFrame(() => draggable(el, '.hd', 'layers-r')); // (-r: the old saved spot is forgotten; it starts at the right, under the map's buttons)
     for (const L of LAYERS) {

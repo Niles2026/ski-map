@@ -1,7 +1,7 @@
 // Ski Map settings: trip planning, how runs are picked, the map's look and feel, and data use. (Not the weather
 // model: its settings are tuned against observations, in model.js.) Plain script, loaded before the map's own:
 // sets window.SKISET = { v, set(k, x), on(fn), open() }. v is one live object (the map reads it as SK.x), saved in
-// localStorage 'ski-map-settings'. The panel: the gear button in the layer strip, Ctrl+, or the tray's
+// localStorage 'ski-map-settings'. The panel: the gear button beside the search box, Ctrl+, or the tray's
 // "Ski map settings…".
 (() => {
   const KEY = 'ski-map-settings';
@@ -238,7 +238,7 @@
     ['#best', 'The day\'s best run', 'Score, snow, light, avalanche danger, the drive and the times. Other choices under it; click a run on the map for its own card.'],
     ['#layers', 'Layers', 'Each tag switches a layer; every layer has a key (in the list). RANK lists every run on every day.'],
     [null, 'Anywhere on the map', 'Click for that spot: its snow, light, wind, the day hour by hour and a meteoblue meteogram. Arrows fly, Shift+arrows turn and tilt, Space climbs.'],
-    ['#layers .gear', 'Settings', 'Trip planning, run picks, the map, wind streaks, resources and data. Ctrl+, opens them too.'],
+    ['#find .gear', 'Settings', 'Trip planning, run picks, the map, wind streaks, resources and data. Ctrl+, opens them too.'],
   ];
   let ring = null, tip = null;
   function tour() {
@@ -275,11 +275,11 @@
   }
   addEventListener('keydown', (e) => { if (e.ctrlKey && e.key === ',') { e.preventDefault(); show(!el?.classList.contains('on')); } });
   window.__TAURI__?.event?.listen('open-settings', () => show(true));
-  // The gear in the layer strip, once the map has made the strip.
+  // The gear beside the search box (left of it), once the map has made it.
   const addGear = () => {
-    const strip = document.querySelector('#layers .strip'); if (!strip || strip.querySelector('.gear')) return !!strip;
+    const box = document.querySelector('#find'); if (!box || box.querySelector('.gear')) return !!box;
     const b = document.createElement('button'); b.className = 'gear'; b.textContent = '⚙'; b.title = 'Settings (Ctrl+,)'; b.onclick = () => show(!el?.classList.contains('on'));
-    strip.append(b); return true;
+    box.append(b); return true;
   };
   const mo = new MutationObserver(() => { if (addGear()) mo.disconnect(); });
   addEventListener('DOMContentLoaded', () => { if (!addGear()) mo.observe(document.body, { childList: true, subtree: true }); });
