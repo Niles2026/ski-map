@@ -1040,7 +1040,40 @@ function cliffGrid(c, N) {
 // lo: the colour alone, no detail - for the 3D map, whose terrain shader paints the detail on the face itself
 // (CLIFF_FS: a picture laid on the terrain has only a few pixels for a steep face, stretched down it). dp: the snow
 // depth there (inches, NOAA's), plastered on the face with the rime.
-function cliffAt(wx, wy, e, ux, uy, lit, pm, lo = false, dp = null) {
+// The photo's rock round each pixel (an N×N tile's photo, RGBA 0-255): the average colour of its rock-toned pixels -
+// not snow or ice (bright, or the blue of snow in shade), not timber or brush (greener than red), not black - in a box ~16 pixels
+// out (per 256), widening to ~48 where there's little rock that close. rockAt(r, k) → [r, g, b, rock share, timber
+// share, found]: 0-1 colour; how much of the near box is rock and how much timber (a steep slope in the timber is trees
+// in the photo, not a cliff; the photo's black shadows are neither); found 0 when there's no rock within ~48 pixels.
+// For painting a cliff in the colours of the rock round it.
+function rockCtx(P, N) {
+  const M = N + 1, SR = new Float64Array(M * M), SG = new Float64Array(M * M), SB = new Float64Array(M * M), SA = new Float64Array(M * M), ST = new Float64Array(M * M);
+  for (let r = 0; r < N; r++) {
+    let ar = 0, ag = 0, ab = 0, aa = 0, at = 0;
+    for (let k = 0; k < N; k++) {
+      const o = (r * N + k) * 4;
+      if (P[o + 3]) {
+        const pr = P[o] / 255, pg = P[o + 1] / 255, pb = P[o + 2] / 255, l = 0.3 * pr + 0.59 * pg + 0.11 * pb;
+        // (rock is grey to tan, its red at least about its green; the timber, even blue-green conifers, is greener than red)
+        const w = (1 - sstep(0.55, 0.72, l)) * (1 - sstep(0.04, 0.12, pb - pr)) * (1 - sstep(0.005, 0.035, pg - pr)) * sstep(0.08, 0.14, l);
+        ar += pr * w; ag += pg * w; ab += pb * w; aa += w; at += sstep(0.01, 0.05, pg - pr) * (1 - sstep(0, 0.03, pb - pg)) * (1 - sstep(0.4, 0.55, l)) * sstep(0.06, 0.1, l); // (timber: greener than red and than blue - the photo's shadows are bluer)
+      }
+      const q = (r + 1) * M + k + 1, p = r * M + k + 1; SR[q] = SR[p] + ar; SG[q] = SG[p] + ag; SB[q] = SB[p] + ab; SA[q] = SA[p] + aa; ST[q] = ST[p] + at;
+    }
+  }
+  const box = (S, r0, k0, r1, k1) => S[r1 * M + k1] - S[r0 * M + k1] - S[r1 * M + k0] + S[r0 * M + k0], out = [0, 0, 0, 0, 0, 0];
+  return (r, k) => {
+    out[5] = 0;
+    for (const R of [16, 48]) {
+      const RB = Math.round(R * N / 256), r0 = Math.max(0, r - RB), r1 = Math.min(N, r + RB + 1), k0 = Math.max(0, k - RB), k1 = Math.min(N, k + RB + 1), n = box(SA, r0, k0, r1, k1);
+      if (R === 16) { const a = (r1 - r0) * (k1 - k0); out[3] = n / a; out[4] = box(ST, r0, k0, r1, k1) / a; }
+      if (n >= 6 * (N / 256) ** 2) { out[0] = box(SR, r0, k0, r1, k1) / n; out[1] = box(SG, r0, k0, r1, k1) / n; out[2] = box(SB, r0, k0, r1, k1) / n; out[5] = 1; break; }
+    }
+    return out;
+  };
+}
+// rock: the colour of the rock round it ([r, g, b] 0-1, from the photo: rockCtx), in place of the generic grey.
+function cliffAt(wx, wy, e, ux, uy, lit, pm, lo = false, dp = null, rock = null) {
   if (lo) { CLF[4] = CLF[5] = 0.5; CLF[6] = CLF[7] = 0; } else cliffFace(wx, wy, e, ux, uy, pm);
   const det = CLF[4], str = CLF[5], crack = CLF[6], tone = cliffNoise(wx / 90 + 3.1, wy / 90 - 7.7);
   // (ledges: bands of height, wandering and broken, so they don't read as contour lines)
@@ -1052,17 +1085,20 @@ function cliffAt(wx, wy, e, ux, uy, lit, pm, lo = false, dp = null) {
   const kb = sstep(0.55, 0.8, tone), kd = 1 - sstep(0.18, 0.42, tone);
   // (the detail spread out: an average of noise sits near 0.5 and would read flat)
   let v = 1 + 0.45 * clamp((det - 0.5) * 2.6, -1, 1); v *= 1 + 0.32 * clamp((str - 0.5) * 2.6, -1, 1); v *= 1 + 0.6 * CLF[7]; v *= 1 - 0.5 * crack; v *= 1 + 0.18 * ledge; v *= shade;
+  // (with the rock round it: its colour, already in the photo's light - the detail on it and a little of the relief's)
   let R = (0.46 + 0.03 * kb - 0.19 * kd) * v, G = (0.45 - 0.05 * kb - 0.18 * kd) * v, B = (0.43 - 0.11 * kb - 0.15 * kd) * v;
-  // brush and trees on the ledges and in clumps, low down; a little heather and lichen higher
+  if (rock) { const t = (v / shade) * (0.85 + 0.3 * lit) * (0.92 + 0.16 * tone); R = rock[0] * t; G = rock[1] * t; B = rock[2] * t; }
+  // brush and trees on the ledges and in clumps, low down; a little heather and lichen higher (not with the photo's
+  // rock: the photo has its own)
   const bush = 1 - sstep(1000, 1600, e), mid = (1 - bush) * (1 - sstep(1700, 2100, e));
-  const veg = (1 - sn) * Math.min(1, bush * Math.min(1, sstep(0.5, 0.62, cliffFbm(wx + 311, wy - 217, 10, lo ? Math.max(pm, 6) : pm)) + 0.9 * ledge) + mid * 0.35 * ledge);
+  const veg = rock ? 0 : (1 - sn) * Math.min(1, bush * Math.min(1, sstep(0.5, 0.62, cliffFbm(wx + 311, wy - 217, 10, lo ? Math.max(pm, 6) : pm)) + 0.9 * ledge) + mid * 0.35 * ledge);
   if (veg > 0) { const g = (0.75 + 0.5 * det) * (0.7 + 0.6 * lit); R += (0.12 * g - R) * veg; G += (0.17 * g - G) * veg; B += (0.09 * g - B) * veg; }
   // rime: streaks, ledges and knobs, more on the windward faces; the highest near all of it
   const wf = 0.5 + 0.5 * Math.max(0, -0.906 * ux - 0.423 * uy);
   const rime = Math.max(Math.min(1, sstep(1650, 2300, e) * wf * (lo ? 0.75 : sstep(0.52, 0.68, str) + 0.6 * ledge + 0.5 * sstep(0.55, 0.7, det))), 0.9 * sstep(2700, 3700, e), sn);
   if (rime > 0) { const g = (0.92 + 0.16 * det) * (0.72 + 0.5 * lit); R += (0.86 * g - R) * rime; G += (0.89 * g - G) * rime; B += (0.94 * g - B) * rime; }
   // (and CLF[3]: its brightness before the detail and the light - rock, brush, rime - for matching it to a photo's light)
-  let L0 = 0.3 * (0.46 + 0.03 * kb - 0.19 * kd) + 0.59 * (0.45 - 0.05 * kb - 0.18 * kd) + 0.11 * (0.43 - 0.11 * kb - 0.15 * kd); L0 += (0.155 - L0) * veg; L0 += (0.885 - L0) * rime;
+  let L0 = rock ? 0.3 * rock[0] + 0.59 * rock[1] + 0.11 * rock[2] : 0.3 * (0.46 + 0.03 * kb - 0.19 * kd) + 0.59 * (0.45 - 0.05 * kb - 0.18 * kd) + 0.11 * (0.43 - 0.11 * kb - 0.15 * kd); L0 += (0.155 - L0) * veg; L0 += (0.885 - L0) * rime;
   CLF[0] = clamp(R, 0, 1); CLF[1] = clamp(G, 0, 1); CLF[2] = clamp(B, 0, 1); CLF[3] = L0;
 }
 // The aerial imagery layer's tile (naip://): the photo with its cliffs painted over.
@@ -1095,6 +1131,7 @@ function photoCore(job) {
       const q = (r + 1) * M + k + 1, p = r * M + k + 1; SR[q] = SR[p] + ar; SG[q] = SG[p] + ag; SB[q] = SB[p] + ab; SA[q] = SA[p] + aa; SD[q] = SD[p] + ad;
     }
   }
+  let RC = null; // (rockCtx, at the first cliff: before any pixel here is changed)
   const RB = 6 * N / 256, CG = cliffGrid(c, N), box = (S, r0, k0, r1, k1) => S[r1 * M + k1] - S[r0 * M + k1] - S[r1 * M + k0] + S[r0 * M + k0];
   const depthAt = job.snow ? snowDepthFn(job.snow, N) : null;
   for (let r = 0; r < N; r++) for (let k = 0; k < N; k++) {
@@ -1104,11 +1141,14 @@ function photoCore(job) {
     // (the colour only: the terrain shader paints the face's detail; the snow lying round it on the face)
     cliffAt(CG.WX[k], CG.WY[r], E[i], -gx / gl, gy / gl, lit, CG.PM, true, depthAt ? depthAt(r, k, E[i]) : null);
     const r0 = Math.max(0, r - RB), r1 = Math.min(N, r + RB + 1), k0 = Math.max(0, k - RB), k1 = Math.min(N, k + RB + 1), n = Math.max(1, box(SA, r0, k0, r1, k1));
-    const br = box(SR, r0, k0, r1, k1) / n / 255, bg = box(SG, r0, k0, r1, k1) / n / 255, bb = box(SB, r0, k0, r1, k1) / n / 255, bl = Math.max(0.02, 0.3 * br + 0.59 * bg + 0.11 * bb);
+    let br = box(SR, r0, k0, r1, k1) / n / 255, bg = box(SG, r0, k0, r1, k1) / n / 255, bb = box(SB, r0, k0, r1, k1) / n / 255;
     // (where the photo round it is snow or ice - bright, or the blue of snow in shade, and smooth: a glacier's steep
     // ground - the photo stays: it isn't smeared rock. Rock under snow shows dark through it: a sixth or more of it dark.)
     const dark = box(SD, r0, k0, r1, k1) / n;
-    const rocky = Math.max((1 - sstep(0.5, 0.7, bl)) * (1 - sstep(0.07, 0.16, bb - br)), sstep(0.1, 0.25, dark)); if (rocky <= 0) continue;
+    const rocky = Math.max((1 - sstep(0.5, 0.7, Math.max(0.02, 0.3 * br + 0.59 * bg + 0.11 * bb))) * (1 - sstep(0.07, 0.16, bb - br)), sstep(0.1, 0.25, dark)); if (rocky <= 0) continue;
+    // (the colour: the photo's rock round it where there is some - not the trees, snow and smears in the box)
+    const rk = (RC ??= rockCtx(px, N))(r, k); if (rk[5] && rk[3] >= 0.12) { br = rk[0]; bg = rk[1]; bb = rk[2]; }
+    const bl = Math.max(0.02, 0.3 * br + 0.59 * bg + 0.11 * bb);
     // (brightness three-quarters the photo's; the photo's tint at 40%)
     const s = clamp(1 + (bl / Math.max(0.05, CLF[3]) - 1) * 0.75, 0.3, 1.6), o = i * 4;
     // (and mostly the photo's own colour round it - its hue and light, the smears averaged out - a third the cliff's)
@@ -1157,7 +1197,7 @@ function paintCore(job) {
   // The forecast weights: each column's longitude once, and only the spots near enough to this tile to count.
   const LON = new Float64Array(N); for (let k = 0; k < N; k++) LON[k] = tile2lon(c.x + (k + 0.5) / N, c.z);
   const SP = spotsNear(c), showCloud = !!(job.showCloud && INC), showGrades = !!(Q && job.showGrades);
-  let CG = null; // (the cliffs' ground metres, made at the first cliff pixel)
+  let CG = null, RC = null; // (the cliffs' ground metres and the photo's rock round them, made at the first cliff pixel)
   for (let r = 0; r < N; r++) {
     const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
     const rm = Math.max(0, r - 1), rp = Math.min(N - 1, r + 1);
@@ -1191,15 +1231,24 @@ function paintCore(job) {
         // rock that sheds its snow stays the photo's.
         if (P && P[o + 3]) {
           let pr = P[o] / 255, pg = P[o + 1] / 255, pb = P[o + 2] / 255;
-          // (its cliffs painted over: cliffAt)
-          const cw = cliffW(slS, z), dp = snow ? depthAt(r, k, e) : null;
-          if (cw > 0) { const gl = Math.hypot(gx, gy); CG ??= cliffGrid(c, N); cliffAt(CG.WX[k], CG.WY[r], e, -gx / gl, gy / gl, lit, CG.PM, true, dp); pr += (CLF[0] - pr) * cw; pg += (CLF[1] - pg) * cw; pb += (CLF[2] - pb) * cw; }
+          // (Where the photo already shows snow or ice - bright and grey, or the blue of snow in shade - it stays the
+          // photo's: no cliff and no snow painted over it.)
+          const l0 = 0.3 * pr + 0.59 * pg + 0.11 * pb, snowy = Math.max(sstep(0.6, 0.75, l0) * (1 - sstep(0.05, 0.12, Math.max(pr, pg, pb) - Math.min(pr, pg, pb) - Math.max(0, pb - pr))), sstep(0.07, 0.14, pb - pr) * sstep(0.3, 0.45, l0));
+          // (its cliffs painted over, in the colour of the photo's rock round them: cliffAt with rockCtx - not in the
+          // timber: a steep slope there stays the photo's trees)
+          let cw = cliffW(slS, z) * (1 - snowy); const dp = snow ? depthAt(r, k, e) : null;
+          if (cw > 0) { RC ??= rockCtx(P, N); const rk = RC(r, k); cw *= 1 - sstep(0.3, 0.6, rk[4]); if (cw > 0) { const gl = Math.hypot(gx, gy); CG ??= cliffGrid(c, N); cliffAt(CG.WX[k], CG.WY[r], e, -gx / gl, gy / gl, lit, CG.PM, true, dp, rk[5] ? rk : null); pr += (CLF[0] - pr) * cw; pg += (CLF[1] - pg) * cw; pb += (CLF[2] - pb) * cw; } }
           const lum = 0.3 * pr + 0.59 * pg + 0.11 * pb;
-          const s =(dp == null ? sstep(1100, 1450, e) : sstep(0.5, 3, dp)) * (1 - sstep(42, 56, slS));
+          const s = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 3, dp)) * (1 - sstep(42, 56, slS)) * (1 - snowy);
           if (s <= 0) { px[o] = pr * 255; px[o + 1] = pg * 255; px[o + 2] = pb * 255; px[o + 3] = 255; continue; }
           const w = 0.34 + 0.74 * cont, sr = 0.87 * w, sg = 0.91 * w, sb = 0.98 * w;
-          const pine = (1 - sstep(0.14, 0.36, lum)) * 0.85, fr = pr * 0.7 + 0.16 * sr, fg = pg * 0.7 + 0.16 * sg, fb = pb * 0.78 + 0.2 * sb;
-          const nr = sr + (fr - sr) * pine, ng = sg + (fg - sg) * pine, nb = sb + (fb - sb) * pine;
+          const pine = (1 - sstep(0.14, 0.36, lum)) * 0.85 * (1 - sstep(0, 0.03, pb - pg)) /* (not the photo's blue shadows) */, fr = pr * 0.7 + 0.16 * sr, fg = pg * 0.7 + 0.16 * sg, fb = pb * 0.78 + 0.2 * sb;
+          let nr = sr + (fr - sr) * pine, ng = sg + (fg - sg) * pine, nb = sb + (fb - sb) * pine;
+          // (The photo through the snow - its light and shade and a little of its colour, more under thin snow: the
+          // ground's pattern, rock bands, boulders and meadows, under the cover. Not where the photo is already snowy:
+          // there it is the photo.)
+          const thru = (0.14 + 0.2 * (1 - (dp == null ? 0.5 : sstep(3, 30, dp)))) * (1 - pine), sd = clamp(0.78 + 0.75 * (lum - 0.3), 0.62, 1.08);
+          nr += (nr * sd * 0.8 + pr * 0.2 - nr) * thru * 2; ng += (ng * sd * 0.8 + pg * 0.2 - ng) * thru * 2; nb += (nb * sd * 0.8 + pb * 0.2 - nb) * thru * 2;
           px[o] = (pr + (nr - pr) * s) * 255; px[o + 1] = (pg + (ng - pg) * s) * 255; px[o + 2] = (pb + (nb - pb) * s) * 255; px[o + 3] = 255; continue;
         }
         const dp = snow ? depthAt(r, k, e) : null, cover = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 4, dp)) * (1 - sstep(40, 54, slS)) * (0.3 + 0.7 * sstep(1350, 1900, e)); // (below treeline the timber hides most of it)
@@ -1409,7 +1458,7 @@ try {
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
     `const WT_P = new Int32Array(${4 + SPOTS.length}), WT_W = new Float64Array(${4 + SPOTS.length}), WT_SI = new Int32Array(${SPOTS.length}), WT_S = new Float64Array(${SPOTS.length}), SKYV = new Float64Array(2), LOADV = new Float64Array(2); let WT_N = 0;`,
-    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), 'const CLF = new Float64Array(8);', cliffHash.toString(), cliffNoise.toString(), cliffFbm.toString(), cliffFace.toString(), cliffW.toString(), cliffGrid.toString(), cliffAt.toString(), photoCore.toString(), photoType.toString(), snowDepthFn.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
+    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), 'const CLF = new Float64Array(8);', cliffHash.toString(), cliffNoise.toString(), cliffFbm.toString(), cliffFace.toString(), cliffW.toString(), cliffGrid.toString(), rockCtx.toString(), cliffAt.toString(), photoCore.toString(), photoType.toString(), snowDepthFn.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
     `onmessage = async (m) => { const d = m.data; if (d.state) { STS.set(d.key, d.state); if (STS.size > 8) STS.delete(STS.keys().next().value); return; }
        const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; WINDU = s.WINDU; WINDV = s.WINDV; }
        const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : j.kind === 'photo' ? photoCore(j) : paintCore(j);
