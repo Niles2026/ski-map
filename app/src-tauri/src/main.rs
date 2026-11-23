@@ -441,8 +441,9 @@ fn main() {
             let path = req.uri().path().trim_start_matches('/').to_string();
             let safe = !path.is_empty() && !path.contains("..") && path.chars().all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '.' || c == '-' || c == '_');
             let res = tauri::http::Response::builder().header("Access-Control-Allow-Origin", "*");
-            // wind/… : the WindNinja grids (wallpaper/ski/windninja.mjs); meteoblue/captures.json: the meteogram captures; anything else: lidar tiles.
-            let key = if path.starts_with("wind/") || path.starts_with("naip/") || path == "meteoblue/captures.json" { path.clone() } else { format!("lidar/{path}") };
+            // wind/… : the WindNinja grids (wallpaper/ski/windninja.mjs); meteoblue/captures.json: the meteogram captures;
+            // heat/skintracks.json: the skin tracks (tools/skintracks.mjs, this PC only); anything else: lidar tiles.
+            let key = if path.starts_with("wind/") || path.starts_with("naip/") || path == "meteoblue/captures.json" || path == "heat/skintracks.json" { path.clone() } else { format!("lidar/{path}") };
             let file = std::env::var("USERPROFILE").ok().filter(|_| safe).map(|h| std::path::PathBuf::from(h).join("Ski map data").join(&key));
             // (the folder first; else what's packed in the exe)
             if safe && (key.starts_with("lidar/") || key.starts_with("naip/")) { pulled_used(&key); } // (a browsed tile in use: kept longer)

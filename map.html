@@ -2245,6 +2245,7 @@ const map = new maplibregl.Map({
       routes: { type: 'geojson', data: lines(ROUTES.map(rco), (i) => ({ kind: ROUTES[i].kind })) },
       sel: { type: 'geojson', data: EMPTY }, // (the run skied, its dot and streak, are drawn on their own canvas: drawSel)
       routesHaz: { type: 'geojson', data: EMPTY }, // the day's hazard runs, cut into dashes (colorRuns)
+      skin: { type: 'geojson', data: EMPTY }, // skin tracks from the trailheads (skinTracks: tools/skintracks.mjs)
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': '#070a10' } },
@@ -2283,6 +2284,7 @@ const map = new maplibregl.Map({
         paint: { 'line-color': hov('#e2ccff', '#a98bd6'), 'line-width': hov(3, 1.1), 'line-opacity': hov(1, 0.45), ...dash([0.1, 3]) } },
       { id: 'r-up', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'up'], layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': hov('#c4fff9', '#7fe0d8'), 'line-width': hov(3, 1.1), 'line-opacity': hov(1, 0.5), ...dash([0.1, 3]) } },
+      { id: 'skin', type: 'line', source: 'skin', minzoom: 10, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#7fe0d8', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 14, 1.8], 'line-opacity': 0.55 } },
       { id: 'r-down', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'down'], layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': hov('#e2ccff', ['coalesce', ['feature-state', 'c'], '#c9a2ff']), 'line-width': hov(4.2, 2.2), 'line-opacity': hov(1, ['case', ['boolean', ['feature-state', 'hz'], false], 0, 0.9]) } }, // (a hazard run: its dashes instead, r-haz; hovered, the whole line)
       { id: 'r-haz', type: 'line', source: 'routesHaz', layout: { 'line-cap': 'butt' }, paint: { 'line-color': '#ff6b5a', 'line-width': 2.4, 'line-opacity': 0.95 } },
@@ -3323,6 +3325,9 @@ function card(r, plan, s, head, foot) {
         const [txt, col] = d < 30 ? [`OPEN · ~${d}″ OF THE SEASON'S SNOW ON THE ICE`, BAD] : d < 60 ? [`THIN BRIDGES · ~${d}″ (60″+ TO START BRIDGING)`, BAD] : [`BRIDGING · ~${d}″ · STILL ROPE UP AND PROBE`, OKC];
         return stat(`CREVASSES · GLACIER ${share}% OF THE RUN`, txt, col).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
       ${s.haz?.length ? stat('HAZARD', s.haz.join(' · '), BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"') : ''}
+      ${(() => { const A = approachOf(r); if (!A) return ''; const mi = (k) => (k * 0.6214).toFixed(1), bare = A.bareKm >= 0.1;
+        const txt = bare ? `SNOW FROM ${(Math.round(A.snowFt / 100) * 100).toLocaleString('en-US')} FT · ${mi(A.bareKm)} MI BARE` : 'SNOW ALL THE WAY';
+        return stat(`APPROACH · SKIN TRACK ${mi(A.km)} MI`, txt, !bare ? GOOD : A.bareKm / A.km < 0.35 ? OKC : BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
       ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
       ${stat('SLR', b ? `${b.slr}:1` : '–', b ? (b.slr >= 12 ? GOOD : b.slr >= 9 ? OKC : BAD) : DIM)}
@@ -3360,7 +3365,7 @@ function dayRuns(iso) {
     const plan = dayFits(r, iso); if (!plan) continue;
     n++;
     const s = runScore(r, iso); if (!s) continue; // (a copy: scaled here for the trip)
-    s.q = showQ(s, s.q * tripFactor(r, plan, s)); holdHazards(r, s);
+    s.q = showQ(s, s.q * tripFactor(r, plan, s) * approachFactor(r)); holdHazards(r, s);
     all.push({ r, plan, s });
   }
   return { n, all };
@@ -3502,6 +3507,39 @@ function colorRuns() {
   });
   hazardDashes();
 }
+// Skin tracks (tools/skintracks.mjs: traced from Strava's winter heatmap, kept on this PC only, in the data folder's
+// heat/skintracks.json): drawn thin, and each one's snow sampled every ~250 m - NOAA's depth for the ground's own height
+// there (snowFor, with the stations' correction), skinnable from 12" - for the run's APPROACH line on its card: how
+// far the track is bare and the height the snow starts. A bare approach costs the run up to 35% (walking it, skis on
+// the pack, in thin cover).
+const SKIN = new Map(), APPROACH = new Map(); let skinRi = null, apT = 0;
+if (!REPLAY && window.__TAURI__) fetch('http://lidar.localhost/heat/skintracks.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])).then((list) => {
+  for (const t of list) SKIN.set(t.i, t);
+  const draw = () => map.getSource('skin')?.setData({ type: 'FeatureCollection', features: list.map((t) => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: Array.from({ length: t.pts.length / 2 }, (_, k) => [t.pts[2 * k], t.pts[2 * k + 1]]) } })) });
+  if (map.getSource('skin')) draw(); else map.once('load', draw);
+}).catch(() => {});
+function approachOf(r) {
+  skinRi ??= new Map(ROUTES.map((x, i) => [x, i]));
+  const t = SKIN.get(skinRi.get(r)); if (!t) return null;
+  const a = APPROACH.get(t); if (a === 'pending') return null; if (a) return a;
+  APPROACH.set(t, 'pending');
+  const P = Array.from({ length: t.pts.length / 2 }, (_, k) => [t.pts[2 * k], t.pts[2 * k + 1]]), S = [P[0]], Ls = [0];
+  for (let k = 1, acc = 0; k < P.length; k++) { acc += kmBetween(P[k - 1][1], P[k - 1][0], P[k][1], P[k][0]); if (acc >= 0.25 || k === P.length - 1) { S.push(P[k]); Ls.push(acc); acc = 0; } }
+  Promise.all(S.map(async ([lon, lat]) => {
+    const tz = (z) => { const n = 2 ** z, sy = Math.sin(lat * D2R); return [(lon + 180) / 360 * n, (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n]; };
+    const [ex, ey] = tz(12), E = await terrarium(12, Math.floor(ex), Math.floor(ey)), e = E?.[Math.min(255, Math.floor((ey % 1) * 256)) * 256 + Math.min(255, Math.floor((ex % 1) * 256))];
+    const [fx, fy] = tz(9), sn = await snowFor({ x: Math.floor(fx), y: Math.floor(fy), z: 9 }); if (!sn || !(e > -500)) return null;
+    const px = Math.min(255, Math.floor((fx % 1) * 256)), py = Math.min(255, Math.floor((fy % 1) * 256)), o = Math.floor(py / BS) * NB + Math.floor(px / BS);
+    return { e, d: Math.max(0, sn.fit.A[o] + sn.fit.B[o] * e + snowFix(sn.fit, o, e)) };
+  })).then((D) => {
+    if (D.some((x) => x == null)) { APPROACH.delete(t); return; }
+    let bareKm = 0, topBare = -Infinity; D.forEach((x, k) => { if (x.d < 12) { bareKm += Ls[k]; topBare = Math.max(topBare, x.e); } });
+    APPROACH.set(t, { km: t.km, bareKm, snowFt: bareKm > 0 ? topBare / FT : null });
+    clearTimeout(apT); apT = setTimeout(() => { COV_VER++; bestRun(); rcDone = null; colorRuns(); window.rankRefresh?.(); }, 1500);
+  }, () => APPROACH.delete(t));
+  return null;
+}
+const approachFactor = (r) => { const A = approachOf(r); return A && A.km > 0 ? 1 - 0.35 * Math.min(1, A.bareKm / A.km) : 1; };
 // The day's hazard runs (hazardsOf) drawn dashed in red, whatever the runs are coloured by: cut into real 80 m dashes
 // with 60 m gaps (the map's own dash pattern crawls on the 3D terrain), their whole line hidden under them.
 let hzLast = new Set(), hzKey = '';
@@ -3847,7 +3885,7 @@ function showCard() {
   }
   if (SEL) {
     const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day), fit = r.acc != null && s ? dayFits(r, day) : null;
-    if (s) { s.q = showQ(s, s.q * (fit ? tripFactor(r, fit, s) : 1)); holdHazards(r, s); } // (as the grid and the day's best: a run that fits a day trip)
+    if (s) { s.q = showQ(s, s.q * (fit ? tripFactor(r, fit, s) : 1) * approachFactor(r)); holdHazards(r, s); } // (as the grid and the day's best: a run that fits a day trip)
     const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
     const others = bestShown ? [bestShown, ...(bestShown.alts ?? [])].filter((x) => x.r !== r) : [];
     panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot) + altRows(others, bestShown && bestShown.r !== r ? ["DAY'S BEST", '2ND', '3RD'] : ['2ND', '3RD']);

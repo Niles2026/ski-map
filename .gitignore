@@ -9,3 +9,5 @@ app/src-tauri/gen/
 release/
 
 replay/
+heat-tiles.json
+skintracks.json
