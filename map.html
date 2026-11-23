@@ -849,7 +849,7 @@ function coverOf(r) { // the run's cover now, or null while it loads (asks for i
   })), Promise.all(S.map((s) => exposureAt(s.lat, s.lon).catch(() => 0)))]).then(([D, X]) => {
     if (D.some((d) => d == null)) { COVER.set(r, { none: true, at: Date.now() }); return; } // no NOAA data there: no judgment (asked again in 10 min, not on every re-pick)
     COVER.set(r, { ...coverStats(D, needOf(r, D.length)), X });
-    clearTimeout(coverT); coverT = setTimeout(() => { bestRun(); }, 400); // (re-pick once a batch is in)
+    clearTimeout(coverT); coverT = setTimeout(() => { bestRun(); rcDone = null; colorRuns(); }, 400); // (re-pick, and recolour the runs, once a batch is in)
   }, () => COVER.set(r, { none: true, at: Date.now() }));
   return null;
 }
@@ -2530,6 +2530,8 @@ function snowCol(ty) {
   if (ty.key === 'heavy' || ty.key === 'medium') return OKC;
   return BAD; // crust, rain, firm
 }
+// The snow's colour where the run has it: bare (under 10% cover) red, under half covered no better than amber.
+const coverCap = (c, cov) => (cov == null ? c : cov < 0.1 ? BAD : cov < 0.5 && c === GOOD ? OKC : c);
 function card(r, plan, s, head, foot) {
   const stat = (label, value, c) => `<div class="st"><span>${label}</span><b style="color:${c}">${value}</b></div>`;
   let h = `<div class="bh"><span>${head}</span><span class="x" title="${SEL ? 'Close (Esc)' : 'Hide'}">×</span></div>
@@ -2545,7 +2547,7 @@ function card(r, plan, s, head, foot) {
     const mph = b ? Math.round(b.windKmh * 0.621) : 0, snowLineFt = b ? Math.round(b.daySnowLine / FT / 100) * 100 : null;
     const vert = Math.round((r.zt - r.zb) / FT), climb = Math.round((r.gain + r.exitGain) / FT);
     const avyLbl = `AVALANCHE${AVY_SAMPLE ? ' (SAMPLE)' : ' (NWAC)'}`, dangerTxt = s.danger == null ? 'NO RATING' : DANGER[s.danger], probs = runProblems(r, s);
-    h += `<div class="ty" style="color:${snowCol(ty)}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SNOW_ICON[ty.key] ?? SNOW_ICON.firm}</svg><span>${ty.label}</span></div>
+    h += `<div class="ty" style="color:${coverCap(snowCol(ty), s.cover?.cov)}"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${SNOW_ICON[ty.key] ?? SNOW_ICON.firm}</svg><span>${ty.label}</span></div>
     <div class="grid">
       ${stat('RUN OVERALL', `${qtxt} · ${Math.round(s.q * 100)}`, qcol).replace('class="st"', 'class="st" style="grid-column:1/-1"').replace('<b style="', '<b style="font-size:16px;')}
       ${(() => { const c = s.cover; if (!c) return stat('SNOW COVER', COVER.get(r) === 'pending' ? 'CHECKING…' : '–', DIM).replace('class="st"', 'class="st" style="grid-column:1/-1"');
@@ -2715,7 +2717,7 @@ function colorRuns() {
   ROUTES.forEach((r, i) => {
     if (r.kind !== 'down') return;
     const s = RUN_COL === 'off' ? null : runScore(r, day);
-    const c = !s ? null : RUN_COL === 'score' ? qCol(showQ(s, s.q)) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : RUN_COL === 'avy' ? runAvyCol(r, s) : runSnowCol(r, s);
+    const c = !s ? null : RUN_COL === 'score' ? qCol(showQ(s, s.q)) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : RUN_COL === 'avy' ? runAvyCol(r, s) : coverCap(runSnowCol(r, s), s.cover?.cov);
     // (Only clear a colour that was set: removeFeatureState on a run with no state breaks MapLibre 4.7's render -
     // it throws in coalesceChanges on every frame, silently, and the map stays blank.)
     if (c) { if (rcLast.get(i) !== c) { map.setFeatureState({ source: 'routes', id: i }, { c }); rcLast.set(i, c); } rcSet.add(i); }
@@ -2771,7 +2773,7 @@ function runCond(R, iso) {
   const st = SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }), ty = snowType(b, s.zmid, st);
   // slr: the surface snow's snow-to-liquid ratio as it has aged on that aspect by midday (1000 / its density): fresh
   // light snow 15-20, settled or wind-packed 6-9.
-  return (R.cond[k] = { ty, col: snowCol(ty), mph: Math.round(b.windKmh * 0.621), slr: st?.rho ? Math.round(1000 / Math.max(50, st.rho)) : null });
+  return (R.cond[k] = { ty, col: coverCap(snowCol(ty), s.cover?.cov), mph: Math.round(b.windKmh * 0.621), slr: st?.rho ? Math.round(1000 / Math.max(50, st.rho)) : null });
 }
 const kc = (...xs) => xs.map(([c, t]) => `<span style="color:${c}">${t}</span>`).join(' · '); // (a colour key)
 // key: what the colours mean (shown under the buttons).

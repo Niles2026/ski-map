@@ -248,7 +248,8 @@
     }
     if (st) {
       const days = st.ageH < 999 ? Math.max(1, Math.round(st.ageH / 24)) : null, old = days ? `, ${days} DAY${days > 1 ? 'S' : ''} OLD` : '';
-      if (st.crust) return st.softens ? { key: 'corn', label: 'MELT-FREEZE CRUST, SOFTENS MIDDAY' } : { key: 'crust', label: 'MELT-FREEZE CRUST' };
+      // (Corn only under sun: a crust that softens under cloud is warm air making it wet on top, not corn.)
+      if (st.crust) return !st.softens ? { key: 'crust', label: 'MELT-FREEZE CRUST' } : b.cloud < 50 && (b.sunS ?? 0) > 0.4 ? { key: 'corn', label: 'MELT-FREEZE CRUST, SOFTENS MIDDAY' } : { key: 'crust', label: 'MELT-FREEZE CRUST, WET ON TOP MIDDAY' };
       // Wind, by how much snow it moved here (inches, after the terrain's share): loaded lee slopes (a slab likely when
       // it's a lot), scoured windward ones, cross-loaded sides.
       if (st.loadIn >= 6) return { key: 'wind', label: 'WIND-LOADED, SLAB LIKELY' };
