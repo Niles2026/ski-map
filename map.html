@@ -4623,7 +4623,7 @@ map.on('load', () => applyView(view));
 // where the deck thins and where it meets the slopes (so it doesn't end in a hard line). Rebuilt when the view or day
 // settles; drawn by MapLibre with the terrain (a custom 3D layer).
 let seaOn = false, seaGL = null, seaMesh = null, seaRaf = 0;
-const SEA_N = 96;
+const SEA_N = 96, SEA_KX = 111.32 * Math.cos(47.5 * Math.PI / 180); // (SEA_KX: km a degree of longitude, fixed)
 function seaBuild() {
   if (!seaOn || !FORCING || !ready) return;
   const b = map.getBounds(), pad = 0.8, w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth();
@@ -4636,7 +4636,9 @@ function seaBuild() {
   for (let j = 0; j < SEA_N; j++) for (let i = 0; i < SEA_N; i++) {
     const lon = W0 + (E0 - W0) * i / (SEA_N - 1), lat = N0 - (N0 - S0) * j / (SEA_N - 1), o = j * SEA_N + i;
     const m = maplibregl.MercatorCoordinate.fromLngLat([lon, lat]); pos[2 * o] = m.x; pos[2 * o + 1] = m.y;
-    loc[2 * o] = (lon + 124) * kx; loc[2 * o + 1] = (lat - 45) * 111.32; // km from a fixed corner, for the noise (so the clouds stay put when the mesh is rebuilt)
+    // km from a fixed corner, for the noise (so the clouds stay put when the mesh is rebuilt - at a fixed km a degree
+    // of longitude: the view's own latitude shifted the whole pattern ~400 m each time a pan settled)
+    loc[2 * o] = (lon + 124) * SEA_KX; loc[2 * o + 1] = (lat - 45) * 111.32;
     let tw = 0, tt = 0, cw = 0; for (const [p, wt] of gridW(lat, lon)) { if (!wt) continue; const t = topAt(p); cw += wt; if (t != null) { tt += wt * t; tw += wt; } }
     const ed = Math.min(i, j, SEA_N - 1 - i, SEA_N - 1 - j) / (SEA_N - 1), edge = Math.min(1, ed / 0.18); // (fades out toward the mesh's edge, no hard square)
     const top = tw > 0 ? tt / tw : 0, cover = cw > 0 ? (tw / cw) * edge * edge * (3 - 2 * edge) : 0, g = map.terrain ? (map.terrain.getElevationForLngLatZoom(new maplibregl.LngLat(lon, lat), map.transform.tileZoom) ?? 0) / exg : 0;
@@ -4807,7 +4809,10 @@ const seaLayer = {
     S.span = [L[0], L[1], L[n - 2] - L[0], L[n - 1] - L[1]];
     // (the near map: 30 km square round the view's middle, in the mesh's km - its corner and the km a degree of longitude)
     const c = map.getCenter(), kx = (L[n - 2] - L[0]) / (seaMesh.E0 - seaMesh.W0), cx = (c.lng + 124) * kx, cy = (c.lat - 45) * 111.32;
-    S.spn = [cx - 15, cy + 15, 30, -30];
+    // (its grid pinned to the ground - the middle snapped to whole pixels: re-centred freely each frame, its pixels slid
+    // under the clouds as the map moved and the fine texture, resampled anew every frame, strobed)
+    const px = 30 / SEA_HM, sx = Math.round(cx / px) * px, sy = Math.round(cy / px) * px;
+    S.spn = [sx - 15, sy + 15, 30, -30];
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.STENCIL_TEST); gl.disable(gl.CULL_FACE); gl.colorMask(true, true, true, true);
     gl.useProgram(S.hpr); gl.bindBuffer(gl.ARRAY_BUFFER, S.hq); gl.enableVertexAttribArray(S.hloc); gl.vertexAttribPointer(S.hloc, 2, gl.FLOAT, false, 0, 0);
     gl.uniform1f(S.hu.u_t, performance.now() / 1000); gl.uniform1f(S.hu.u_hs, S.hs); gl.viewport(0, 0, SEA_HM, SEA_HM);
