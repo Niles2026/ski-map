@@ -413,7 +413,31 @@ function applyMB(FS) {
     const F = FS[p]; if (!F) return; let best = null;
     for (const c of live) { const d = kmBetween(lat, lon, c.lat, c.lon); if (d < MB_FAR && (!best || d < best.d)) best = { d, c }; }
     if (best) F.mb = { c: best.c, w: 1 - sstep(MB_NEAR, MB_FAR, best.d) }; else delete F.mb;
+    mbTemp(F);
   });
+}
+// meteoblue's temperature too (the capture's tc: °C by the hour at its meteogram's height): where it was read, our
+// 850 / 700 hPa temperatures (and half at 500, and the freezing level with them) are shifted by its difference from ours at that height, hour by hour
+// (eased over 5 hours, at most 6 °C, by the capture's weight), so the rain / snow line, the snow ratio, the new snow
+// and rain-on-snow follow it (meteoblue had Hurricane Ridge at 33-36 °F with rain Tue-Thu where ours had 26-34 °F
+// and snow). Our own values are kept (t850o...) and put back first, so a newer capture or none starts from them.
+function mbTemp(F) {
+  if (F.t850o) { F.t850 = F.t850o.slice(); F.t700 = F.t700o.slice(); F.t500 = F.t500o.slice(); F.fl = F.flo.slice(); }
+  const c = F.mb?.c; if (!c || !c.tc?.length || !(c.elev > 0)) return;
+  if (!F.t850o) { F.t850o = F.t850.slice(); F.t700o = F.t700.slice(); F.t500o = F.t500.slice(); F.flo = (F.fl ?? []).slice(); }
+  c.ms ??= Date.parse(c.t0 + ':00Z');
+  const n = F.time.length, d = new Float64Array(n), has = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const h = Math.round((Date.parse(F.time[i] + ':00Z') - c.ms) / 3600e3), mt = c.tc[h]; if (mt == null) continue;
+    const L = SkiModel.levels(F, i); if (!L) continue;
+    d[i] = clamp(mt - SkiModel.tempAt(L, c.elev), -6, 6); has[i] = 1;
+  }
+  for (let i = 0; i < n; i++) {
+    if (!has[i]) continue; let s = 0, k = 0; for (let j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 2); j++) if (has[j]) { s += d[j]; k++; }
+    const dt = F.mb.w * s / k;
+    if (F.t850[i] != null) F.t850[i] = F.t850o[i] + dt; if (F.t700[i] != null) F.t700[i] = F.t700o[i] + dt; if (F.t500[i] != null) F.t500[i] = F.t500o[i] + 0.5 * dt;
+    if (F.fl && F.flo[i] != null) F.fl[i] = Math.max(0, F.flo[i] + dt / 0.0065); // (the freezing level, which the rain / snow split reads: ~150 m a degree)
+  }
 }
 // The main ski zones at one go (the MB button, or G): their meteograms opened in turn in the meteogram window, each
 // read as you'd read it, a few seconds apart; zones read within the last 6 hours are skipped.

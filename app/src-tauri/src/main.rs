@@ -40,7 +40,18 @@ const CAPTURE: &str = r#"(() => {
       const k = /inch/i.test((ps.yAxis && ps.yAxis.options.title && ps.yAxis.options.title.text) || '') ? 25.4 : 1;
       for (const p of ps.options.data || []) { const i = Math.round((p.x - xs[0]) / 3600e3); if (i >= 0 && i < pmm.length && p.y > 0) pmm[i] += p.y * k; }
     }
-    window.__TAURI_INTERNALS__.invoke('meteoblue_cloud', { cap: { lat: +m[1], lon: +m[2], elev: +m[3], t0: t0s, km, rows: M.map((r) => r.join('')), pmm: pmm.map((v) => Math.round(v * 100) / 100), upd: um ? um[1] : '' } }).catch(() => {});
+    // Its temperature (°C, same hours, at the meteogram's height), so the map's rain / snow line can lean on it: the
+    // line series named Temperature (not felt / dew point), in °F when its axis or tooltip says so (or it reads like it).
+    const tc = new Array(xs.length).fill(null);
+    const ts = ch.series.find((x) => /temperature/i.test(x.name) && !/felt|dew|wet|sea|min|max/i.test(x.name) && x.type !== 'contour');
+    if (ts) {
+      const pts = (ts.options.data || []).map((p) => (Array.isArray(p) ? { x: p[0], y: p[1] } : p)).filter((p) => p && p.x != null && typeof p.y === 'number');
+      const unit = [ts.tooltipOptions && ts.tooltipOptions.valueSuffix, ts.yAxis && ts.yAxis.options.title && ts.yAxis.options.title.text, ts.yAxis && ts.yAxis.options.labels && ts.yAxis.options.labels.format].join(' ');
+      const ys2 = pts.map((p) => p.y).sort((a, b) => a - b), med = ys2.length ? ys2[ys2.length >> 1] : 0;
+      const isF = /°?\s*F\b|fahrenheit/i.test(unit) || (!/°?\s*C\b|celsius/i.test(unit) && med > 22);
+      for (const p of pts) { const i = Math.round((p.x - xs[0]) / 3600e3); if (i >= 0 && i < tc.length) tc[i] = Math.round((isF ? (p.y - 32) / 1.8 : p.y) * 10) / 10; }
+    }
+    window.__TAURI_INTERNALS__.invoke('meteoblue_cloud', { cap: { lat: +m[1], lon: +m[2], elev: +m[3], t0: t0s, km, rows: M.map((r) => r.join('')), pmm: pmm.map((v) => Math.round(v * 100) / 100), tc, upd: um ? um[1] : '' } }).catch(() => {});
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tick); else tick();
 })();"#;
@@ -48,7 +59,7 @@ const CAPTURE: &str = r#"(() => {
 /// The cloud data the meteogram page hands over (CAPTURE): cover by height, rows from the bottom level up, one letter
 /// per hour ('a' + cover / 5 %), from t0 (local time, "YYYY-MM-DDTHH:MM").
 #[derive(serde::Deserialize, serde::Serialize, Clone)]
-struct MbCloud { lat: f64, lon: f64, elev: f64, t0: String, km: Vec<f64>, rows: Vec<String>, #[serde(default)] at: u64, #[serde(default)] pmm: Vec<f64>, #[serde(default)] upd: String }
+struct MbCloud { lat: f64, lon: f64, elev: f64, t0: String, km: Vec<f64>, rows: Vec<String>, #[serde(default)] at: u64, #[serde(default)] pmm: Vec<f64>, #[serde(default)] tc: Vec<Option<f64>>, #[serde(default)] upd: String }
 
 static CAPTURES: AtomicU64 = AtomicU64::new(0); // (counts captures: the morning run waits on it)
 static MB_AUTO: AtomicBool = AtomicBool::new(false); // the morning run is driving the meteogram window
@@ -69,6 +80,7 @@ fn meteoblue_cloud(app: tauri::AppHandle, webview: tauri::Webview, mut cap: MbCl
         && (-90.0..=90.0).contains(&cap.lat) && (-180.0..=180.0).contains(&cap.lon) && cap.km.iter().all(|k| k.is_finite())
         && cap.t0.len() == 16 && cap.t0.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'T' || b == b':')
         && cap.pmm.len() <= 400 && cap.pmm.iter().all(|v| v.is_finite() && (0.0..=200.0).contains(v))
+        && cap.tc.len() <= 400 && cap.tc.iter().all(|v| v.map_or(true, |t| t.is_finite() && (-60.0..=50.0).contains(&t)))
         && cap.upd.len() <= 16 && cap.upd.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b' ' || b == b':');
     if !ok { return; }
     cap.at = now_ms();
