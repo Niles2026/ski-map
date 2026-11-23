@@ -4626,7 +4626,7 @@ let seaOn = false, seaGL = null, seaMesh = null, seaRaf = 0;
 const SEA_N = 96, SEA_KX = 111.32 * Math.cos(47.5 * Math.PI / 180); // (SEA_KX: km a degree of longitude, fixed)
 function seaBuild() {
   if (!seaOn || !FORCING || !ready) return;
-  const b = map.getBounds(), pad = 0.8, w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth();
+  const b = map.getBounds(), pad = 1.2, w = b.getWest(), e = b.getEast(), s = b.getSouth(), n = b.getNorth(); // (pad: the mesh reaches 1.2 views out each side - it's rebuilt only once a pan settles)
   const W0 = w - (e - w) * pad, E0 = e + (e - w) * pad, S0 = s - (n - s) * pad, N0 = n + (n - s) * pad;
   const deck = new Map(); // point -> top (m) or null, for the day
   const topAt = (p) => { if (deck.has(p)) return deck.get(p); const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1; const L = i0 >= 0 ? lightDay(F, i0, 1500) : null; const t = L?.top ?? null; deck.set(p, t); return t; };
@@ -4820,6 +4820,12 @@ const seaLayer = {
     gl.disableVertexAttribArray(S.hloc);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
     ctx.setDirty();
+    // The terrain's depth image, for the slices' soft edges: its texture fetched here, before the frame's main pass.
+    // (MapLibre's terrain keeps one framebuffer and swaps the depth and coordinates images into it: asking for the
+    // depth one while drawing re-attached it and bound that framebuffer - on frames where MapLibre had just drawn its
+    // coordinates, which is every frame the map moves, the whole cloud sea went into it, off screen.)
+    S.dtex = map.terrain?.getFramebuffer?.('depth')?.colorAttachment?.get?.() ?? null;
+    ctx.bindFramebuffer.set(null); ctx.setDirty();
   },
   render(gl, args) {
     if (!seaGL || !seaMesh?.any) return;
@@ -4848,7 +4854,7 @@ const seaLayer = {
     gl.uniformMatrix4fv(S.u.u_m, false, M); gl.uniform1f(S.u.u_elev, t.elevation ?? 0); gl.uniform1f(S.u.u_mpm, maplibregl.MercatorCoordinate.fromLngLat(t.center, 1).z);
     gl.uniform1f(S.u.u_exg, map.getTerrain()?.exaggeration || 1); gl.uniform1f(S.u.u_t, performance.now() / 1000);
     // (the terrain's depth image on unit 1, read texel by texel - packed values can't be blended)
-    const dfb = map.terrain?.getFramebuffer?.('depth'), dtex = dfb?.colorAttachment?.get?.();
+    const dtex = S.dtex; // (fetched in prerender: see there)
     if (dtex) {
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dtex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.uniform1i(S.u.u_dep, 1); gl.uniform2f(S.u.u_vp, gl.drawingBufferWidth, gl.drawingBufferHeight); gl.uniform2f(S.u.u_nf, t.nearZ, t.farZ);
