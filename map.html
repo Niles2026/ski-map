@@ -2443,7 +2443,7 @@ function runScoreRaw(r, iso) {
     const wx = Math.max(inT, inC, clamp((1.5 - vk) / 1.2, 0, 1), ww > 0 ? sstep(15, 40, Math.hypot(wu, wv) / ww) : 1);
     s.q *= 1 - 0.5 * sstep(4, 12, depth) * (1 - tr) * sstep(5500, 8000, ftT) * (0.3 + 0.7 * wx);
   }
-  s.visKm = vk; s.trees = r.trees;
+  s.visKm = vk; s.trees = r.trees; s.shadow = Math.min(shd, shT);
   if (r.slope > 30 && runProblems(r, s, iso).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
   // Enough snow to ski it: NOHRSC's depth along the run (plus the snow forecast by then); bare stretches cut the score.
   s.cover = coverOn(r, iso, s); s.q *= coverFactor(s.cover);
@@ -2584,7 +2584,10 @@ function calQ(q) {
 function qCeil(s) {
   const snow = clamp(s.snow ?? 1, 0, 1), vk = s.visKm ?? 20, tr = s.trees ?? 0;
   const sc = 0.4 + 0.6 * Math.pow(snow, 0.6), vc = 1 - 0.3 * (1 - sstep(0.8, 5, vk)) * (1 - 0.75 * tr);
-  return sc * vc;
+  // ...and by how much of it has snow on it (coverFactor's cut, eased: 43% covered caps it near 57) and the light
+  // (flat light all day takes 18% off; your shadow two thirds of the day, or the trees' contrast, none).
+  const cc = Math.sqrt(coverFactor(s.cover)), lc = 0.82 + 0.18 * Math.min(1, Math.max(1.5 * (s.shadow ?? 1), tr));
+  return sc * vc * cc * lc;
 }
 const showQ = (s, q) => Math.min(calQ(q), qCeil(s));
 // Bands on that scale (last December, every run-day: 26% good, 21% fair, 53% poor, a quarter of them bare).
