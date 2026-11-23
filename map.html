@@ -39,7 +39,7 @@
   #find li.on, #find li:hover { background: #1a2230; }
   .find-mark { width: 18px; height: 18px; border: 2px solid #ffd45a; border-radius: 50%; box-shadow: 0 0 12px #ffd45a; animation: findpulse 1.2s ease-out infinite; }
   @keyframes findpulse { from { transform: scale(0.6); opacity: 1; } to { transform: scale(2.2); opacity: 0; } }
-  #loading { position: absolute; right: 16px; bottom: 44px; z-index: 6; font: 600 9px Inter, sans-serif; letter-spacing: 2px; color: #8e9db2; background: #0b1018d9; border: 1px solid #1c2533; border-radius: 5px; padding: 4px 10px 4px 8px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .3s; display: flex; align-items: center; gap: 7px; }
+  #loading { position: absolute; right: 56px; bottom: 44px; z-index: 6; font: 600 9px Inter, sans-serif; letter-spacing: 2px; color: #8e9db2; background: #0b1018d9; border: 1px solid #1c2533; border-radius: 5px; padding: 4px 10px 4px 8px; white-space: nowrap; pointer-events: none; opacity: 0; transition: opacity .3s; display: flex; align-items: center; gap: 7px; }
   #loading.on { opacity: 1; }
   #loading i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid #3a4a60; border-top-color: #9fd3ff; animation: ldspin .8s linear infinite; }
   @keyframes ldspin { to { transform: rotate(360deg); } }
@@ -152,7 +152,10 @@
   /* The layer strip: small toggles, always there; the labelled list one click away (≡). */
   #layers { padding: 4px; }
   #layers.open { padding: 6px 10px 8px; }
-  #layers .strip { display: flex; flex-direction: column; gap: 3px; }
+  #layers .strip { display: flex; flex-direction: column; gap: 3px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+  #layers .strip::-webkit-scrollbar { display: none; }
+  #layers .strip button { flex: none; }
+  #layers .strip button.tog { position: sticky; bottom: 0; box-shadow: 0 -6px 8px #0e141e; } /* (the expand button stays in view while the rest scrolls under it) */
   #layers.open .strip { display: none; }
   #layers .strip button { width: 30px; height: 26px; padding: 0; border: 1px solid #1c2533; border-radius: 4px; background: #0b1018; color: #6f7d90; font: 600 9px Inter, sans-serif; letter-spacing: 0.5px; cursor: pointer; }
   #layers .strip button.on { color: #0b1018; background: #c9d6e8; border-color: #c9d6e8; }
@@ -4561,8 +4564,10 @@ map.addControl({
         tog.textContent = folded ? '+' : '−'; tog.title = folded ? `Show all ${all.length} buttons` : 'Fold to the 10 you use most';
       };
       strip.addEventListener('click', (e) => { const b = e.target.closest('button[data-k]'); if (!b) return; use[b.dataset.k] = (use[b.dataset.k] ?? 0) + 1; try { localStorage.setItem('ski-strip-use', JSON.stringify(use)); } catch { /* fine */ } });
-      tog.onclick = () => { folded = !folded; apply(); };
-      strip.append(tog); apply();
+      // Expanded, it scrolls within the window (wheel or drag), the expand button pinned at its foot.
+      const fit = () => { const t = strip.getBoundingClientRect().top; strip.style.maxHeight = `${Math.max(120, innerHeight - t - 76)}px`; }; // (clear of the FPS counter and attribution at the foot)
+      tog.onclick = () => { folded = !folded; apply(); fit(); if (!folded) strip.scrollTop = 0; };
+      strip.append(tog); apply(); addEventListener('resize', fit); requestAnimationFrame(fit); new MutationObserver(fit).observe(el, { attributes: true, attributeFilter: ['style'] }); // (moved by dragging: refitted)
     }
     requestAnimationFrame(() => draggable(el, '.hd', 'layers-r')); // (-r: the old saved spot is forgotten; it starts at the right, under the map's buttons)
     for (const L of LAYERS) {
