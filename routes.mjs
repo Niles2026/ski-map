@@ -288,7 +288,7 @@ try {
     const P = []; for (let i = 0; i < r.pts.length; i += 2) P.push([r.pts[i], r.pts[i + 1]]);
     const a = r.acc != null ? ACCESS[r.acc] : null;
     const line = [...P.flatMap((p, i) => (i ? along(P[i - 1], p) : [p])), ...(a ? [...along([a.lon, a.lat], P[0]), ...along(P[P.length - 1], [a.lon, a.lat])] : [])];
-    if (line.some(onIce)) { r.glacier = true; ng++; }
+    if (line.filter(onIce).length >= 5) { r.glacier = true; ng++; } // (500 m on ice or more, samples every 100 m: a top that only grazes a glacier's edge - Muir Snowfield at Camp Muir - isn't glacier travel)
   }
   console.log(`glaciers: ${G.length} outlines; ${ng} descents involve glacier travel`);
 } catch (e) { console.log(`(no glacier check: ${e.message})`); }

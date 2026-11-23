@@ -2078,6 +2078,14 @@ const lines = (arr, props = () => ({})) => ({ type: 'FeatureCollection', feature
 const points = (arr) => ({ type: 'FeatureCollection', features: arr.map((p, i) => ({ type: 'Feature', id: i, properties: p.props, geometry: { type: 'Point', coordinates: [p.lon, p.lat] } })) });
 const CTX = window.CONTEXT ?? { borders: [], roads: [], passes: [] };
 const ROUTES = window.ROUTES ?? [];
+// A run that only grazes a glacier outline at its top or bottom (4 samples, ~200 m, or less: Muir Snowfield's top at
+// Camp Muir touching the Cowlitz Glacier) isn't glacier travel: no glacier time, crevasse line or crevasse hazard, and
+// that sliver counts as snowfield. (routes.mjs flags glacier travel from 500 m on ice; this covers routes baked before.)
+for (const r of ROUTES) {
+  const g = r.gnd; if (!g || !g.includes('C')) continue;
+  const n = g.length, ic = [...g].map((c, k) => (c === 'C' ? k : -1)).filter((k) => k >= 0);
+  if (ic.length <= 4 && ic.every((k) => k < 4 || k >= n - 4)) { r.gnd = g.replace(/C/g, 'N'); r.glacier = false; }
+}
 // Routes drawn as curves: a centripetal Catmull-Rom spline through the track points (through every one, so it never
 // cuts a corner off the real line; centripetal, so no loops or overshoot on uneven spacing), ~20 m steps.
 function curve(P) {
