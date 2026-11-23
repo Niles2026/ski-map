@@ -1949,7 +1949,7 @@ function cliffHook() {
 const CAM0 =(() => { try { const c = JSON.parse(localStorage.getItem('ski-map-cam') || 'null'); return c && Array.isArray(c.center) ? c : null; } catch { return null; } })();
 const map = new maplibregl.Map({
   container: 'map', attributionControl: false, center: CAM0?.center ?? [-120.85, 47.3], zoom: CAM0?.zoom ?? startZoom, pitch: CAM0?.pitch ?? 40, bearing: CAM0?.bearing ?? 0,
-  maxPitch: 70, // (steeper puts mostly far-off horizon on screen: lots to load for little to see)
+  maxPitch: 85, // (MapLibre's most: near level with the ground, the horizon on screen - more to load)
   minZoom: 5.5, maxZoom: 17,
   pixelRatio: Math.min(devicePixelRatio || 1, SK.pixelCap || 3), // (settings, Resources: map sharpness on high-DPI screens)
   style: {
@@ -3500,12 +3500,12 @@ function drawSel(cur) { // cur: { seg: [lng, lat] from the tail to the head, seg
   g.beginPath(); g.arc(s[0], s[1], 7.25 * kk, 0, 2 * Math.PI); g.lineWidth = 2.5 * kk; g.strokeStyle = '#f1dfb8'; g.stroke();
   g.beginPath(); g.arc(s[0], s[1], 6 * kk, 0, 2 * Math.PI); g.fillStyle = '#ffffff'; g.fill();
 }
-// A peak's name clicked: the camera flies over to it, tilts all the way (70°) and circles it once (~40 s), the
+// A peak's name clicked: the camera flies over to it, tilts to 70° (steeper, the summit sits under the horizon) and circles it once (~40 s), the
 // summit held in the middle. Any drag, scroll or click stops it (as the run fly-by).
 function orbitPeak(lon, lat) {
   stopTour(); popup.remove();
   const tok = tour = {}, zoom = clamp(Math.max(map.getZoom(), 12.6), 12.6, 14), b0 = map.getBearing();
-  map.flyTo({ center: [lon, lat], zoom, pitch: map.getMaxPitch(), bearing: b0, duration: 2600, essential: true });
+  map.flyTo({ center: [lon, lat], zoom, pitch: 70, bearing: b0, duration: 2600, essential: true });
   map.once('moveend', () => {
     if (tour !== tok) return;
     const T = 40000, t0 = performance.now();
@@ -3513,7 +3513,7 @@ function orbitPeak(lon, lat) {
       if (tour !== tok) return;
       const t = Math.min(1, (now - t0) / T), e = t < 0.08 ? (t / 0.08) ** 2 * 0.04 : t > 0.92 ? 1 - ((1 - t) / 0.08) ** 2 * 0.04 : 0.04 + (t - 0.08) / 0.84 * 0.92; // eased in and out
       map._elevationFreeze = false; // (MapLibre 4 can keep the flight's frozen ground height: the view then aims under the mountain)
-      camBusy = now; map.jumpTo({ center: [lon, lat], bearing: b0 + 360 * e, pitch: map.getMaxPitch(), zoom });
+      camBusy = now; map.jumpTo({ center: [lon, lat], bearing: b0 + 360 * e, pitch: 70, zoom });
       if (t < 1) requestAnimationFrame(step); else tour = null;
     };
     requestAnimationFrame(step);
@@ -4654,7 +4654,7 @@ function kbStep(t) {
   const moving = Math.hypot(...kv) > 3 || Math.hypot(...kr) > 0.2 || Math.abs(kz) > 3;
   if (moving) { camBusy = performance.now(); if (!kbFrozen && map.terrain) { map._elevationFreeze = true; kbFrozen = true; } }
   if (Math.hypot(...kv) > 0.5) map.panBy([kv[0] * dt, kv[1] * dt], { duration: 0 });
-  if (Math.hypot(...kr) > 0.05) map.jumpTo({ bearing: map.getBearing() + kr[0] * dt, pitch: clamp(map.getPitch() + kr[1] * dt, 0, 70) });
+  if (Math.hypot(...kr) > 0.05) map.jumpTo({ bearing: map.getBearing() + kr[0] * dt, pitch: clamp(map.getPitch() + kr[1] * dt, 0, map.getMaxPitch()) });
   if (Math.abs(kz) > 1) { // straight up or down: further from the ground point, which moves ahead so the camera stays over the same spot
     const h2 = Math.max(120, h + kz * dt), c = map.getCenter(), fwd = (h2 - h) * Math.tan(map.getPitch() * D2R), b = map.getBearing() * D2R;
     map.jumpTo({ zoom: map.getZoom() - Math.log2(h2 / h), center: [c.lng + fwd * Math.sin(b) / (111320 * Math.cos(c.lat * D2R)), c.lat + fwd * Math.cos(b) / 110540] });
