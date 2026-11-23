@@ -806,11 +806,14 @@ async function snowDepth(c, n = 256) { // inches, n×n over the tile; null if NO
 // Snow cover along a run: today's NOHRSC depth (the same terrain-fitted areas the snow layer uses, one request per
 // ~50 km area, shared with the map tiles), sampled every ~200 m down the run at its height there (heights between the
 // run's top and bottom by distance). Covered: deep enough for the ground under it (NEED_IN: grass and meadow 10″, a
-// snowfield 6″, forest floor 24″, brush 30″, rock and talus 36″, a glacier 60″ of the season's snow - enough to start
-// bridging its crevasses; the run's ground every 50 m from ESA WorldCover and OpenStreetMap's glacier outlines,
+// snowfield 6″, forest floor 24″, brush 30″, rock and talus 36″, a glacier 8″ of the season's snow (its crevasses
+// bridged from ~60″: the card's own line); the run's ground every 50 m from ESA WorldCover and OpenStreetMap's glacier outlines,
 // routefacts.mjs), 20″ where it isn't known. Kept per run for the session.
 const COVER = new Map(); // run -> { cov (share of the length covered), top (covered share from the top down), base (in at the bottom) } | 'pending'
-const SKIABLE_IN = 20, NEED_IN = { G: 10, N: 6, I: 6, C: 60, T: 24, S: 30, R: 36, B: 8, W: 20 };
+// A glacier skis on ~8″ of the season's snow over its firn and ice (Easton, 21 Nov 2026: "all-time good" 8,000 ft to
+// 5,200 ft on 4″ of powder over a firm base, where 60″ called it a quarter covered); whether its crevasses are bridged
+// is its own question (the card's CREVASSES line), not the cover.
+const SKIABLE_IN = 20, NEED_IN = { G: 10, N: 6, I: 6, C: 8, T: 24, S: 30, R: 36, B: 8, W: 20 };
 // The depth each of n samples down a run needs (by the ground under it).
 const gndAt = (r, k, n) => r.gnd?.[Math.round(k / Math.max(1, n - 1) * (r.gnd.length - 1))];
 const needOf = (r, n) => Array.from({ length: n }, (_, k) => NEED_IN[gndAt(r, k, n)] ?? SKIABLE_IN);
