@@ -258,7 +258,7 @@ const status = (t) => { const s = document.getElementById('status'); s.textConte
 // What's loading, in a small strip at the bottom: requests in flight by kind (busy / track), plus the runs whose snow
 // cover is still being read, the avalanche forecast and meteoblue's zones. Shown while anything is, and gone half a
 // second after the last finishes.
-const LOADING = { LIDAR: 0, IMAGERY: 0, TILES: 0, WX: 0, SNOW: 0, STATIONS: 0, BASEMAP: 0 }; // (BASEMAP: tiles left of the statewide download, basemapKeep)
+const LOADING = { LIDAR: 0, IMAGERY: 0, TILES: 0, WX: 0, SNOW: 0, STATIONS: 0, BASEMAP: 0, WINTER: 0 }; // (BASEMAP: tiles left of the statewide download, basemapKeep)
 function busy(kind, p) { LOADING[kind]++; const done = () => { LOADING[kind]--; }; Promise.resolve(p).then(done, done); return p; }
 const track = (kind, fn) => (...a) => busy(kind, fn(...a));
 {
@@ -1315,6 +1315,7 @@ function paintCore(job) {
           nr += (nr * sd * 0.8 + pr * 0.2 - nr) * thru * 2; ng += (ng * sd * 0.8 + pg * 0.2 - ng) * thru * 2; nb += (nb * sd * 0.8 + pb * 0.2 - nb) * thru * 2;
           px[o] = (pr + (nr - pr) * s) * 255; px[o + 1] = (pg + (ng - pg) * s) * 255; px[o + 2] = (pb + (nb - pb) * s) * 255; px[o + 3] = 255; continue;
         }
+        if (job.photoOnly) continue; // (the imagery layer's tile: no photo here - left clear)
         const dp = snow ? depthAt(r, k, e) : null, cover = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 4, dp)) * (1 - sstep(40, 54, slS)) * (0.3 + 0.7 * sstep(1350, 1900, e)); // (below treeline the timber hides most of it)
         if (cover > 0) { const w = 0.34 + 0.74 * cont; R += (0.87 * w - R) * cover; Gc += (0.91 * w - Gc) * cover; B += (0.98 * w - B) * cover; }
         if (showWater) { const k2 = Math.min(N - 1, k + 2), r2 = Math.min(N - 1, r + 2), k0 = Math.max(0, k - 2), r0 = Math.max(0, r - 2); if (e <= 0.5 || (E[r * N + k2] === e && E[r * N + k0] === e && E[r2 * N + k] === e && E[r0 * N + k] === e)) { R = 0.04; Gc = 0.06; B = 0.09; } }
@@ -1526,7 +1527,7 @@ try {
     `onmessage = async (m) => { const d = m.data; if (d.state) { STS.set(d.key, d.state); if (STS.size > 8) STS.delete(STS.keys().next().value); return; }
        const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; WINDU = s.WINDU; WINDV = s.WINDV; }
        const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : j.kind === 'photo' ? photoCore(j) : paintCore(j);
-       const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : j.kind === 'photo' ? photoType(px) : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
+       const buf = await encode(px, j.N, j.photoOnly ? photoType(px) : j.kind === 'grade' ? 'jpeg' : j.kind === 'photo' ? photoType(px) : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
   ].join('\n');
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
@@ -1572,7 +1573,7 @@ function runJob(job, signal, bg = false, own = false) {
     if (S) ({ Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV } = S);
     const px = job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : job.kind === 'cloud' ? cloudCore(job) : job.kind === 'load' ? loadCore(job) : job.kind === 'photo' ? photoCore(job) : paintCore(job);
     [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV] = keep;
-    return encode(px, job.N, job.kind === 'grade' ? 'jpeg' : job.kind === 'photo' ? photoType(px) : 'png');
+    return encode(px, job.N, job.photoOnly ? photoType(px) : job.kind === 'grade' ? 'jpeg' : job.kind === 'photo' ? photoType(px) : 'png');
   }
   return new Promise((resolve, reject) => { QUEUE.push({ seq: ++jobSeq, job, signal, bg, resolve, reject, own }); pump(); });
 }
@@ -1660,12 +1661,17 @@ maplibregl.addProtocol('naip', track('IMAGERY', (p, ac) => { const c = tileOf(p.
 // (The cliff's colour only, with NOAA's snow - the same every day, so these aren't repainted for each day; again when
 // more of it arrives, NAIP_GEN. The face's detail is the terrain shader's, CLIFF_FS.)
 let NAIP_GEN = 0;
+// In winter, as Scenic has it, in every view: the summer photo in the latest clear Sentinel-2 view's colours
+// (winterPixels: snow where it really lay), then Scenic's painting on it - NOAA's snow where it lies now, snowy pines in
+// the timber, the cliffs (paintCore, photoOnly: pixels with no photo left clear, so the map shows through). With no
+// satellite view, the summer photo with the snow painted on it.
 async function naipTile(c, ac) {
   const N = 256;
-  const [P, el, s] = await Promise.all([photoPixels(c, N, c.z, ac), naipElev(c, N).catch(() => null), SHOW_SNOW ? Promise.race([snowFor(c), sleep(1500).then(() => null)]).catch(() => null) : null]); gone(ac);
-  if (!P) return naipNone();
-  if (!el || !SHOW_CLIFFS) return (await naipData(c, ac)).data; // (cliffs off: the photo as it is)
-  return runJob({ kind: 'photo', c, E: el.E, N, z: el.z, photoPx: P, snow: snowJob(s) }, ac?.signal, false, !!el.own);
+  const [P0, el, s] = await Promise.all([photoPixels(c, N, c.z, ac), naipElev(c, N).catch(() => null), SHOW_SNOW ? Promise.race([snowFor(c), sleep(1500).then(() => null)]).catch(() => null) : null]); gone(ac);
+  if (!P0) return naipNone();
+  if (!el) return (await naipData(c, ac)).data;
+  const P = (await busy('WINTER', winterPixels(c, N, P0, ac)).catch((e) => { if (e.name === 'AbortError') throw e; return null; })) ?? P0; gone(ac);
+  return runJob({ kind: 'grade', sk: null, c, E: el.E, N, z: el.z, snow: snowJob(s), showWater: false, showCloud: false, liveShade: false, showGrades: false, scenic: true, photoPx: P, cliffs: SHOW_CLIFFS, photoOnly: true }, ac?.signal, false, !!el.own);
 }
 // The elevation under an imagery tile, N×N: the terrain tile itself (256) or its four next-zoom tiles (512) to zoom
 // 15; past that (the terrain tiles stop at 15) its part of the zoom-15 tile, bilinear.
