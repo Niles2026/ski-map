@@ -819,7 +819,7 @@ function stationFix() {
       }
       f.lite = null;
     }
-    COVER.clear(); TCACHE?.clear?.(); refreshTiles(); setTimeout(() => { bestRun(); colorRuns(); }, 3000);
+    COVER.clear(); COV_VER++; TCACHE?.clear?.(); refreshTiles(); setTimeout(() => { bestRun(); colorRuns(); window.rankRefresh?.(); }, 3000);
   }, 1500);
 }
 // A replay's snow depth: NOAA's SNODAS for that day (the same snow analysis as the live layer; tools/snodas.mjs saves
@@ -899,11 +899,11 @@ function coverOf(r) { // the run's cover now, or null while it loads (asks for i
   })), Promise.all(S.map((s) => exposureAt(s.lat, s.lon).catch(() => 0)))]).then(([D, X]) => {
     if (D.some((d) => d == null)) { COVER.set(r, { none: true, at: Date.now() }); return; } // no NOAA data there: no judgment (asked again in 10 min, not on every re-pick)
     COVER.set(r, { ...coverStats(D, needOf(r, D.length)), X });
-    clearTimeout(coverT); coverT = setTimeout(() => { bestRun(); rcDone = null; colorRuns(); }, 400); // (re-pick, and recolour the runs, once a batch is in)
+    clearTimeout(coverT); coverT = setTimeout(() => { bestRun(); rcDone = null; colorRuns(); COV_VER++; clearTimeout(rankCovT); rankCovT = setTimeout(() => window.rankRefresh?.(), 2500); }, 400); // (re-pick, and recolour the runs, once a batch is in; the grid a little later, once the batches settle)
   }, () => COVER.set(r, { none: true, at: Date.now() }));
   return null;
 }
-let coverT = 0;
+let coverT = 0, rankCovT = 0;
 // Exposure of a place: its ground (terrain tiles, zoom 12) above the mean of 16 points around it, 8 at 400 m and 8 at
 // 1 km; 30 m or less above counts as sheltered (0), 90 m or more as a ridgetop (1), blended between.
 async function exposureAt(lat, lon) {
@@ -959,6 +959,83 @@ function coverOn(r, iso, s) {
 // How much the cover lets you ski it: fully covered 1; under half covered falls fast toward 0.
 const coverFactor = (c) => (!c ? 1 : c.cov >= 0.9 ? 1 : c.cov >= 0.5 ? 0.45 + 0.55 * (c.cov - 0.5) / 0.4 : 0.45 * (c.cov / 0.5) ** 2);
 
+// A generic cliff face, for the aerial photo's steep ground: a summer photo taken from straight above has next to
+// nothing of a 50°+ face to show, and laying it on the terrain smears what it has down the fall line. Painted from
+// noise in ground metres (the same at every zoom and across tiles), fine down to the pixel, by height: bushy low down
+// (alder and fir clumps, most on the ledges; gone by ~1,600 m), bare rock above (grey andesite, browner and darker
+// patches, cracks), rime plastered on the high faces from ~1,650 m (more on the windward west and south-west faces;
+// near all of it from ~2,700 m). The strata as ledges along the contours; water streaks and gullies down the fall line.
+// Into CLF (0-1 RGB). (ux, uy: the downslope direction, east and north; lit: the relief's light, 0.5 flat.)
+const CLF = new Float64Array(3);
+function cliffHash(x, y) { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; }
+function cliffNoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y), u = x - xi, v = y - yi, su = u * u * (3 - 2 * u), sv = v * v * (3 - 2 * v);
+  const a = cliffHash(xi, yi), b = cliffHash(xi + 1, yi), c = cliffHash(xi, yi + 1), d = cliffHash(xi + 1, yi + 1);
+  return a + (b - a) * su + (c - a) * sv + (a - b - c + d) * su * sv;
+}
+// Octaves from s0 metres down to the pixel (pm metres): ~0-1 about 0.5. (Finer than the pixel would only flicker.)
+function cliffFbm(x, y, s0, pm) { let s = s0, amp = 0.5, t = 0, w = 0, i = 0; while (s >= pm * 0.7 && i < 8) { t += amp * cliffNoise(x / s + i * 17.3, y / s - i * 9.1); w += amp; s *= 0.5; amp *= 0.55; i++; } return w ? t / w : 0.5; }
+// Streaks down the fall line: noise stretched 6× along it, from the two of four fixed directions either side of it
+// (fixed, so neighbouring pixels and tiles agree).
+function cliffStreak(x, y, ux, uy, pm) {
+  const f = (((Math.atan2(uy, ux) % Math.PI) + Math.PI) % Math.PI) / (Math.PI / 4), i0 = Math.floor(f) % 4, t = f - Math.floor(f);
+  let v = 0;
+  for (let n = 0; n < 2; n++) {
+    const w = n ? t : 1 - t; if (w < 0.02) continue;
+    const a = ((i0 + n) % 4) * Math.PI / 4, ca = Math.cos(a), sa = Math.sin(a), al = x * ca + y * sa, ac = y * ca - x * sa;
+    let s = 8, amp = 0.5, tt = 0, ww = 0, i = 0; while (s >= pm * 0.7 && i < 5) { tt += amp * cliffNoise(ac / s + i * 5.7, al / (6 * s) - i * 3.3); ww += amp; s *= 0.5; amp *= 0.6; i++; }
+    v += w * (ww ? tt / ww : 0.5);
+  }
+  return v;
+}
+// How much of a pixel is cliff, by its slope - lower bars zoomed out, where a pixel averages more ground (z: the
+// elevation grid's zoom).
+function cliffW(sl, z) { const a = z >= 14 ? 45 : z === 13 ? 41 : z === 12 ? 36 : 32; return sstep(a, a + 9, sl); }
+// A tile's pixels in ground metres (Mercator about the middle of Washington, scaled to the ground there) and the pixel's size.
+function cliffGrid(c, N) {
+  const n = 2 ** c.z, K = 0.68, X0 = -1.347e7, Y0 = 5.99e6, WX = new Float64Array(N), WY = new Float64Array(N);
+  for (let k = 0; k < N; k++) WX[k] = (((c.x + (k + 0.5) / N) / n - 0.5) * WORLD - X0) * K;
+  for (let r = 0; r < N; r++) WY[r] = ((0.5 - (c.y + (r + 0.5) / N) / n) * WORLD - Y0) * K;
+  return { WX, WY, PM: WORLD / (N * n) * K };
+}
+function cliffAt(wx, wy, e, ux, uy, lit, pm) {
+  const det = cliffFbm(wx, wy, 24, pm), tone = cliffNoise(wx / 90 + 3.1, wy / 90 - 7.7), str = cliffStreak(wx, wy, ux, uy, pm);
+  const warp = cliffNoise(wx / 35, wy / 35) * 4, ledge = sstep(0.6, 0.74, 0.55 * cliffNoise((e + warp) / 9, 41.5) + 0.45 * cliffNoise((e + warp) / 2.5, 77.1));
+  const crack = pm < 3 ? 1 - sstep(0, 0.045, Math.abs(cliffNoise(wx / 6 + 1.3, wy / 6 + 2.9) - 0.5)) : 0;
+  const shade = 0.45 + 1.1 * lit;
+  // rock
+  const kb = sstep(0.55, 0.8, tone), kd = 1 - sstep(0.18, 0.42, tone);
+  let v = (0.55 + 0.9 * (det - 0.5)) / 0.55; v *= 0.72 + 0.5 * str; v *= 1 - 0.5 * crack; v *= 1 + 0.18 * ledge; v *= shade;
+  let R = (0.46 + 0.03 * kb - 0.19 * kd) * v, G = (0.45 - 0.05 * kb - 0.18 * kd) * v, B = (0.43 - 0.11 * kb - 0.15 * kd) * v;
+  // brush and trees on the ledges and in clumps, low down; a little heather and lichen higher
+  const bush = 1 - sstep(1000, 1600, e), mid = (1 - bush) * (1 - sstep(1700, 2100, e));
+  const veg = Math.min(1, bush * Math.min(1, sstep(0.5, 0.62, cliffFbm(wx + 311, wy - 217, 10, pm)) + 0.9 * ledge) + mid * 0.35 * ledge);
+  if (veg > 0) { const g = (0.75 + 0.5 * det) * (0.6 + 0.8 * lit); R += (0.12 * g - R) * veg; G += (0.17 * g - G) * veg; B += (0.09 * g - B) * veg; }
+  // rime: streaks, ledges and knobs, more on the windward faces; the highest near all of it
+  const wf = 0.5 + 0.5 * Math.max(0, -0.906 * ux - 0.423 * uy);
+  const rime = Math.max(Math.min(1, sstep(1650, 2300, e) * wf * (sstep(0.52, 0.68, str) + ledge + 0.5 * sstep(0.55, 0.7, det))), 0.9 * sstep(2700, 3700, e));
+  if (rime > 0) { const g = (0.92 + 0.16 * det) * (0.5 + 0.9 * lit); R += (0.86 * g - R) * rime; G += (0.89 * g - G) * rime; B += (0.94 * g - B) * rime; }
+  CLF[0] = clamp(R, 0, 1); CLF[1] = clamp(G, 0, 1); CLF[2] = clamp(B, 0, 1);
+}
+// The aerial imagery layer's tile (naip://): the photo with its cliffs painted over.
+function photoCore(job) {
+  const { c, E, N, z, photoPx: px } = job, ex = 1.4; let CG = null;
+  for (let r = 0; r < N; r++) {
+    const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z), rm = Math.max(0, r - 1), rp = Math.min(N - 1, r + 1);
+    for (let k = 0; k < N; k++) {
+      const o = (r * N + k) * 4; if (!px[o + 3]) continue;
+      const km = Math.max(0, k - 1), kp = Math.min(N - 1, k + 1);
+      const gx = (E[r * N + kp] - E[r * N + km]) / ((kp - km) * cell), gy = (E[rp * N + k] - E[rm * N + k]) / ((rp - rm) * cell), gl = Math.hypot(gx, gy);
+      const cw = cliffW(Math.atan(gl) / D2R, z); if (cw <= 0) continue;
+      const nl = Math.hypot(gx * ex, gy * ex, 1), lit = clamp(0.5 + ((-gx * ex * SUN[0] + gy * ex * SUN[1] + 1) / nl - SUN[2]) * 2.4, 0, 1);
+      CG ??= cliffGrid(c, N); cliffAt(CG.WX[k], CG.WY[r], E[r * N + k], -gx / gl, gy / gl, lit, CG.PM);
+      px[o] += (CLF[0] * 255 - px[o]) * cw; px[o + 1] += (CLF[1] * 255 - px[o + 1]) * cw; px[o + 2] += (CLF[2] * 255 - px[o + 2]) * cw;
+    }
+  }
+  return px;
+}
+function photoType(px) { for (let i = 3; i < px.length; i += 4) if (px[i] < 255) return 'png'; return 'jpeg'; }
+
 // The per-pixel work (relief, skiable snow, grades, water) as one self-contained function, run in a pool of workers so
 // panning and zooming stay smooth; if workers aren't available it runs here.
 function paintCore(job) {
@@ -993,6 +1070,7 @@ function paintCore(job) {
   // The forecast weights: each column's longitude once, and only the spots near enough to this tile to count.
   const LON = new Float64Array(N); for (let k = 0; k < N; k++) LON[k] = tile2lon(c.x + (k + 0.5) / N, c.z);
   const SP = spotsNear(c), showCloud = !!(job.showCloud && INC), showGrades = !!(Q && job.showGrades);
+  let CG = null; // (the cliffs' ground metres, made at the first cliff pixel)
   for (let r = 0; r < N; r++) {
     const lat = tile2lat(c.y + (r + 0.5) / N, c.z), cell = WORLD * Math.cos(lat * D2R) / (N * 2 ** c.z);
     const rm = Math.max(0, r - 1), rp = Math.min(N - 1, r + 1);
@@ -1025,9 +1103,13 @@ function paintCore(job) {
         // canopy is the photo's darkest ground), frosted a little toward blue-grey, with the snow between them. Steep
         // rock that sheds its snow stays the photo's.
         if (P && P[o + 3]) {
-          const pr = P[o] / 255, pg = P[o + 1] / 255, pb = P[o + 2] / 255, lum = 0.3 * pr + 0.59 * pg + 0.11 * pb;
+          let pr = P[o] / 255, pg = P[o + 1] / 255, pb = P[o + 2] / 255;
+          // (its cliffs painted over: cliffAt)
+          const cw = cliffW(slS, z);
+          if (cw > 0) { const gl = Math.hypot(gx, gy); CG ??= cliffGrid(c, N); cliffAt(CG.WX[k], CG.WY[r], e, -gx / gl, gy / gl, lit, CG.PM); pr += (CLF[0] - pr) * cw; pg += (CLF[1] - pg) * cw; pb += (CLF[2] - pb) * cw; }
+          const lum = 0.3 * pr + 0.59 * pg + 0.11 * pb;
           const dp = snow ? depthAt(r, k, e) : null, s = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 3, dp)) * (1 - sstep(42, 56, slS));
-          if (s <= 0) { px[o] = P[o]; px[o + 1] = P[o + 1]; px[o + 2] = P[o + 2]; px[o + 3] = 255; continue; }
+          if (s <= 0) { px[o] = pr * 255; px[o + 1] = pg * 255; px[o + 2] = pb * 255; px[o + 3] = 255; continue; }
           const w = 0.34 + 0.74 * cont, sr = 0.87 * w, sg = 0.91 * w, sb = 0.98 * w;
           const pine = (1 - sstep(0.14, 0.36, lum)) * 0.85, fr = pr * 0.7 + 0.16 * sr, fg = pg * 0.7 + 0.16 * sg, fb = pb * 0.78 + 0.2 * sb;
           const nr = sr + (fr - sr) * pine, ng = sg + (fg - sg) * pine, nb = sb + (fb - sb) * pine;
@@ -1240,11 +1322,11 @@ try {
     `const clamp = ${clamp.toString()}; const sstep = ${sstep.toString()}; const tile2lat = ${tile2lat.toString()}; const tile2lon = ${tile2lon.toString()};`,
     `const loadFactor = ${SkiModel.loadFactor.toString()};`,
     `const WT_P = new Int32Array(${4 + SPOTS.length}), WT_W = new Float64Array(${4 + SPOTS.length}), WT_SI = new Int32Array(${SPOTS.length}), WT_S = new Float64Array(${SPOTS.length}), SKYV = new Float64Array(2), LOADV = new Float64Array(2); let WT_N = 0;`,
-    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
+    gridW.toString(), gridFade.toString(), gradeAt.toString(), loadAt.toString(), skyAt.toString(), spotsNear.toString(), gridWT.toString(), skyAtT.toString(), loadAtT.toString(), gradeAtT.toString(), 'const CLF = new Float64Array(3);', cliffHash.toString(), cliffNoise.toString(), cliffFbm.toString(), cliffStreak.toString(), cliffW.toString(), cliffGrid.toString(), cliffAt.toString(), photoCore.toString(), photoType.toString(), paintCore.toString(), cloudCore.toString(), slopeCore.toString(), ringHas.toString(), avyCore.toString(), loadCore.toString(), encode.toString(),
     `onmessage = async (m) => { const d = m.data; if (d.state) { STS.set(d.key, d.state); if (STS.size > 8) STS.delete(STS.keys().next().value); return; }
        const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; WINDU = s.WINDU; WINDV = s.WINDV; }
-       const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : paintCore(j);
-       const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
+       const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : j.kind === 'photo' ? photoCore(j) : paintCore(j);
+       const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : j.kind === 'photo' ? photoType(px) : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
   ].join('\n');
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
@@ -1288,9 +1370,9 @@ function runJob(job, signal, bg = false, own = false) {
   if (!POOL.length) { // no workers: here, with the job's day as the page's state for the moment
     const keep = [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV], S = [...DS.values()].find((x) => x.key === job.sk);
     if (S) ({ Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV } = S);
-    const px = job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : job.kind === 'cloud' ? cloudCore(job) : job.kind === 'load' ? loadCore(job) : paintCore(job);
+    const px = job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : job.kind === 'cloud' ? cloudCore(job) : job.kind === 'load' ? loadCore(job) : job.kind === 'photo' ? photoCore(job) : paintCore(job);
     [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV] = keep;
-    return encode(px, job.N, job.kind === 'grade' ? 'jpeg' : 'png');
+    return encode(px, job.N, job.kind === 'grade' ? 'jpeg' : job.kind === 'photo' ? photoType(px) : 'png');
   }
   return new Promise((resolve, reject) => { QUEUE.push({ seq: ++jobSeq, job, signal, bg, resolve, reject, own }); pump(); });
 }
@@ -1370,7 +1452,29 @@ const naipURL = (x, y, z, size = 256) => `${NAIP}?bbox=${merc(x, y, z).join(',')
 const naipBlank = (src) => { const t = new OffscreenCanvas(16, 16), g = t.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0, 16, 16); const d = g.getImageData(0, 0, 16, 16).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]; return s / (256 * 3) < 6; };
 let naipClear = null; // (a clear tile, made once)
 const naipNone = async () => (naipClear ??= await (await new OffscreenCanvas(1, 1).convertToBlob({ type: 'image/png' })).arrayBuffer()).slice(0);
-maplibregl.addProtocol('naip', (p, ac) => naipData(tileOf(p.url, 'naip'), ac));
+// From zoom 12 its cliffs are painted over (photoCore: the photo has nothing of a steep face to show) - by the workers,
+// from the tile's own elevation; kept with the painted tiles.
+maplibregl.addProtocol('naip', (p, ac) => { const c = tileOf(p.url, 'naip'); return c.z < 12 ? naipData(c, ac) : cachedData(p.url, () => naipTile(c, ac)); });
+async function naipTile(c, ac) {
+  const [P, el] = await Promise.all([photoPixels(c, 256, c.z, ac), naipElev(c).catch(() => null)]); gone(ac);
+  if (!P) return naipNone();
+  if (!el) return (await naipData(c, ac)).data;
+  return runJob({ kind: 'photo', c, E: el.E, N: 256, z: el.z, photoPx: P }, ac?.signal, false, !!el.own);
+}
+// The elevation under an imagery tile, 256×256: the terrain tile itself to zoom 15; past that (the terrain tiles stop
+// at 15) its part of the zoom-15 tile, bilinear.
+async function naipElev(c) {
+  if (c.z <= 15) return { E: await terrarium(c.z, c.x, c.y), z: c.z };
+  const d = c.z - 15, f = 2 ** d, T = await terrarium(15, c.x >> d, c.y >> d), ox = (c.x % f) * 256 / f, oy = (c.y % f) * 256 / f, E = new Float32Array(65536);
+  for (let r = 0; r < 256; r++) {
+    const y = clamp(oy + (r + 0.5) / f - 0.5, 0, 255), y0 = Math.min(254, Math.floor(y)), v = y - y0;
+    for (let k = 0; k < 256; k++) {
+      const x = clamp(ox + (k + 0.5) / f - 0.5, 0, 255), x0 = Math.min(254, Math.floor(x)), u = x - x0, i = y0 * 256 + x0;
+      E[r * 256 + k] = (T[i] * (1 - u) + T[i + 1] * u) * (1 - v) + (T[i + 256] * (1 - u) + T[i + 257] * u) * v;
+    }
+  }
+  return { E, z: 15, own: true };
+}
 // A NAIP tile's bytes ({ data }): saved first, else fetched and kept; a clear PNG where there's no imagery.
 async function naipData(c, ac) {
   const keep = (rel, b) => window.__TAURI__?.core?.invoke('save_data', b, { headers: { 'x-path': rel, 'x-pulled': '1' } }).catch(() => {});
@@ -1392,8 +1496,8 @@ async function naipData(c, ac) {
 // there's no imagery. null if none of it has any.
 async function photoPixels(c, N, z, ac) {
   const parts = z > c.z ? [[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) => [{ z, x: 2 * c.x + i, y: 2 * c.y + j }, i * 256, j * 256]) : [[c, 0, 0]];
-  const cv = new OffscreenCanvas(N, N), g = cv.getContext('2d', { willReadFrequently: true }); let any = false;
-  await Promise.all(parts.map(async ([t, ox, oy]) => { try { const d = (await naipData(t, ac)).data; if (d.byteLength < 200) return; const bmp = await createImageBitmap(new Blob([d])); g.drawImage(bmp, ox, oy, 256, 256); bmp.close(); any = true; } catch (e) { if (e.name === 'AbortError') throw e; } }));
+  const cv = new OffscreenCanvas(N, N), g = cv.getContext('2d', { willReadFrequently: true }), S = parts.length > 1 ? N / 2 : N; let any = false;
+  await Promise.all(parts.map(async ([t, ox, oy]) => { try { const d = (await naipData(t, ac)).data; if (d.byteLength < 200) return; const bmp = await createImageBitmap(new Blob([d])); g.drawImage(bmp, ox * S / 256, oy * S / 256, S, S); bmp.close(); any = true; } catch (e) { if (e.name === 'AbortError') throw e; } }));
   return any ? g.getImageData(0, 0, N, N).data : null;
 }
 maplibregl.addProtocol('dem', async (p, ac) => {
@@ -2846,7 +2950,7 @@ const cellOf = (R, iso, m = rankM) => { const s = R.s[iso]; return s ? RANK_M[m]
 const rankRows = () => { const key = (R) => (rankSort ? cellOf(R, rankSort)?.v ?? -1e9 : R.best); const all = rankSort || rankM === 'score' ? [...RANK.rows].sort((a, b) => key(b) - key(a)) : RANK.rows; return rankAllRows ? all : all.slice(0, 40); };
 async function rankAll() {
   if (!FORCING || rankBusy) return; rankBusy = true;
-  const rows = new Map(), g0 = GEN;
+  const rows = new Map(), g0 = GEN, cv0 = COV_VER;
   for (const iso of DAYS) {
     useDay(iso);
     for (const x of dayRuns(iso).all) {
@@ -2855,8 +2959,14 @@ async function rankAll() {
     }
     useDay(day); await new Promise((res) => setTimeout(res, 0)); // (the shown day back between days)
   }
-  RANK = { gen: g0, rows: [...rows.values()].sort((a, b) => b.best - a.best) }; rankBusy = false;
+  RANK = { gen: g0, cv: cv0, rows: [...rows.values()].sort((a, b) => b.best - a.best) }; rankBusy = false;
+  if (COV_VER !== cv0) setTimeout(() => window.rankRefresh(), 0); // (more cover came in while it scored)
 }
+// The grid is redone when the runs' snow cover changes too (it arrives a batch at a time after the grid first asks,
+// and the stations' correction redoes it): a run scored while its cover was loading counted as fully covered, and kept
+// that score (Circus Couloir 74 in the grid, 0 and bare on its card).
+let COV_VER = 0;
+const rankStale = () => RANK && (RANK.gen !== GEN || RANK.cv !== COV_VER);
 const qCol = (q) => (q >= Q_GOOD ? GOOD : q >= Q_FAIR ? OKC : BAD); // (a shown score: calQ)
 const snowQCol = (q) => (q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD); // (the snow grade alone, the model's own scale)
 function drawRank() {
@@ -2879,7 +2989,7 @@ function drawRank() {
 }
 async function openRank(v = !rankEl.classList.contains('on')) {
   rankEl.classList.toggle('on', v); stripBtns.rank?.classList.toggle('on', v); if (!v) return;
-  if (RANK?.gen !== GEN) { RANK = null; drawRank(); await rankAll(); }
+  if (!RANK || rankStale()) { const keep = RANK; if (!keep) drawRank(); await rankAll(); } // (a stale grid stays up while it's redone)
   drawRank();
 }
 rankEl.addEventListener('click', (e) => {
@@ -2897,7 +3007,7 @@ rankEl.addEventListener('contextmenu', (e) => { // right-click a measure: the se
   const mb = e.target.closest('button[data-m]'); if (!mb) return; e.preventDefault();
   const m = mb.dataset.m; rankM2 = rankM2 === m || m === rankM ? null : m; drawRank();
 });
-window.rankRefresh = () => { if (!rankEl.classList.contains('on')) return; if (RANK && RANK.gen !== GEN && !rankBusy) openRank(true); else drawRank(); };
+window.rankRefresh = () => { if (!rankEl.classList.contains('on')) return; if (rankStale() && !rankBusy) openRank(true); else drawRank(); };
 addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'k' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); openRank(); } });
 // ---------- Forecast confidence, for a day at a place (the shown best run's middle): how far out it is (skill falls
 // off with lead time), whether the models agree on the day's precipitation (NBM against GFS over the snow window, 2 PM
