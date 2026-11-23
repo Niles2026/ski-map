@@ -1869,19 +1869,19 @@ highp vec2 cFace(highp vec2 q, highp float fw) {
   for (int i = 0; i < 5; i++) { highp float k = smoothstep(fw * 1.5, fw * 4.0, s); if (k <= 0.0) break; t += a * k * (cN(vec2(q.x / s + float(i) * 3.17, q.y / (2.5 * s)), vec2(8192.0 / s, 65536.0)) - 0.5); w += a; s *= 0.5; a *= 0.6; }
   highp float str = clamp(t / max(w, 0.001) * 2.6, -1.0, 1.0);
   // Facets: noise stepped into a few flat shades with sharp, irregular edges (angular rock, lit and shaded planes, not a
-  // grid), ~32, ~8 and ~2 m, the edges softening as a pixel nears their size. (No crack lines: drawn from noise they
-  // read as worms.)
+  // grid), ~32, ~8, ~2 and ~0.5 m, each step's edge bevelled (lit on one side, shaded on the other), the edges
+  // softening as a pixel nears their size. (No crack lines: drawn from noise they read as worms.)
   highp float m = 1.0, sh = 0.0;
-  for (int L = 0; L < 3; L++) {
-    highp float sf = L == 0 ? 32.0 : L == 1 ? 8.0 : 2.0, kf = 1.0 - smoothstep(sf * 0.2, sf * 0.6, fw);
+  for (int L = 0; L < 4; L++) {
+    highp float sf = L == 0 ? 32.0 : L == 1 ? 8.0 : L == 2 ? 2.0 : 0.5, kf = 1.0 - smoothstep(sf * 0.35, sf * 0.9, fw);
     if (kf <= 0.0) continue;
     highp vec2 wq = q / sf + 0.7 * vec2(cN(q / (2.0 * sf) + 3.3 + float(L), vec2(4096.0 / sf, 65536.0)), cN(q / (2.0 * sf) - 7.1, vec2(4096.0 / sf, 65536.0)));
-    highp float x = cN(wq + float(L) * 11.7, vec2(8192.0 / sf, 65536.0)) * 4.0, fl = floor(x), ew = clamp(0.1 + 2.0 * fw / sf, 0.1, 0.5);
-    highp float facet = (fl + smoothstep(0.5 - ew, 0.5 + ew, x - fl)) / 4.0 - 0.5;
-    m *= 1.0 + kf * (L == 0 ? 0.55 : L == 1 ? 0.45 : 0.3) * facet;
+    highp float x = cN(wq + float(L) * 11.7, vec2(8192.0 / sf, 65536.0)) * 4.0, fl = floor(x), d = x - fl - 0.5, ew = clamp(0.08 + 2.0 * fw / sf, 0.08, 0.5);
+    highp float facet = (fl + smoothstep(-ew, ew, d)) / 4.0 - 0.5, bevel = (1.0 - smoothstep(0.0, ew * 2.5, abs(d))) * sign(d);
+    m *= 1.0 + kf * ((L == 0 ? 0.6 : L == 1 ? 0.55 : L == 2 ? 0.45 : 0.3) * facet + 0.16 * bevel);
     sh += kf * facet;
   }
-  m *= (1.0 + 0.3 * det) * (1.0 + 0.12 * str);
+  m *= (1.0 + 0.42 * det) * (1.0 + 0.15 * str);
   return vec2(m, smoothstep(0.1, 0.55, str * 0.4 + sh * 0.8 + det * 0.3));
 }
 highp vec3 cliffColor(highp vec3 c) {
@@ -1891,7 +1891,7 @@ highp vec3 cliffColor(highp vec3 c) {
   // mountain's 35-40° glacier flanks then turned to rock. And only where the picture is rock-toned: not bright, not
   // the blue of snow in shade - snow and ice keep the photo's own look.)
   highp float dem = u_cw.z * 32.0, a0 = dem <= 12.0 ? 1.0 : 0.87;
-  highp float lum = dot(c, vec3(0.3, 0.59, 0.11)), rocky = (1.0 - smoothstep(0.55, 0.72, lum)) * (1.0 - smoothstep(0.12, 0.24, c.b - c.r));
+  highp float lum = dot(c, vec3(0.3, 0.59, 0.11)), rocky = (1.0 - smoothstep(0.62, 0.8, lum)) * (1.0 - smoothstep(0.18, 0.32, c.b - c.r));
   highp float cw = smoothstep(a0, a0 * 1.45, gl) * rocky;
   if (cw <= 0.0) return c;
   highp vec3 p = vec3(v_cw.xy, v_cw.z / max(u_cx, 0.1));
@@ -1900,8 +1900,8 @@ highp vec3 cliffColor(highp vec3 c) {
   highp vec2 A = nw.y > 0.02 ? cFace(vec2(p.x, p.z), fw) : vec2(1.0, 0.0);
   highp vec2 B = nw.x > 0.02 ? cFace(vec2(p.y + 1000.0, p.z), fw) : vec2(1.0, 0.0);
   highp vec2 f = A * nw.y + B * nw.x;
-  // (the detail as light and shade on the picture's own colour, gentler than drawn: it matches the photo round it)
-  return clamp(c * (1.0 + (clamp(f.x, 0.55, 1.5) - 1.0) * 0.7 * cw), 0.0, 1.0);
+  // (the detail as light and shade on the picture's own colour)
+  return clamp(c * (1.0 + (clamp(f.x, 0.4, 1.75) - 1.0) * cw), 0.0, 1.0);
 }
 `;
 (() => {
