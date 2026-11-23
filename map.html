@@ -2545,7 +2545,7 @@ function dayRuns(iso) {
     const plan = dayFits(r, iso); if (!plan) continue;
     n++;
     const s = runScore(r, iso); if (!s) continue; // (a copy: scaled here for the trip)
-    s.q = calQ(s.q * tripFactor(r, plan, s));
+    s.q = showQ(s, s.q * tripFactor(r, plan, s));
     all.push({ r, plan, s });
   }
   return { n, all };
@@ -2564,6 +2564,17 @@ function calQ(q) {
   for (let i = 1; i < SCORE_K.length; i++) if (q <= SCORE_K[i][0]) { const [x0, y0] = SCORE_K[i - 1], [x1, y1] = SCORE_K[i]; return y0 + (y1 - y0) * (q - x0) / (x1 - x0); }
   return 1;
 }
+// That scale ranks a run against last December (mostly poor days), so a mediocre run on a poor day could rank near the
+// top (firm old snow in a whiteout showed 96). The shown score is also held under a ceiling set by the day's own
+// conditions, whatever the ranking: the snow grade alone (very poor 0.15 -> 0.59; firm, old snow ~0.33 -> 0.71; good
+// settled 0.7 -> 0.89; powder 1) times the visibility on the run (under ~1 km 0.7, clear by 5 km; in the trees it
+// matters a quarter as much). So firm old snow in poor visibility is POOR (~50), and a GOOD needs good snow you can see.
+function qCeil(s) {
+  const snow = clamp(s.snow ?? 1, 0, 1), vk = s.visKm ?? 20, tr = s.trees ?? 0;
+  const sc = 0.4 + 0.6 * Math.pow(snow, 0.6), vc = 1 - 0.3 * (1 - sstep(0.8, 5, vk)) * (1 - 0.75 * tr);
+  return sc * vc;
+}
+const showQ = (s, q) => Math.min(calQ(q), qCeil(s));
 // Bands on that scale (last December, every run-day: 26% good, 21% fair, 53% poor, a quarter of them bare).
 const Q_GOOD = 0.8, Q_FAIR = 0.6;
 const qBand = (q) => (q >= Q_GOOD ? 'GOOD' : q >= Q_FAIR ? 'FAIR' : 'POOR');
@@ -2644,7 +2655,7 @@ function colorRuns() {
   ROUTES.forEach((r, i) => {
     if (r.kind !== 'down') return;
     const s = RUN_COL === 'off' ? null : runScore(r, day);
-    const c = !s ? null : RUN_COL === 'score' ? qCol(calQ(s.q)) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : RUN_COL === 'avy' ? runAvyCol(r, s) : runSnowCol(r, s);
+    const c = !s ? null : RUN_COL === 'score' ? qCol(showQ(s, s.q)) : RUN_COL === 'vis' ? (s.visKm >= 5 ? GOOD : s.visKm >= 1.5 ? OKC : BAD) : RUN_COL === 'avy' ? runAvyCol(r, s) : runSnowCol(r, s);
     // (Only clear a colour that was set: removeFeatureState on a run with no state breaks MapLibre 4.7's render -
     // it throws in coalesceChanges on every frame, silently, and the map stays blank.)
     if (c) { if (rcLast.get(i) !== c) { map.setFeatureState({ source: 'routes', id: i }, { c }); rcLast.set(i, c); } rcSet.add(i); }
@@ -2963,7 +2974,7 @@ function showCard() {
   }
   if (SEL) {
     const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day), fit = r.acc != null && s ? dayFits(r, day) : null;
-    if (s) s.q = calQ(s.q * (fit ? tripFactor(r, fit, s) : 1)); // (as the grid and the day's best: a run that fits a day trip)
+    if (s) s.q = showQ(s, s.q * (fit ? tripFactor(r, fit, s) : 1)); // (as the grid and the day's best: a run that fits a day trip)
     const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
     const others = bestShown ? [bestShown, ...(bestShown.alts ?? [])].filter((x) => x.r !== r) : [];
     panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot) + altRows(others, bestShown && bestShown.r !== r ? ["DAY'S BEST", '2ND', '3RD'] : ['2ND', '3RD']);
