@@ -2714,9 +2714,13 @@ function bestRun() {
   colorRuns();
   if (!QDAY || !FORCING) { if (!SEL) panel.style.display = 'none'; return; }
   const { n, all } = dayRuns(day);
-  // Best first; within a point (0.01) the shorter day (tour + drive).
+  // Best first; within a point (0.01) the shorter day (tour + drive). On a beautiful day, when a lot of runs go (8 or
+  // more GOOD, or 4% of the day trips), get high: among the GOOD ones the higher top ranks first, up to 12 points from
+  // 1,500 m to 3,000 m (a 2,800 m line over a 1,600 m one scoring ~10 more). The scores shown stay as they are.
   const ease = (x) => x.plan.tour + x.plan.drive / 30;
-  all.sort((a, b) => (Math.abs(a.s.q - b.s.q) > 0.01 ? b.s.q - a.s.q : ease(a) - ease(b)));
+  const goodN = all.filter((x) => x.s.q >= Q_GOOD).length, high = goodN >= Math.max(8, 0.04 * n);
+  const key = (x) => x.s.q + (high && x.s.q >= Q_GOOD ? 0.12 * sstep(1500, 3000, x.r.zt) : 0);
+  all.sort((a, b) => (Math.abs(key(a) - key(b)) > 0.01 ? key(b) - key(a) : ease(a) - ease(b)));
   // The 2nd and 3rd choices: other lines (another name, starting 2 km or more from the ones above, so not a variant).
   const top = [];
   for (const x of all) {
