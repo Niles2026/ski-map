@@ -1896,7 +1896,11 @@ const map = new maplibregl.Map({
   },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true, showZoom: false }), 'top-right'); // (the compass only: zoom by wheel, pinch or + / −)
-map.addControl(new maplibregl.AttributionControl({ compact: true, customAttribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Avalanche NWAC · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Lights NASA Black Marble, streets Esri · Routing OSRM' }), 'bottom-right');
+const ATTRIB = new maplibregl.AttributionControl({ compact: true, customAttribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Avalanche NWAC · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Lights NASA Black Marble, streets Esri · Routing OSRM' });
+map.addControl(ATTRIB, 'bottom-right');
+// (MapLibre opens the compact sources box when the map starts, until the first drag: it starts shut instead; ⓘ opens it.)
+const shutAttrib = () => ATTRIB._container?.classList.remove('maplibregl-compact-show'); // (what MapLibre's own first drag does)
+shutAttrib(); map.once('load', shutAttrib); map.once('idle', shutAttrib);
 const TERRAIN = { source: 'dem', exaggeration: 1.4 };
 // Height exaggeration by zoom: 1.4× for the statewide view (the range reads as mountains), easing to true scale
 // close in (at 1.4× a peak like Little Tahoma turned into a needle). Applied when the view settles.
