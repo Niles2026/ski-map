@@ -925,13 +925,23 @@ function paintCore(job) {
       if (job.scenic) {
         const slS = Math.atan(Math.hypot(gx, gy)) / D2R, cont = lit * lit * (3 - 2 * lit);
         R = 0.05 + 0.30 * cont; Gc = 0.058 + 0.32 * cont; B = 0.075 + 0.37 * cont;
-        // (Snow at any depth, from half an inch: a dusting shows too. With the aerial photo under the tile (job.photo),
-        // the timber is the photo's, so snow isn't thinned below treeline, and everything that isn't snow is left clear
-        // for the photo - the summer image shows only below the snow line.)
-        const dp = snow ? depthAt(r, k, e) : null, cover = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 4, dp)) * (1 - sstep(40, 54, slS)) * (job.photo ? 1 : 0.3 + 0.7 * sstep(1350, 1900, e)); // (below treeline the timber hides most of it)
+        // (Snow at any depth, from half an inch: a dusting shows too.)
+        const o = (r * N + k) * 4, P = job.P;
+        // With the aerial photo (job.P, this tile's pixels): the summer photo only where there's no snow. Where there
+        // is, the snow, lit by the relief - and in the timber, snowy pines: the photo's dark tree crowns kept (the
+        // canopy is the photo's darkest ground), frosted a little toward blue-grey, with the snow between them. Steep
+        // rock that sheds its snow stays the photo's.
+        if (P && P[o + 3]) {
+          const pr = P[o] / 255, pg = P[o + 1] / 255, pb = P[o + 2] / 255, lum = 0.3 * pr + 0.59 * pg + 0.11 * pb;
+          const dp = snow ? depthAt(r, k, e) : null, s = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 3, dp)) * (1 - sstep(42, 56, slS));
+          if (s <= 0) { px[o] = P[o]; px[o + 1] = P[o + 1]; px[o + 2] = P[o + 2]; px[o + 3] = 255; continue; }
+          const w = 0.34 + 0.74 * cont, sr = 0.87 * w, sg = 0.91 * w, sb = 0.98 * w;
+          const pine = (1 - sstep(0.14, 0.36, lum)) * 0.85, fr = pr * 0.7 + 0.16 * sr, fg = pg * 0.7 + 0.16 * sg, fb = pb * 0.78 + 0.2 * sb;
+          const nr = sr + (fr - sr) * pine, ng = sg + (fg - sg) * pine, nb = sb + (fb - sb) * pine;
+          px[o] = (pr + (nr - pr) * s) * 255; px[o + 1] = (pg + (ng - pg) * s) * 255; px[o + 2] = (pb + (nb - pb) * s) * 255; px[o + 3] = 255; continue;
+        }
+        const dp = snow ? depthAt(r, k, e) : null, cover = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 4, dp)) * (1 - sstep(40, 54, slS)) * (0.3 + 0.7 * sstep(1350, 1900, e)); // (below treeline the timber hides most of it)
         if (cover > 0) { const w = 0.34 + 0.74 * cont; R += (0.87 * w - R) * cover; Gc += (0.91 * w - Gc) * cover; B += (0.98 * w - B) * cover; }
-        const o = (r * N + k) * 4;
-        if (job.photo) { px[o] = 0.87 * (0.34 + 0.74 * cont) * 255; px[o + 1] = 0.91 * (0.34 + 0.74 * cont) * 255; px[o + 2] = 0.98 * (0.34 + 0.74 * cont) * 255; px[o + 3] = 255 * cover; continue; }
         if (showWater) { const k2 = Math.min(N - 1, k + 2), r2 = Math.min(N - 1, r + 2), k0 = Math.max(0, k - 2), r0 = Math.max(0, r - 2); if (e <= 0.5 || (E[r * N + k2] === e && E[r * N + k0] === e && E[r2 * N + k] === e && E[r0 * N + k] === e)) { R = 0.04; Gc = 0.06; B = 0.09; } }
         px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255; continue;
       }
@@ -1141,7 +1151,7 @@ try {
     `onmessage = async (m) => { const d = m.data; if (d.state) { STS.set(d.key, d.state); if (STS.size > 8) STS.delete(STS.keys().next().value); return; }
        const j = d.job, s = j.sk && STS.get(j.sk); if (s) { QDAY = s.Q; NEW24 = s.N24; STORM = s.ST; INC = s.IC; SHD = s.SH; HAS = s.HAS; MOV = s.MOV; WDIR = s.WDIR; MSPD = s.MSPD; WINDU = s.WINDU; WINDV = s.WINDV; }
        const px = j.kind === 'slope' ? slopeCore(j) : j.kind === 'avy' ? avyCore(j) : j.kind === 'cloud' ? cloudCore(j) : j.kind === 'load' ? loadCore(j) : paintCore(j);
-       const buf = await encode(px, j.N, j.kind === 'grade' ? (j.photo ? 'webp' : 'jpeg') : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
+       const buf = await encode(px, j.N, j.kind === 'grade' ? 'jpeg' : 'png'); postMessage({ id: d.id, buf }, [buf]); };`,
   ].join('\n');
   const url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
   const n = Math.max(2, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
@@ -1175,6 +1185,7 @@ function pump() {
     // A grid built for this job alone is moved to the worker, not copied (megabytes a tile otherwise serialised here);
     // only when it is the whole of its buffer and not moved already.
     const E = q.own && q.job.E, xfer = E && E.byteLength > 0 && E.byteOffset === 0 && E.buffer.byteLength === E.byteLength ? [E.buffer] : [];
+    if (q.job.P) xfer.push(q.job.P.buffer); // (the photo's pixels, read for this job alone)
     w.busy = true; pending.set(q.seq, q.resolve); w.postMessage({ id: q.seq, job: q.job }, xfer);
   }
 }
@@ -1186,7 +1197,7 @@ function runJob(job, signal, bg = false, own = false) {
     if (S) ({ Q: QDAY, N24: NEW24, ST: STORM, IC: INC, SH: SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV } = S);
     const px = job.kind === 'slope' ? slopeCore(job) : job.kind === 'avy' ? avyCore(job) : job.kind === 'cloud' ? cloudCore(job) : job.kind === 'load' ? loadCore(job) : paintCore(job);
     [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, HAS, WINDU, WINDV] = keep;
-    return encode(px, job.N, job.kind === 'grade' ? (job.photo ? 'webp' : 'jpeg') : 'png'); // (webp: the photo-scenic tile is clear where there's no snow)
+    return encode(px, job.N, job.kind === 'grade' ? 'jpeg' : 'png');
   }
   return new Promise((resolve, reject) => { QUEUE.push({ seq: ++jobSeq, job, signal, bg, resolve, reject, own }); pump(); });
 }
@@ -1201,7 +1212,7 @@ function cachedData(url, make) {
 }
 const urlDay = (url) => url.match(/[?&]d=([\d-]+)/)?.[1] ?? day;
 // Paint a graded tile (image bytes).
-function paint(c, E, N, z, snowArea, signal, iso = day, bg = false) {
+function paint(c, E, N, z, snowArea, signal, iso = day, bg = false, P = null) {
   let snow = null;
   if (snowArea) {
     // (all paintCore reads of a fit is A and B, 64 floats each, the same arrays by reference, set once and never
@@ -1213,7 +1224,7 @@ function paint(c, E, N, z, snowArea, signal, iso = day, bg = false) {
     snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
   }
   // (elevation() merged a fresh grid for this tile when it went a zoom deeper; at its own zoom E is the shared decoded tile)
-  return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES, scenic: SCENIC, photo: SCENIC && SHOW_NAIP && c.z >= 11 }, signal, bg, z > c.z);
+  return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES, scenic: SCENIC, P }, signal, bg, z > c.z);
 }
 const tileOf = (url, scheme) => { const [z, x, y] = url.slice(scheme.length + 3).split(/[?.]/)[0].split('/').map(Number); return { z, x, y }; };
 const gone = (ac) => { if (ac?.signal?.aborted) throw new DOMException('aborted', 'AbortError'); };
@@ -1266,8 +1277,10 @@ const naipURL = (x, y, z, size = 256) => `${NAIP}?bbox=${merc(x, y, z).join(',')
 const naipBlank = (src) => { const t = new OffscreenCanvas(16, 16), g = t.getContext('2d', { willReadFrequently: true }); g.drawImage(src, 0, 0, 16, 16); const d = g.getImageData(0, 0, 16, 16).data; let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] + d[i + 1] + d[i + 2]; return s / (256 * 3) < 6; };
 let naipClear = null; // (a clear tile, made once)
 const naipNone = async () => (naipClear ??= await (await new OffscreenCanvas(1, 1).convertToBlob({ type: 'image/png' })).arrayBuffer()).slice(0);
-maplibregl.addProtocol('naip', async (p, ac) => {
-  const c = tileOf(p.url, 'naip'), keep = (rel, b) => window.__TAURI__?.core?.invoke('save_data', b, { headers: { 'x-path': rel, 'x-pulled': '1' } }).catch(() => {});
+maplibregl.addProtocol('naip', (p, ac) => naipData(tileOf(p.url, 'naip'), ac));
+// A NAIP tile's bytes ({ data }): saved first, else fetched and kept; a clear PNG where there's no imagery.
+async function naipData(c, ac) {
+  const keep = (rel, b) => window.__TAURI__?.core?.invoke('save_data', b, { headers: { 'x-path': rel, 'x-pulled': '1' } }).catch(() => {});
   if (window.__TAURI__) {
     try { const r = await fetch(`${LOCAL_LIDAR}/naip/${c.z}/${c.x}/${c.y}.jpg`); if (r.ok) return { data: await r.arrayBuffer() }; } catch { /* not saved */ }
     try { const n = await fetch(`${LOCAL_LIDAR}/naip/${c.z}/${c.x}/${c.y}.none`); if (n.ok) return { data: await naipNone() }; } catch { /* not marked */ }
@@ -1280,7 +1293,16 @@ maplibregl.addProtocol('naip', async (p, ac) => {
   if (blank) { keep(`naip/${c.z}/${c.x}/${c.y}.none`, new Uint8Array(0)); return { data: await naipNone() }; }
   keep(`naip/${c.z}/${c.x}/${c.y}.jpg`, new Uint8Array(b.slice(0)));
   return { data: b };
-});
+}
+// The photo's pixels for a painted tile (Scenic with the imagery: paintCore puts the snow on it): the NAIP tiles at the
+// tile's elevation zoom z laid out N×N - the tile itself, or its four children when z is one more - with alpha 0 where
+// there's no imagery. null if none of it has any.
+async function photoPixels(c, N, z, ac) {
+  const parts = z > c.z ? [[0, 0], [1, 0], [0, 1], [1, 1]].map(([i, j]) => [{ z, x: 2 * c.x + i, y: 2 * c.y + j }, i * 256, j * 256]) : [[c, 0, 0]];
+  const cv = new OffscreenCanvas(N, N), g = cv.getContext('2d', { willReadFrequently: true }); let any = false;
+  await Promise.all(parts.map(async ([t, ox, oy]) => { try { const d = (await naipData(t, ac)).data; if (d.byteLength < 200) return; const bmp = await createImageBitmap(new Blob([d])); g.drawImage(bmp, ox, oy, 256, 256); bmp.close(); any = true; } catch (e) { if (e.name === 'AbortError') throw e; } }));
+  return any ? g.getImageData(0, 0, N, N).data : null;
+}
 maplibregl.addProtocol('dem', async (p, ac) => {
   const c = tileOf(p.url, 'dem');
   let local = null;
@@ -1310,7 +1332,8 @@ maplibregl.addProtocol('dem', async (p, ac) => {
 async function skiTile(c, iso, ac, bg = false) {
   const { E, N, z } = await elevation(c); gone(ac);
   const s = SHOW_SNOW ? await Promise.race([snowFor(c), sleep(1500).then(() => null)]) : null; gone(ac);
-  return paint(c, E, N, z, s, ac?.signal, iso, bg);
+  const P = SCENIC && SHOW_NAIP && c.z >= 11 ? await photoPixels(c, N, z, ac).catch((e) => { if (e.name === 'AbortError') throw e; return null; }) : null; gone(ac);
+  return paint(c, E, N, z, s, ac?.signal, iso, bg, P);
 }
 maplibregl.addProtocol('ski', (p, ac) => cachedData(p.url, () => skiTile(tileOf(p.url, 'ski'), urlDay(p.url), ac)));
 // slope:// slope-angle shading. Close in (zoom 13 and up) from USGS 3DEP at full detail (1 m lidar where it's been
@@ -3740,13 +3763,11 @@ function photoShade() {
   map.setPaintProperty('cloud', 'raster-opacity', im ? 0.75 : 1);
 }
 map.on('load', photoShade);
-// In Scenic with the photo on, the photo goes under the painted tile (which is then clear except for the snow); else
-// over it, as before.
+// In Scenic with the photo on, the painted tiles carry the photo themselves (paintCore puts the snow and snowy pines
+// on it), so the imagery layer is hidden; else it's drawn over the painted terrain, as before.
 function photoOrder() {
-  if (!map.getLayer?.('naip')) return; const under = SCENIC && SHOW_NAIP;
-  map.moveLayer('naip', under ? 'ski' : 'shade');
-  // (under the tile, fully opaque: where the tile is clear only the photo is there; over it, faded in from zoom 11)
-  map.setPaintProperty('naip', 'raster-opacity', under ? 1 : ['interpolate', ['linear'], ['zoom'], 11, 0, 12, 0.85]);
+  if (!map.getLayer?.('naip')) return;
+  map.setLayoutProperty('naip', 'visibility', SHOW_NAIP && !SCENIC ? 'visible' : 'none');
 }
 map.on('load', photoOrder);
 const stripBtns = {};
