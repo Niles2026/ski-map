@@ -1085,13 +1085,14 @@ function photoCore(job) {
     }
   }
   if (!any) return px;
-  // (summed-area tables of the photo's red, green, blue and coverage)
-  const M = N + 1, SR = new Float64Array(M * M), SG = new Float64Array(M * M), SB = new Float64Array(M * M), SA = new Float64Array(M * M);
+  // (summed-area tables of the photo's red, green, blue, coverage, and its dark pixels - bare rock)
+  const M = N + 1, SR = new Float64Array(M * M), SG = new Float64Array(M * M), SB = new Float64Array(M * M), SA = new Float64Array(M * M), SD = new Float64Array(M * M);
   for (let r = 0; r < N; r++) {
-    let ar = 0, ag = 0, ab = 0, aa = 0;
+    let ar = 0, ag = 0, ab = 0, aa = 0, ad = 0;
     for (let k = 0; k < N; k++) {
       const o = (r * N + k) * 4, a = px[o + 3] ? 1 : 0; ar += px[o] * a; ag += px[o + 1] * a; ab += px[o + 2] * a; aa += a;
-      const q = (r + 1) * M + k + 1, p = r * M + k + 1; SR[q] = SR[p] + ar; SG[q] = SG[p] + ag; SB[q] = SB[p] + ab; SA[q] = SA[p] + aa;
+      ad += a && 0.3 * px[o] + 0.59 * px[o + 1] + 0.11 * px[o + 2] < 77 ? 1 : 0;
+      const q = (r + 1) * M + k + 1, p = r * M + k + 1; SR[q] = SR[p] + ar; SG[q] = SG[p] + ag; SB[q] = SB[p] + ab; SA[q] = SA[p] + aa; SD[q] = SD[p] + ad;
     }
   }
   const RB = 6 * N / 256, CG = cliffGrid(c, N), box = (S, r0, k0, r1, k1) => S[r1 * M + k1] - S[r0 * M + k1] - S[r1 * M + k0] + S[r0 * M + k0];
@@ -1104,10 +1105,15 @@ function photoCore(job) {
     cliffAt(CG.WX[k], CG.WY[r], E[i], -gx / gl, gy / gl, lit, CG.PM, true, depthAt ? depthAt(r, k, E[i]) : null);
     const r0 = Math.max(0, r - RB), r1 = Math.min(N, r + RB + 1), k0 = Math.max(0, k - RB), k1 = Math.min(N, k + RB + 1), n = Math.max(1, box(SA, r0, k0, r1, k1));
     const br = box(SR, r0, k0, r1, k1) / n / 255, bg = box(SG, r0, k0, r1, k1) / n / 255, bb = box(SB, r0, k0, r1, k1) / n / 255, bl = Math.max(0.02, 0.3 * br + 0.59 * bg + 0.11 * bb);
+    // (where the photo round it is snow or ice - bright, or the blue of snow in shade, and smooth: a glacier's steep
+    // ground - the photo stays: it isn't smeared rock. Rock under snow shows dark through it: a sixth or more of it dark.)
+    const dark = box(SD, r0, k0, r1, k1) / n;
+    const rocky = Math.max((1 - sstep(0.5, 0.7, bl)) * (1 - sstep(0.07, 0.16, bb - br)), sstep(0.1, 0.25, dark)); if (rocky <= 0) continue;
     // (brightness three-quarters the photo's; the photo's tint at 40%)
     const s = clamp(1 + (bl / Math.max(0.05, CLF[3]) - 1) * 0.75, 0.3, 1.6), o = i * 4;
-    const tr = CLF[0] * s * (0.6 + 0.4 * br / bl), tg = CLF[1] * s * (0.6 + 0.4 * bg / bl), tb = CLF[2] * s * (0.6 + 0.4 * bb / bl);
-    px[o] += (tr * 255 - px[o]) * cw; px[o + 1] += (tg * 255 - px[o + 1]) * cw; px[o + 2] += (tb * 255 - px[o + 2]) * cw;
+    // (and mostly the photo's own colour round it - its hue and light, the smears averaged out - a third the cliff's)
+    const tr = 0.65 * br + 0.35 * CLF[0] * s * (0.6 + 0.4 * br / bl), tg = 0.65 * bg + 0.35 * CLF[1] * s * (0.6 + 0.4 * bg / bl), tb = 0.65 * bb + 0.35 * CLF[2] * s * (0.6 + 0.4 * bb / bl);
+    const w = cw * rocky; px[o] += (tr * 255 - px[o]) * w; px[o + 1] += (tg * 255 - px[o + 1]) * w; px[o + 2] += (tb * 255 - px[o + 2]) * w;
   }
   return px;
 }
@@ -1844,8 +1850,7 @@ const hov = (a, b) => ['case', ['boolean', ['feature-state', 'hover'], false], a
 // stretched down it, whatever they hold. The rock's detail is instead painted here, for each pixel on screen, from
 // where on the face it is (metres along the face by metres up, from the two upright planes the face is nearest,
 // blended): angular facets (no grid: a regular net of joints read as a mesh laid over the face),
-// the grain, faint streaks down the fall line, and where the picture is white (rime, snow: cliffAt) the rock showing
-// through it. Fine detail fades out
+// the grain, faint streaks down the fall line - only where the picture is rock-toned (snow and ice keep the photo's look). Fine detail fades out
 // where a screen pixel covers more than it. Over the picture's colour (which carries the rock, brush, rime and snow
 // by height and NOAA's depth, and the photo's light), only on 45°+ ground, and only with the imagery on. MapLibre
 // 4.7's terrain shaders, patched as they're compiled (GLSL ES 3.00 for the screen derivatives); the tile's place in
@@ -1882,9 +1887,12 @@ highp vec2 cFace(highp vec2 q, highp float fw) {
 highp vec3 cliffColor(highp vec3 c) {
   if (u_cw.w < 0.5) return c;
   highp vec2 g = v_cg / max(u_cx, 0.1); highp float gl = length(g);
-  // (cliff from 45° on the finest terrain; lower bars on the coarser terrain far off, whose slopes read gentler)
-  highp float dem = u_cw.z * 32.0, a0 = dem <= 6.0 ? 1.0 : dem <= 12.0 ? 0.87 : dem <= 25.0 ? 0.73 : 0.62;
-  highp float cw = smoothstep(a0, a0 * 1.45, gl);
+  // (cliff from 45°, ~41° on the coarser terrain far off, whose slopes read a little gentler - no lower: a big
+  // mountain's 35-40° glacier flanks then turned to rock. And only where the picture is rock-toned: not bright, not
+  // the blue of snow in shade - snow and ice keep the photo's own look.)
+  highp float dem = u_cw.z * 32.0, a0 = dem <= 12.0 ? 1.0 : 0.87;
+  highp float lum = dot(c, vec3(0.3, 0.59, 0.11)), rocky = (1.0 - smoothstep(0.55, 0.72, lum)) * (1.0 - smoothstep(0.12, 0.24, c.b - c.r));
+  highp float cw = smoothstep(a0, a0 * 1.45, gl) * rocky;
   if (cw <= 0.0) return c;
   highp vec3 p = vec3(v_cw.xy, v_cw.z / max(u_cx, 0.1));
   highp float fw = max(max(length(dFdx(p)), length(dFdy(p))), 0.02);
@@ -1892,9 +1900,8 @@ highp vec3 cliffColor(highp vec3 c) {
   highp vec2 A = nw.y > 0.02 ? cFace(vec2(p.x, p.z), fw) : vec2(1.0, 0.0);
   highp vec2 B = nw.x > 0.02 ? cFace(vec2(p.y + 1000.0, p.z), fw) : vec2(1.0, 0.0);
   highp vec2 f = A * nw.y + B * nw.x;
-  highp float bright = smoothstep(0.5, 0.78, dot(c, vec3(0.3, 0.59, 0.11)));
-  highp vec3 o = mix(c * f.x, c * 0.45 * f.x, bright * f.y * 0.75);
-  return mix(c, clamp(o, 0.0, 1.0), cw);
+  // (the detail as light and shade on the picture's own colour, gentler than drawn: it matches the photo round it)
+  return clamp(c * (1.0 + (clamp(f.x, 0.55, 1.5) - 1.0) * 0.7 * cw), 0.0, 1.0);
 }
 `;
 (() => {
