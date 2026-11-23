@@ -546,7 +546,7 @@ function setDay(iso, go = false) {
   const d = new Date(iso + 'T12:00:00Z');
   document.getElementById('wd').textContent = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
   document.getElementById('md').textContent = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }).toUpperCase();
-  if (FORCING) { useDay(iso); refreshTiles(false); bestRun(); prefetchSoon(); window.rankRefresh?.(); warmDays(); }
+  if (FORCING) { useDay(iso); refreshTiles(false); bestRun(); prefetchSoon(); window.rankRefresh?.(); warmDays(); lakeIce(); }
   popup.remove(); avyRefresh(false);
   try { if (ready && STATIONS.list.length) drawRoses(); } catch { /* (a day set before the map's set up: drawn on load) */ } // (the readings' roses: today and tomorrow only)
   if (go) { updateKey(DAY_LAYERS); showConfidence(); } // (the day's layers changed: flash them in the key)
@@ -1106,7 +1106,12 @@ function cliffAt(wx, wy, e, ux, uy, lit, pm, lo = false, dp = null, rock = null)
   let v = 1 + 0.45 * clamp((det - 0.5) * 2.6, -1, 1); v *= 1 + 0.32 * clamp((str - 0.5) * 2.6, -1, 1); v *= 1 + 0.6 * CLF[7]; v *= 1 - 0.5 * crack; v *= 1 + 0.18 * ledge; v *= shade;
   // (with the rock round it: its colour, already in the photo's light - the detail on it and a little of the relief's)
   let R = (0.46 + 0.03 * kb - 0.19 * kd) * v, G = (0.45 - 0.05 * kb - 0.18 * kd) * v, B = (0.43 - 0.11 * kb - 0.15 * kd) * v;
-  if (rock) { const t = (v / shade) * (0.85 + 0.3 * lit) * (0.92 + 0.16 * tone); R = rock[0] * t; G = rock[1] * t; B = rock[2] * t; }
+  // (half its colour: summer photos warm rock to beige, in winter light it reads greyer - and its tone varied over ~90
+  // and ~25 m, so a big face isn't one flat colour)
+  if (rock) {
+    const rl = 0.3 * rock[0] + 0.59 * rock[1] + 0.11 * rock[2], t = (v / shade) * (0.85 + 0.3 * lit) * (0.85 + 0.3 * tone) * (0.9 + 0.2 * cliffNoise(wx / 25 - 4.3, wy / 25 + 8.1));
+    R = (rl + (rock[0] - rl) * 0.5) * t; G = (rl + (rock[1] - rl) * 0.5) * t; B = (rl + (rock[2] - rl) * 0.5 + 0.01) * t;
+  }
   // brush and trees on the ledges and in clumps, low down; a little heather and lichen higher (not with the photo's
   // rock: the photo has its own)
   const bush = 1 - sstep(1000, 1600, e), mid = (1 - bush) * (1 - sstep(1700, 2100, e));
@@ -1253,12 +1258,15 @@ function paintCore(job) {
           // (Where the photo already shows snow or ice it stays the photo's: no cliff and no snow painted over it -
           // feathered: photoSnowy.)
           const snowy = (SNW ??= photoSnowy(P, N))[r * N + k];
+          // (The edges between snow and rock follow the photo, not the slope alone - the smooth terrain made rounded
+          // blobs: dark ground in the photo, rock, sheds snow a few degrees sooner; light ground holds it a little steeper.)
+          const l0 = 0.3 * pr + 0.59 * pg + 0.11 * pb, slJ = slS + clamp((0.32 - l0) * 30, -6, 6);
           // (its cliffs painted over, in the colour of the photo's rock round them: cliffAt with rockCtx - not in the
           // timber: a steep slope there stays the photo's trees)
-          let cw = cliffW(slS, z) * (1 - snowy); const dp = snow ? depthAt(r, k, e) : null;
+          let cw = cliffW(slJ, z) * (1 - snowy); const dp = snow ? depthAt(r, k, e) : null;
           if (cw > 0) { RC ??= rockCtx(P, N); const rk = RC(r, k); cw *= 1 - sstep(0.3, 0.6, rk[4]); if (cw > 0) { const gl = Math.hypot(gx, gy); CG ??= cliffGrid(c, N); cliffAt(CG.WX[k], CG.WY[r], e, -gx / gl, gy / gl, lit, CG.PM, true, dp, rk[5] ? rk : null); pr += (CLF[0] - pr) * cw; pg += (CLF[1] - pg) * cw; pb += (CLF[2] - pb) * cw; } }
           const lum = 0.3 * pr + 0.59 * pg + 0.11 * pb;
-          const s = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 3, dp)) * (1 - sstep(42, 56, slS)) * (1 - snowy);
+          const s = (dp == null ? sstep(1100, 1450, e) : sstep(0.5, 3, dp)) * (1 - sstep(40, 58, slJ)) * (1 - snowy);
           if (s <= 0) { px[o] = pr * 255; px[o + 1] = pg * 255; px[o + 2] = pb * 255; px[o + 3] = 255; continue; }
           const w = 0.34 + 0.74 * cont, sr = 0.87 * w, sg = 0.91 * w, sb = 0.98 * w;
           const pine = (1 - sstep(0.14, 0.36, lum)) * 0.85 * (1 - sstep(0, 0.03, pb - pg)) /* (not the photo's blue shadows) */, fr = pr * 0.7 + 0.16 * sr, fg = pg * 0.7 + 0.16 * sg, fb = pb * 0.78 + 0.2 * sb;
@@ -1963,14 +1971,14 @@ highp vec3 cliffColor(highp vec3 c) {
   highp float cw = smoothstep(a0, a0 * 1.45, gl) * rocky;
   if (cw <= 0.0) return c;
   highp vec3 p = vec3(v_cw.xy, v_cw.z / max(u_cx, 0.1));
-  // (softened: the detail fades out as if a pixel were 2.5x its size - the fine facets' edges read as contour swirls)
-  highp float fw = max(max(length(dFdx(p)), length(dFdy(p))), 0.02) * 2.5;
+  // (softened: the detail fades out as if a pixel were 1.6x its size - the finest facets' edges read as contour swirls)
+  highp float fw = max(max(length(dFdx(p)), length(dFdy(p))), 0.02) * 1.6;
   highp vec2 nw = abs(g) / gl; nw /= nw.x + nw.y;
   highp vec2 A = nw.y > 0.02 ? cFace(vec2(p.x, p.z), fw) : vec2(1.0, 0.0);
   highp vec2 B = nw.x > 0.02 ? cFace(vec2(p.y + 1000.0, p.z), fw) : vec2(1.0, 0.0);
   highp vec2 f = A * nw.y + B * nw.x;
   // (the detail as light and shade on the picture's own colour)
-  return clamp(c * (1.0 + (clamp(f.x, 0.55, 1.5) - 1.0) * cw * 0.7), 0.0, 1.0);
+  return clamp(c * (1.0 + (clamp(f.x, 0.5, 1.6) - 1.0) * cw * 0.85), 0.0, 1.0);
 }
 `;
 (() => {
@@ -2057,7 +2065,7 @@ const map = new maplibregl.Map({
         'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 10.5, 0, 12, 0.6, 14, 0.9, 16, 1],
         'hillshade-shadow-color': 'rgba(0,0,0,0.9)', 'hillshade-highlight-color': 'rgba(255,255,255,0.3)', 'hillshade-accent-color': 'rgba(0,0,0,0.55)' } },
       { id: 'water', type: 'raster', source: 'water', paint: { 'raster-fade-duration': 0 } },
-      { id: 'lake', type: 'fill', source: 'lakes', minzoom: 10, paint: { 'fill-color': '#0d213d', 'fill-antialias': true } },
+      { id: 'lake', type: 'fill', source: 'lakes', minzoom: 10, paint: { 'fill-color': ['coalesce', ['get', 'col'], '#0d213d'], 'fill-antialias': true } }, // (col: frozen, lakeIce)
       { id: 'river', type: 'line', source: 'rivers', minzoom: 11, layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': '#3468a0', 'line-opacity': 0.85, 'line-width': ['interpolate', ['linear'], ['zoom'], // (zoom has to come first in a MapLibre expression)
           11, ['*', 0.6, ['interpolate', ['linear'], ['coalesce', ['get', 'visibilityfilter'], 100000], 100000, 1, 1000000, 1.8, 5000000, 2.8]],
@@ -2456,7 +2464,7 @@ map.on('mouseleave', 'st-dot', () => { pointer(false); tip.remove(); });
 // zoom-10 tile as the view moves, kept for the session (the oldest let go past 300 tiles).
 // Streams too, from zoom 11: NHD flowlines (rivers, streams and canals that are named or NHD shows at 1:100,000 or
 // smaller scales: the countless tiny unnamed ones stay out), fetched by zoom-11 tile, wider for bigger rivers.
-function nhdLoader({ layer, where, fields, tz, minZoom, source, max }) {
+function nhdLoader({ layer, where, fields, tz, minZoom, source, max, post }) {
   const cache = new Map(); // 'x,y' -> features (or a pending promise)
   return async function load() {
     if (map.getZoom() < minZoom) return;
@@ -2475,10 +2483,66 @@ function nhdLoader({ layer, where, fields, tz, minZoom, source, max }) {
     while (cache.size > max) cache.delete(cache.keys().next().value);
     const seen = new Set(), feats = [];
     for (const v of cache.values()) if (Array.isArray(v)) for (const f of v) { const id = f.id ?? f.properties?.objectid ?? f.properties?.OBJECTID; if (seen.has(id)) continue; seen.add(id); feats.push(f); }
-    setData(source, { type: 'FeatureCollection', features: feats });
+    setData(source, { type: 'FeatureCollection', features: feats }); post?.(feats);
   };
 }
-const loadLakes = nhdLoader({ layer: 12, where: 'ftype IN (390,436)', fields: 'objectid', tz: 10, minZoom: 9.5, source: 'lakes', max: 300 });
+const loadLakes = nhdLoader({ layer: 12, where: 'ftype IN (390,436)', fields: 'objectid,areasqkm', tz: 10, minZoom: 9.5, source: 'lakes', max: 300, post: (f) => lakeIce(f) });
+// ---------- Frozen lakes, for the day shown. A lake freezes over once the cold has drawn out its summer heat: its
+// freezing degree-days (each day's mean below 0 °C at the lake's height, summed; a thawing day takes back 1.5× its
+// warmth) pass a bar that grows with its size - ~20 for a tarn, ~40 at 0.1 km², ~100 at 1 km², ~300 at 10 km² (Lake
+// Chelan never). The forecast reaches only a week back, so NOAA's snow lying at the lake's height counts for the cold
+// before (2 degree-days an inch, to 120: a deep snowpack there means weeks of frost). Drawn as open water, a grey-blue
+// skim of ice from 70% of the bar, frozen over by 130%; white once frozen where snow lies at its height.
+const LAKE_META = new Map(); let LAKE_FEATS = [], lakeTok = 0;
+async function groundZ(lat, lon) {
+  const z = 12, n = 2 ** z * 256, X = (lon + 180) / 360 * n, s = Math.sin(lat * D2R), Y = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
+  const E = await terrarium(z, Math.floor(X / 256), Math.floor(Y / 256)); return E[Math.floor(Y % 256) * 256 + Math.floor(X % 256)];
+}
+async function snowDepthLL(lat, lon, z) { // NOAA's depth (in) at a place and height, from its zoom-9 area's fit
+  const n = 512, fx = (lon + 180) / 360 * n, sy = Math.sin(lat * D2R), fy = (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n;
+  const s = await snowFor({ z: 9, x: Math.floor(fx), y: Math.floor(fy) }); if (!s) return null;
+  const o = Math.floor(Math.min(255, Math.floor((fy % 1) * 256)) / BS) * NB + Math.floor(Math.min(255, Math.floor((fx % 1) * 256)) / BS);
+  return Math.max(0, s.fit.A[o] + s.fit.B[o] * z + snowFix(s.fit, o, z));
+}
+async function lakeMeta(f) {
+  const id = f.id ?? f.properties?.objectid; if (LAKE_META.has(id)) return LAKE_META.get(id);
+  const ring = f.geometry?.type === 'MultiPolygon' ? f.geometry.coordinates[0]?.[0] : f.geometry?.coordinates?.[0]; if (!ring?.length) return null;
+  // (its surface: the lowest of a few points round its shore - the shore itself sits a little above the water)
+  const step = Math.max(1, Math.floor(ring.length / 8)), pts = ring.filter((_, i) => i % step === 0).slice(0, 8);
+  const zs = (await Promise.all(pts.map(([lo, la]) => groundZ(la, lo).catch(() => null)))).filter((v) => v != null && v > -100);
+  if (!zs.length) return null;
+  const e = Math.min(...zs), [lon, lat] = pts[0], area = f.properties?.areasqkm ?? 0.05;
+  const m = { e, lat, lon, need: Math.min(400, 12 + 90 * Math.sqrt(Math.max(area, 0.001))), snow: await snowDepthLL(lat, lon, e).catch(() => null), daily: new WeakMap() };
+  LAKE_META.set(id, m); if (LAKE_META.size > 3000) LAKE_META.delete(LAKE_META.keys().next().value);
+  return m;
+}
+function lakeIceOn(m, iso) { // freezing degree-days over the lake's bar (1: just frozen over)
+  let fdd = Math.min(120, 2 * (m.snow ?? 0));
+  const W = gridW(m.lat, m.lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING?.[p];
+  if (F?.time) {
+    let means = m.daily.get(F);
+    if (!means) {
+      means = []; let cur = null, s = 0, n = 0;
+      for (let i = 0; i < F.time.length; i++) {
+        const d = F.time[i].slice(0, 10); if (d !== cur) { if (n) means.push([cur, s / n]); cur = d; s = 0; n = 0; }
+        const L = SkiModel.levels(F, i); if (L) { s += SkiModel.tempAt(L, m.e); n++; }
+      }
+      if (n) means.push([cur, s / n]); m.daily.set(F, means);
+    }
+    for (const [d, t] of means) { if (d > iso) break; fdd = t < 0 ? fdd - t : Math.max(0, fdd - 1.5 * t); }
+  }
+  return fdd / m.need;
+}
+function lakeColour(m, iso) {
+  const r = lakeIceOn(m, iso), ice = clamp((r - 0.7) / 0.6, 0, 1); if (ice <= 0) return null;
+  const to = r >= 1 && (m.snow ?? 0) >= 2 ? [222, 230, 238] : [138, 160, 182], W = [13, 33, 61];
+  return `rgb(${W.map((w, i) => Math.round(w + (to[i] - w) * ice)).join(',')})`;
+}
+async function lakeIce(feats = LAKE_FEATS) {
+  LAKE_FEATS = feats; const tok = ++lakeTok, iso = day; if (!feats.length) return;
+  const metas = await Promise.all(feats.map((f) => lakeMeta(f).catch(() => null))); if (tok !== lakeTok) return;
+  setData('lakes', { type: 'FeatureCollection', features: feats.map((f, i) => { const col = metas[i] && lakeColour(metas[i], iso); return col ? { ...f, properties: { ...f.properties, col } } : f; }) });
+}
 const loadRivers = nhdLoader({ layer: 6, where: 'ftype IN (460,558) AND (gnis_name IS NOT NULL OR visibilityfilter >= 100000)', fields: 'objectid,visibilityfilter', tz: 11, minZoom: 10.5, source: 'rivers', max: 400 });
 onSettled(() => { loadLakes(); loadRivers(); });
 map.on('load', () => { loadLakes(); loadRivers(); });
