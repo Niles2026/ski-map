@@ -3621,7 +3621,7 @@ function windFrame() {
       p.lng += p.hx * m / kx; p.lat += p.hy * m / 110540;
       p.tr.push(windTP(p.lng, p.lat, p.z)); if (p.tr.length > TRAIL) p.tr.shift();
       const head = proj(p.tr[p.tr.length - 1]); if (!head || head[5] < -40 || head[6] < -40 || head[5] > w + 40 || head[6] > h + 40) { seedPart(p, w, h); continue; }
-      if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.z, head); if (p.hid) continue; // (behind terrain)
+      if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.z, head) || seaHides(p.lng, p.lat, p.z); if (p.hid) continue; // (behind terrain, or under the cloud sea)
       addTrail(p, p.sepSp * (p.mode === 'loop' ? 0.5 : 1), (0.28 + 0.3 * sstep(5, 60, p.sepSp)) * (1 - sstep(2800, 3500, tS)));
       continue;
     }
@@ -3677,7 +3677,7 @@ function windFrame() {
     const a = (0.28 + 0.3 * sstep(5, 60, sp)) * Math.sin(Math.PI * clamp(p.age / p.life, 0, 1)) * f.show * sstep(0, 1, gridFade(p.lat, p.lng));
     const head = proj(p.tr[p.tr.length - 1]); if (!head || head[5] < -40 || head[6] < -40 || head[5] > w + 40 || head[6] > h + 40) { seedPart(p, w, h); continue; }
     if (a <= 0.03) continue;
-    if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.el, head); if (p.hid) continue; // (behind terrain)
+    if ((windFrame.n + (p.key ?? 0)) % (TDEPTH.ok ? 2 : 4) === 0) p.hid = hiddenAt(p.lng, p.lat, p.el, head) || seaHides(p.lng, p.lat, p.el); if (p.hid) continue; // (behind terrain, or under the cloud sea)
     if (p.snow && p.dep) { // settled snow: a lilac ball with a soft glow (the slab building)
       // (Sized and thinned with the zoom: all of them, full size, close in; a third, smaller, zoomed out - else they
       // swamped the wide views.)
@@ -3739,7 +3739,7 @@ const VIEWS = {
   avy: { label: 'AVALANCHE', rc: 'avy', set: { scenic: false, routes: true, roads: true, stations: true, grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
   // (Scenic hides the working layers - routes, roads, stations - and shows the aerial photo below the snow line; the
   // other views bring the layers back. The photo stays as you set it there.)
-  scenic: { label: 'SCENIC', rc: 'off', set: { scenic: true, cloudsea: true, naip: true, grades: false, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false, routes: false, roads: false, stations: false } },
+  scenic: { label: 'SCENIC', rc: 'off', set: { scenic: true, cloudsea: true, naip: true, grades: false, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: true, routes: false, roads: false, stations: false } },
 };
 const layerState = Object.fromEntries(LAYERS.filter(Boolean).map(([k, , on]) => [k, on])), boxes = {};
 function setLayer(k, v) {
@@ -3836,7 +3836,36 @@ function seaBuild() {
   }
   const idx = new Uint32Array((SEA_N - 1) * (SEA_N - 1) * 6); let q = 0;
   for (let j = 0; j < SEA_N - 1; j++) for (let i = 0; i < SEA_N - 1; i++) { const a = j * SEA_N + i, b2 = a + 1, c2 = a + SEA_N, d2 = c2 + 1; idx.set([a, c2, b2, b2, c2, d2], q); q += 6; }
-  seaMesh = { pos, loc, dat, idx, any, dirty: true }; map.triggerRepaint();
+  const uv = new Float32Array(SEA_N * SEA_N * 2); for (let j = 0; j < SEA_N; j++) for (let i = 0; i < SEA_N; i++) { uv[2 * (j * SEA_N + i)] = i / (SEA_N - 1); uv[2 * (j * SEA_N + i) + 1] = j / (SEA_N - 1); }
+  // Mountain shadows on the deck: the ground on a SH_N grid over the mesh, then from each cell at the deck's top a march
+  // toward the low sun (SEA_SUN: the shader's south-east light, SEA_SUN_EL degrees up); ground rising over the ray
+  // shades it, softly over the last ~80 m. (A long-shadow sunrise: a 1,000 m ridge throws ~6 km.)
+  const SH = SH_N, hg = new Float32Array(SH * SH), tp = new Float32Array(SH * SH);
+  for (let j = 0; j < SH; j++) for (let i = 0; i < SH; i++) {
+    const lon = W0 + (E0 - W0) * i / (SH - 1), lat = N0 - (N0 - S0) * j / (SH - 1);
+    hg[j * SH + i] = map.terrain ? (map.terrain.getElevationForLngLatZoom(new maplibregl.LngLat(lon, lat), map.transform.tileZoom) ?? 0) / exg : 0;
+    const mi = Math.round(i / (SH - 1) * (SEA_N - 1)), mj = Math.round(j / (SH - 1) * (SEA_N - 1)); tp[j * SH + i] = dat[3 * (mj * SEA_N + mi)];
+  }
+  const cxk = (E0 - W0) * kx / (SH - 1), cyk = (N0 - S0) * 111.32 / (SH - 1); // cell size, km
+  const sdx = SEA_SUN[0] / cxk, sdy = -SEA_SUN[1] / cyk, rise = Math.tan(SEA_SUN_EL * D2R) * 1000, shd = new Uint8Array(SH * SH);
+  const hAt = (x, y) => { const i = Math.floor(x), j = Math.floor(y); if (i < 0 || j < 0 || i >= SH - 1 || j >= SH - 1) return -1e4; const fx = x - i, fy = y - j, o = j * SH + i; return (hg[o] * (1 - fx) + hg[o + 1] * fx) * (1 - fy) + (hg[o + SH] * (1 - fx) + hg[o + SH + 1] * fx) * fy; };
+  const stepK = Math.min(cxk, cyk) * 0.8;
+  for (let j = 0; j < SH; j++) for (let i = 0; i < SH; i++) {
+    const z0 = tp[j * SH + i] - 60; if (!(z0 > 0)) continue; // (a little under the top: the domes' flanks)
+    let s = 0; for (let d = stepK; d < 45; d += stepK) { const zr = z0 + d * rise, gh = hAt(i + sdx * d, j + sdy * d); if (gh === -1e4) break; if (gh > zr - 80) { s = Math.max(s, Math.min(1, (gh - zr + 80) / 80)); if (s >= 1) break; } }
+    shd[j * SH + i] = Math.round(s * 255);
+  }
+  seaMesh = { pos, loc, dat, idx, uv, shd, any, dirty: true, W0, E0, S0, N0 }; map.triggerRepaint();
+}
+const SH_N = 192, SEA_SUN = [0.751, -0.661], SEA_SUN_EL = 5; // (x east, y north: from the south-east; low)
+// Is the ground here hidden under the deck (the cloud sea on)? For the wind streaks in the scenic view: only where you
+// can see through the cloud to the ground (cover thin, or the ground above the deck's top).
+function seaHides(lng, lat, z) {
+  const M = seaMesh; if (!seaOn || !M) return false;
+  const i = Math.round((lng - M.W0) / (M.E0 - M.W0) * (SEA_N - 1)), j = Math.round((M.N0 - lat) / (M.N0 - M.S0) * (SEA_N - 1));
+  if (i < 0 || j < 0 || i >= SEA_N || j >= SEA_N) return false;
+  const o = j * SEA_N + i, top = M.dat[3 * o], cover = M.dat[3 * o + 1];
+  return cover > 0.35 && top > 0 && z < top - 40;
 }
 // Volumetric: SEA_SL slices through the deck's upper SEA_DZ metres (from SEA_BASE under the forecast top). The deck's
 // surface is a billow field (rounded domes ~1-2 km across, up to ~250 m over the forecast top); each slice is cloud where
@@ -3845,17 +3874,17 @@ function seaBuild() {
 // deeper inside the deck is bluer and darker (it shows in the gaps between domes). Wisps of 3D noise fray the tops.
 const SEA_SL = 18, SEA_BASE = 450, SEA_DZ = 900;
 const SEA_VS = `
-attribute vec2 a_pos; attribute vec2 a_loc; attribute vec3 a_dat;
+attribute vec2 a_pos; attribute vec2 a_loc; attribute vec3 a_dat; attribute vec2 a_uv;
 uniform mat4 u_m; uniform float u_elev, u_mpm, u_h, u_exg, u_base, u_dz;
-varying vec2 v_loc; varying float v_a;
+varying vec2 v_loc, v_uv; varying float v_a;
 void main() {
   float alt = a_dat.x - u_base + u_h * u_dz;
-  v_loc = a_loc; v_a = a_dat.y * smoothstep(0.0, 140.0, alt - a_dat.z) * step(1.0, a_dat.x);
+  v_loc = a_loc; v_uv = a_uv; v_a = a_dat.y * smoothstep(0.0, 140.0, alt - a_dat.z) * step(1.0, a_dat.x);
   gl_Position = u_m * vec4(a_pos, (alt * u_exg - u_elev) * u_mpm, 1.0);
 }`;
 const SEA_FS = `
 precision highp float;
-varying vec2 v_loc; varying float v_a; uniform float u_t, u_h, u_dh;
+varying vec2 v_loc, v_uv; varying float v_a; uniform float u_t, u_h, u_dh; uniform sampler2D u_sh;
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float nz(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
 float billow(vec2 p) { float s = 0.0, a = 0.55; for (int k = 0; k < 4; k++) { s += a * (1.0 - abs(2.0 * nz(p) - 1.0)); p = p * 2.1 + 31.0; a *= 0.45; } return s; }
@@ -3877,10 +3906,11 @@ void main() {
   vec2 g = vec2(surf(v_loc + vec2(e, 0.0)) - surf(v_loc - vec2(e, 0.0)), surf(v_loc + vec2(0.0, e)) - surf(v_loc - vec2(0.0, e))) / (2.0 * e);
   float slope = dot(g, L) * 1.1;                         // rising toward the sun = lit face
   float sh = 0.0; for (int k = 1; k <= 3; k++) { float d = float(k) * 0.35; sh = max(sh, surf(v_loc + L * d) - u_h - d * 0.09); }
-  float lit = clamp(0.62 + slope - 1.6 * max(sh, 0.0), 0.15, 1.0);
+  float mtn = texture2D(u_sh, v_uv).r;                  // a mountain between here and the sun
+  float lit = clamp(0.62 + slope - 1.6 * max(sh, 0.0), 0.15, 1.0) * (1.0 - 0.8 * mtn);
   float inside = smoothstep(0.0, 0.35, dep);             // deep in the deck: bluer, darker
   vec3 sun = vec3(1.0, 0.95, 0.90), sky = vec3(0.60, 0.66, 0.76), deep = vec3(0.34, 0.39, 0.49);
-  vec3 col = mix(mix(sky, sun, lit), deep, inside * 0.85);
+  vec3 col = mix(mix(sky, sun, lit), deep, inside * 0.85) * (1.0 - 0.38 * mtn);
   col += vec3(0.10, 0.07, 0.05) * smoothstep(0.05, 0.0, dep) * lit; // the sunlit rim of each dome
   float alpha = v_a * a * (0.32 + 0.5 * inside) * u_dh;
   gl_FragColor = vec4(col * alpha, alpha);
@@ -3890,7 +3920,7 @@ const seaLayer = {
   onAdd(m, gl) {
     const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error('cloud sea shader', gl.getShaderInfoLog(s)); return s; };
     const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, SEA_VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, SEA_FS)); gl.linkProgram(pr);
-    seaGL = { pr, bp: gl.createBuffer(), bl: gl.createBuffer(), bd: gl.createBuffer(), bi: gl.createBuffer(), n: 0, loc: Object.fromEntries(['a_pos', 'a_loc', 'a_dat'].map((k) => [k, gl.getAttribLocation(pr, k)])), u: Object.fromEntries(['u_m', 'u_elev', 'u_mpm', 'u_h', 'u_exg', 'u_t', 'u_base', 'u_dz', 'u_dh'].map((k) => [k, gl.getUniformLocation(pr, k)])) };
+    seaGL = { pr, bp: gl.createBuffer(), bl: gl.createBuffer(), bd: gl.createBuffer(), bu: gl.createBuffer(), bi: gl.createBuffer(), tex: gl.createTexture(), n: 0, loc: Object.fromEntries(['a_pos', 'a_loc', 'a_dat', 'a_uv'].map((k) => [k, gl.getAttribLocation(pr, k)])), u: Object.fromEntries(['u_m', 'u_elev', 'u_mpm', 'u_h', 'u_exg', 'u_t', 'u_base', 'u_dz', 'u_dh', 'u_sh'].map((k) => [k, gl.getUniformLocation(pr, k)])) };
   },
   render(gl, args) {
     if (!seaGL || !seaMesh?.any) return;
@@ -3899,11 +3929,19 @@ const seaLayer = {
       gl.bindBuffer(gl.ARRAY_BUFFER, S.bp); gl.bufferData(gl.ARRAY_BUFFER, seaMesh.pos, gl.STATIC_DRAW);
       gl.bindBuffer(gl.ARRAY_BUFFER, S.bl); gl.bufferData(gl.ARRAY_BUFFER, seaMesh.loc, gl.STATIC_DRAW);
       gl.bindBuffer(gl.ARRAY_BUFFER, S.bd); gl.bufferData(gl.ARRAY_BUFFER, seaMesh.dat, gl.STATIC_DRAW);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, S.bi); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, seaMesh.idx, gl.STATIC_DRAW); S.n = seaMesh.idx.length; seaMesh.dirty = false;
+      gl.bindBuffer(gl.ARRAY_BUFFER, S.bu); gl.bufferData(gl.ARRAY_BUFFER, seaMesh.uv, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, S.bi); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, seaMesh.idx, gl.STATIC_DRAW); S.n = seaMesh.idx.length;
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, S.tex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, SH_N, SH_N, 0, gl.LUMINANCE, gl.UNSIGNED_BYTE, seaMesh.shd);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      seaMesh.dirty = false;
     }
     gl.useProgram(S.pr);
     const att = (b, l, k) => { gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, k, gl.FLOAT, false, 0, 0); };
-    att(S.bp, S.loc.a_pos, 2); att(S.bl, S.loc.a_loc, 2); att(S.bd, S.loc.a_dat, 3); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, S.bi);
+    att(S.bp, S.loc.a_pos, 2); att(S.bl, S.loc.a_loc, 2); att(S.bd, S.loc.a_dat, 3); att(S.bu, S.loc.a_uv, 2); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, S.bi);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, S.tex); gl.uniform1i(S.u.u_sh, 0);
     const t = map.transform;
     gl.uniformMatrix4fv(S.u.u_m, false, M); gl.uniform1f(S.u.u_elev, t.elevation ?? 0); gl.uniform1f(S.u.u_mpm, maplibregl.MercatorCoordinate.fromLngLat(t.center, 1).z);
     gl.uniform1f(S.u.u_exg, map.getTerrain()?.exaggeration || 1); gl.uniform1f(S.u.u_t, performance.now() / 1000);
