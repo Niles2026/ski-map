@@ -4555,6 +4555,7 @@ dsEl.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return; e.stopPropagation();
   if (dsEl.classList.contains('chip')) { DSET.hidden = false; dsDraw(); return; }
   const a = e.target.closest('[data-a]')?.dataset.a; if (!a) return; e.preventDefault();
+  if (a === 'yes' || a === 'no') { const f = DSET.answer; DSET.answer = null; f?.(a === 'yes'); return; } // (the first-time question: dataSetup)
   if (a === 'hide') DSET.hidden = true;
   else if (a === 'stop') { DSET.stop = true; DSET.lidar = DSET.wind = DSET.naip = null; }
   else if (a === 'close') DSET.lidar = DSET.wind = DSET.naip = null;
@@ -4609,6 +4610,20 @@ async function dataSetup() {
   }
   DSET.wind = !wnOk ? { total: 0, done: 0, work: 0, t0: Date.now(), off: true } : WJ.length ? { total: WJ.length, done: 0, fail: 0, work: 0, t0: Date.now() } : null;
   if (!wnOk && !DSET.lidar && !DSET.naip) DSET.wind = null; // (nothing to do but say so: only say it with lidar to fetch)
+  // Asked first, until agreed once: how much there is to download (from the tile counts: ~47 KB a lidar tile, ~23 KB
+  // an aerial one, as saved here) and the WindNinja runs. DOWNLOAD is remembered (later starts top up quietly);
+  // NOT NOW asks again next start.
+  let agreed = have.size > 1000; try { agreed ||= localStorage.getItem('ski-data-ok') === '1'; } catch { /* ask */ } // (a PC that already holds the lidar has agreed)
+  if (!agreed && (DSET.lidar || DSET.naip || (DSET.wind && !DSET.wind.off))) {
+    const gb = ((DSET.lidar?.total ?? 0) * 47e3 + (DSET.naip?.total ?? 0) * 23e3) / 1e9, size = gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.max(1, Math.round(gb * 1000))} MB`;
+    const runs = DSET.wind && !DSET.wind.off ? DSET.wind.total : 0;
+    dsEl.className = ''; dsEl.style.display = 'block';
+    dsEl.innerHTML = `<h3>MAP DATA</h3><div class="row"><b>${size} TO DOWNLOAD</b><br><span class="k">Lidar close-ups${DSET.naip ? ' and aerial imagery' : ''} within 1.5 km of every run, from USGS${runs ? ` · ${runs} WindNinja runs on this PC` : ''}. Saved for good; the map works meanwhile.</span></div>
+      <div class="nav"><button data-a="no">NOT NOW</button><button data-a="yes" style="border-color:#4deb85">DOWNLOAD</button></div>`;
+    const yes = await new Promise((res) => { DSET.answer = res; });
+    if (!yes) { DSET.lidar = DSET.naip = DSET.wind = null; DSET.running = false; dsDraw(); return; }
+    try { localStorage.setItem('ski-data-ok', '1'); } catch { /* asks again next time */ }
+  }
   dsDraw(); const tick = setInterval(dsDraw, 1000);
   // ---- Run both at once.
   const lidarJob = async () => {
