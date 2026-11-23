@@ -1269,6 +1269,9 @@ function paintCore(job) {
           // (The edges between snow and rock follow the photo, not the slope alone - the smooth terrain made rounded
           // blobs: dark ground in the photo, rock, sheds snow a few degrees sooner; light ground holds it a little steeper.)
           const l0 = 0.3 * pr + 0.59 * pg + 0.11 * pb, slJ = slS + clamp((0.32 - l0) * 30, -6, 6);
+          // (the photo's snow in the painted snow's cool white, its own light and shade kept - the summer photo's old
+          // snow and glaciers are cream and tan)
+          if (snowy > 0) { const f = snowy * 0.85; pr += (l0 * 0.928 - pr) * f; pg += (l0 * 0.971 - pg) * f; pb += (l0 * 1.046 - pb) * f; }
           // (its cliffs painted over, in the colour of the photo's rock round them: cliffAt with rockCtx - not in the
           // timber: a steep slope there stays the photo's trees)
           let cw = cliffW(slJ, z) * (1 - snowy); const dp = snow ? depthAt(r, k, e) : null;
@@ -1678,6 +1681,148 @@ async function photoPixels(c, N, z, ac) {
   await Promise.all(parts.map(async ([t, ox, oy]) => { try { const d = (await naipData(t, ac)).data; if (d.byteLength < 200) return; const bmp = await createImageBitmap(new Blob([d])); g.drawImage(bmp, ox * S / 256, oy * S / 256, S, S); bmp.close(); any = true; } catch (e) { if (e.name === 'AbortError') throw e; } }));
   return any ? g.getImageData(0, 0, N, N).data : null;
 }
+// ---------- Winter imagery (Scenic, with the imagery on): the latest clear Sentinel-2 view recolours the 0.6 m summer
+// photo. Sentinel-2 (10 m, every few days) from AWS's free public copy, read straight from its cloud-optimised GeoTIFFs
+// (only the part on screen, at the zoom's own resolution; the browser keeps what it fetched). Its winter colour and
+// light - snow where it really lay, rock, trees - and the summer photo's detail finer than 10 m (crevasses, boulders,
+// roads, each tree) as light and shade on it; the photo's trees kept crisp and dark in the snow. From the last regional
+// clear spell (s2Spell), each pixel the newest view in it that's clear there by the scene's own cloud mask. Where none
+// is, the summer photo stays (with the snow painted on it).
+const S2_STAC = 'https://earth-search.aws.element84.com/v1/search';
+let GTIFF = null; const geotiffLib = () => (GTIFF ??= import('https://cdn.jsdelivr.net/npm/geotiff@2.1.3/+esm'));
+const S2_FILES = new Map(), S2_LISTS = new Map(), S2_PICK = new Map(), WINTER_SEEN = [];
+const s2File = (href) => { let p = S2_FILES.get(href); if (!p) { p = geotiffLib().then((G) => G.fromUrl(href, { cacheSize: 400 })); S2_FILES.set(href, p); p.catch(() => S2_FILES.delete(href)); } return p; };
+// WGS84 to UTM (metres east, north) in a zone.
+function utmFwd(lat, lon, zone) {
+  const a = 6378137, e2 = 0.0066943799901413, ep2 = e2 / (1 - e2), k0 = 0.9996, ph = lat * D2R, l = lon * D2R, l0 = (zone * 6 - 183) * D2R;
+  const sp = Math.sin(ph), cp = Math.cos(ph), N = a / Math.sqrt(1 - e2 * sp * sp), T = (sp / cp) ** 2, C = ep2 * cp * cp, A = cp * (l - l0);
+  const M = a * ((1 - e2 / 4 - 3 * e2 ** 2 / 64 - 5 * e2 ** 3 / 256) * ph - (3 * e2 / 8 + 3 * e2 ** 2 / 32 + 45 * e2 ** 3 / 1024) * Math.sin(2 * ph) + (15 * e2 ** 2 / 256 + 45 * e2 ** 3 / 1024) * Math.sin(4 * ph) - (35 * e2 ** 3 / 3072) * Math.sin(6 * ph));
+  return [500000 + k0 * N * (A + (1 - T + C) * A ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * A ** 5 / 120), k0 * (M + N * (sp / cp) * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * A ** 4 / 24 + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * A ** 6 / 720))];
+}
+// The last regional clear spell (a high over the state): the newest 4 days in which at least half of the region's
+// Sentinel-2 tiles (100 km squares) had a view under 20% cloud - one date range for the whole map, not a patchwork.
+// From the catalogue's cloud figures for the last 150 days (~15 calls of a few KB), kept 6 hours.
+let S2_SPELL = null;
+function s2Spell() {
+  return (S2_SPELL ??= (async () => {
+    try { const k = JSON.parse(localStorage.getItem('ski-s2-spell') ?? 'null'); if (k && Date.now() - k.at < 6 * 3600e3) return k; } catch { /* none */ }
+    const from = new Date(Date.now() - 150 * 864e5).toISOString(), to = new Date().toISOString(), rows = [];
+    let req = { url: S2_STAC, body: { collections: ['sentinel-2-l2a'], bbox: [-124.8, 45.6, -120.4, 49.0], datetime: `${from}/${to}`, limit: 100, fields: { include: ['properties.datetime', 'properties.eo:cloud_cover', 'properties.grid:code'], exclude: ['assets', 'links', 'geometry'] } } };
+    for (let n = 0; req && n < 30; n++) {
+      const j = await (await fetch(req.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req.body) })).json();
+      for (const f of j.features ?? []) rows.push([f.properties.datetime.slice(0, 10), f.properties['grid:code'], f.properties['eo:cloud_cover']]);
+      const nx = (j.links ?? []).find((l) => l.rel === 'next'); req = nx ? { url: nx.href, body: nx.body } : null;
+    }
+    const tiles = new Set(rows.map((r) => r[1])), dates = [...new Set(rows.map((r) => r[0]))].sort().reverse(); let best = null;
+    for (const d of dates) {
+      const a = new Date(Date.parse(d) - 3 * 864e5).toISOString().slice(0, 10), clear = new Set(rows.filter((r) => r[0] >= a && r[0] <= d && r[2] < 20).map((r) => r[1]));
+      if (!best || clear.size > best.n) best = { a, d, n: clear.size };
+      if (clear.size >= tiles.size * 0.5) { best = { a, d, n: clear.size }; break; }
+    }
+    const k = best ? { a: best.a, d: best.d, at: Date.now() } : null;
+    if (k) try { localStorage.setItem('ski-s2-spell', JSON.stringify(k)); } catch { /* fine */ }
+    return k;
+  })().catch(() => { S2_SPELL = null; return null; }));
+}
+// The scenes over a zoom-9 area (~50 km) in that spell, newest first: one catalogue call each.
+function s2List(c) {
+  const s = Math.max(0, c.z - 9), x = c.x >> s, y = c.y >> s, key = `${x}/${y}`; let p = S2_LISTS.get(key); if (p) return p;
+  p = s2Spell().then((sp) => (!sp ? { features: [] } : fetch(S2_STAC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ collections: ['sentinel-2-l2a'], bbox: [tile2lon(x, 9), tile2lat(y + 1, 9), tile2lon(x + 1, 9), tile2lat(y, 9)], datetime: `${sp.a}T00:00:00Z/${sp.d}T23:59:59Z`, limit: 100, query: { 'eo:cloud_cover': { lt: 85 } }, sortby: [{ field: 'properties.datetime', direction: 'desc' }] }) })
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`S2 ${r.status}`))))))
+    .then((j) => (j.features ?? []).map((f) => { const A = f.assets, b = A.red?.['raster:bands']?.[0] ?? {}; return { id: f.id, date: f.properties.datetime.slice(0, 10), zone: (f.properties['proj:epsg'] ?? 32610) - 32600, tr: A.red['proj:transform'], shape: A.red['proj:shape'], scale: b.scale ?? 1e-4, offset: b.offset ?? -0.1, red: A.red.href, green: A.green.href, blue: A.blue.href, scl: A.scl.href, swir: A.swir16?.href }; }).filter((s) => s.red && s.scl && s.swir));
+  S2_LISTS.set(key, p); p.catch(() => setTimeout(() => S2_LISTS.delete(key), 600e3));
+  return p;
+}
+// A box of a tile in a scene's UTM metres [minE, minN, maxE, maxN], or null if the scene doesn't reach the tile's middle.
+function s2Box(sc, c, pad = 0) {
+  const P = [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]].map(([i, j]) => utmFwd(tile2lat(c.y + j, c.z), tile2lon(c.x + i, c.z), sc.zone));
+  const [m0, m1] = P[4], x0 = sc.tr[2], y1 = sc.tr[5], x1 = x0 + sc.shape[1] * sc.tr[0], y0 = y1 + sc.shape[0] * sc.tr[4];
+  if (m0 < x0 || m0 > x1 || m1 < y0 || m1 > y1) return null;
+  return [Math.min(...P.map((p) => p[0])) - pad, Math.min(...P.map((p) => p[1])) - pad, Math.max(...P.map((p) => p[0])) + pad, Math.max(...P.map((p) => p[1])) + pad];
+}
+// The scenes for a tile, newest first: per zoom-11 area, up to four of the spell's that aren't all cloud there (by
+// their own scene classification) - each pixel then takes the newest of them that's clear at it.
+const S2_BAD = new Uint8Array(16); for (const v of [0, 1, 3, 8, 9, 10]) S2_BAD[v] = 1; // (no data, saturated, cloud shadow, cloud, cirrus)
+function s2Picks(c) {
+  const s = Math.max(0, c.z - 11), R = c.z > 11 ? { z: 11, x: c.x >> s, y: c.y >> s } : c, key = `${R.z}/${R.x}/${R.y}`;
+  let p = S2_PICK.get(key); if (p) return p;
+  p = (async () => {
+    const got = []; let tries = 0, newest = null;
+    for (const sc of await s2List(R)) {
+      if (newest && Date.parse(newest) - Date.parse(sc.date) > 21 * 864e5) break;
+      const box = s2Box(sc, R); if (!box) continue; if (++tries > 10) break;
+      const cl = (await (await s2File(sc.scl)).readRasters({ bbox: box, width: 96, height: 96, resampleMethod: 'nearest' }))[0];
+      let bad = 0; for (let i = 0; i < cl.length; i++) bad += S2_BAD[cl[i]] ?? 0;
+      const f = bad / cl.length; if (f > 0.85) continue;
+      got.push(sc); newest ??= sc.date; if (f < 0.02 || got.length >= 4) break;
+    }
+    return got;
+  })().catch(() => []);
+  S2_PICK.set(key, p);
+  return p;
+}
+// The summer photo P (N×N RGBA) in the winter colours of the latest clear view at each pixel; null where there's none.
+async function winterPixels(c, N, P, ac) {
+  const scs = await s2Picks(c); gone(ac); if (!scs.length) return null;
+  const out = new Uint8ClampedArray(N * N * 4), L = new Float32Array(N * N), M = N + 1, SA = new Float64Array(M * M), done = new Uint8Array(N * N), acc = new Float32Array(N * N * 3), rem = new Float32Array(N * N).fill(1);
+  for (let r = 0; r < N; r++) { let a = 0; for (let k = 0; k < N; k++) { const o = (r * N + k) * 4; a += L[r * N + k] = 0.3 * P[o] + 0.59 * P[o + 1] + 0.11 * P[o + 2]; SA[(r + 1) * M + k + 1] = SA[r * M + k + 1] + a; } }
+  const lat = tile2lat(c.y + 0.5, c.z), mpp = WORLD * Math.cos(lat * D2R) / (2 ** c.z * N), RB = Math.max(1, Math.round(10 / mpp)); // (the photo's ~10 m mean)
+  const LAT = new Float64Array(N), LON = new Float64Array(N);
+  for (let i = 0; i < N; i++) { LAT[i] = tile2lat(c.y + (i + 0.5) / N, c.z); LON[i] = tile2lon(c.x + (i + 0.5) / N, c.z); }
+  let used = 0; const dates = {};
+  for (const sc of scs) {
+    const box = s2Box(sc, c, 40); if (!box) continue;
+    const W = Math.max(8, Math.min(N, Math.ceil((box[2] - box[0]) / 10))), H = Math.max(8, Math.min(N, Math.ceil((box[3] - box[1]) / 10))), W2 = Math.max(4, W >> 1), H2 = Math.max(4, H >> 1);
+    const [B0, B1, B2, CL, SW, G2] = await Promise.all([sc.red, sc.green, sc.blue, sc.scl, sc.swir, sc.green].map(async (h, n) => (await (await s2File(h)).readRasters({ bbox: box, width: n < 3 ? W : W2, height: n < 3 ? H : H2, resampleMethod: n === 3 ? 'nearest' : 'bilinear', signal: ac?.signal }))[0])); gone(ac);
+    const B = [B0, B1, B2], tone = (v) => 255 * Math.min(1, Math.max(0, v * sc.scale + sc.offset) / 1.05) ** 0.62; // (reflectance: snow ~0.9 near white, timber ~0.03 dark - gentle, so snow keeps its shading)
+    // (cloud and its shadow a pixel wider - ~20 m: their hazy edges - and blended over it, not cut in 20 m squares. The
+    // scene's mask often calls bright snow cloud: snow is dark in the shortwave infrared and cloud bright, so where it
+    // reads as snow there - NDSI over 0.42 and bright in green - it's snow, not cloud.)
+    const isBad = (j) => { if (!S2_BAD[CL[j]]) return false; if (CL[j] !== 8 && CL[j] !== 9 && CL[j] !== 10) return true; const g = G2[j] * sc.scale + sc.offset, s = SW[j] * sc.scale + sc.offset; return !(g > 0.3 && (g - s) / Math.max(1e-3, g + s) > 0.42); };
+    const bad = new Float32Array(W2 * H2); for (let y = 0; y < H2; y++) for (let x = 0; x < W2; x++) if (isBad(y * W2 + x)) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const yy = y + dy, xx = x + dx; if (yy >= 0 && xx >= 0 && yy < H2 && xx < W2) bad[yy * W2 + xx] = 1; }
+    const sx = W / (box[2] - box[0]), sy = H / (box[3] - box[1]); let n = 0;
+    for (let r = 0; r < N; r++) for (let k = 0; k < N; k++) {
+      const i = r * N + k, o = i * 4; if (done[i] || !P[o + 3]) continue;
+      const [E, No] = utmFwd(LAT[r], LON[k], sc.zone), fx = (E - box[0]) * sx - 0.5, fy = (box[3] - No) * sy - 0.5;
+      const gx = clamp((fx + 0.5) / 2 - 0.5, 0, W2 - 1.001), gy = clamp((fy + 0.5) / 2 - 0.5, 0, H2 - 1.001), qx = Math.min(W2 - 2, Math.floor(gx)), qy = Math.min(H2 - 2, Math.floor(gy)), qu = gx - qx, qv = gy - qy, q = qy * W2 + qx;
+      const clear = 1 - clamp((bad[q] * (1 - qu) + bad[q + 1] * qu) * (1 - qv) + (bad[q + W2] * (1 - qu) + bad[q + W2 + 1] * qu) * qv, 0, 1);
+      if (clear < 0.02) continue;
+      const x0 = Math.max(0, Math.min(W - 2, Math.floor(fx))), y0 = Math.max(0, Math.min(H - 2, Math.floor(fy))), u = clamp(fx - x0, 0, 1), v = clamp(fy - y0, 0, 1);
+      const j00 = y0 * W + x0, j01 = j00 + 1, j10 = j00 + W, j11 = j10 + 1;
+      if (!B0[j00] || !B0[j01] || !B0[j10] || !B0[j11]) continue; // (no data)
+      let sr = 0, sg = 0, sb = 0;
+      for (let b = 0; b < 3; b++) { const A = B[b], t = tone((A[j00] * (1 - u) + A[j01] * u) * (1 - v) + (A[j10] * (1 - u) + A[j11] * u) * v); if (b === 0) sr = t; else if (b === 1) sg = t; else sb = t; }
+    // (the photo's detail as a ratio to its own ~10 m mean - on bright snow only gently: snow hides the ground's detail)
+    const a0 = Math.max(0, r - RB), a1 = Math.min(N, r + RB + 1), b0 = Math.max(0, k - RB), b1 = Math.min(N, k + RB + 1), mean = (SA[a1 * M + b1] - SA[a0 * M + b1] - SA[a1 * M + b0] + SA[a0 * M + b0]) / ((a1 - a0) * (b1 - b0));
+    const sl = (sr + sg + sb) / 765, d = 1 + (clamp((L[i] + 10) / (mean + 10), 0.5, 1.6) - 1) * (1 - 0.6 * Math.max(0, sl - 0.6) / 0.4);
+    let R = sr * d, G = sg * d, Bc = sb * d;
+    // (the photo's trees - greener than red, dark - kept crisp and dark where the winter view is snowy round them: 10 m
+    // pixels would blur them into the snow)
+    const pr = P[o] / 255, pg = P[o + 1] / 255, pb = P[o + 2] / 255, pl = L[i] / 255, tree = sstep(0.01, 0.05, pg - pr) * (1 - sstep(0.22, 0.38, pl)) * sstep(0.45, 0.8, sl) * 0.8;
+    if (tree > 0) { const tr = (pr * 0.55 + 0.03) * 255, tg = (pg * 0.55 + 0.035) * 255, tb = (pb * 0.6 + 0.045) * 255; R += (tr - R) * tree; G += (tg - G) * tree; Bc += (tb - Bc) * tree; }
+    // (The winter view only where it shows snow - bright and near grey; elsewhere the summer photo, which the day's snow
+    // is painted on as before. A spell's view can be weeks old, and in a low autumn or winter sun its bare forest and
+    // shaded slopes come out near black.)
+    const sat = (Math.max(sr, sg, sb) - Math.min(sr, sg, sb)) / 255, snw = sstep(0.5, 0.72, sl) * (1 - sstep(0.12, 0.25, sat));
+    // (its snow in the painted snow's cool white, its own light and shade kept: a low sun warms it to cream, which then
+    // met the painted snow in a seam)
+    const lw = 0.3 * R + 0.59 * G + 0.11 * Bc; R += (lw * 0.928 - R) * 0.85; G += (lw * 0.971 - G) * 0.85; Bc += (lw * 1.046 - Bc) * 0.85;
+    const w = rem[i] * clear;
+    acc[i * 3] += (P[o] + (R - P[o]) * snw) * w; acc[i * 3 + 1] += (P[o + 1] + (G - P[o + 1]) * snw) * w; acc[i * 3 + 2] += (P[o + 2] + (Bc - P[o + 2]) * snw) * w;
+    rem[i] -= w; if (rem[i] < 0.02) done[i] = 1; n += w * snw;
+    }
+    used += n; dates[sc.date] = (dates[sc.date] ?? 0) + n;
+  }
+  if (used < 1) return null;
+  // (what no clear view covers: the summer photo, with the snow painted on it as before)
+  for (let i = 0; i < N * N; i++) { const o = i * 4; out[o] = acc[i * 3] + P[o] * rem[i]; out[o + 1] = acc[i * 3 + 1] + P[o + 1] * rem[i]; out[o + 2] = acc[i * 3 + 2] + P[o + 2] * rem[i]; out[o + 3] = P[o + 3]; }
+  const top = Object.entries(dates).sort((a, b) => b[1] - a[1])[0][0];
+  WINTER_SEEN.push(top); if (WINTER_SEEN.length > 60) WINTER_SEEN.shift(); winterKeySoon();
+  return out;
+}
+// The key's snow row in Scenic names the imagery's date (the one most of the recent tiles used).
+let wkT = 0; const winterKeySoon = () => { clearTimeout(wkT); wkT = setTimeout(() => updateKey(), 500); };
+const winterDate = () => { if (!WINTER_SEEN.length) return null; const n = {}; for (const d of WINTER_SEEN) n[d] = (n[d] ?? 0) + 1; return Object.entries(n).sort((a, b) => b[1] - a[1])[0][0]; };
 maplibregl.addProtocol('dem', async (p, ac) => {
   const c = tileOf(p.url, 'dem');
   let local = null;
@@ -1707,7 +1852,8 @@ maplibregl.addProtocol('dem', async (p, ac) => {
 async function skiTile(c, iso, ac, bg = false) {
   const { E, N, z } = await elevation(c); gone(ac);
   const s = SHOW_SNOW ? await Promise.race([snowFor(c), sleep(1500).then(() => null)]) : null; gone(ac);
-  const P = SCENIC && SHOW_NAIP && c.z >= 11 ? await photoPixels(c, N, z, ac).catch((e) => { if (e.name === 'AbortError') throw e; return null; }) : null; gone(ac);
+  let P = SCENIC && SHOW_NAIP && c.z >= 11 ? await photoPixels(c, N, z, ac).catch((e) => { if (e.name === 'AbortError') throw e; return null; }) : null; gone(ac);
+  if (P) P = (await busy('WINTER', winterPixels(c, N, P, ac)).catch((e) => { if (e.name === 'AbortError') throw e; return null; })) ?? P; // (the latest clear winter view's colours)
   return paint(c, E, N, z, s, ac?.signal, iso, bg, P);
 }
 maplibregl.addProtocol('ski', track('TILES', (p, ac) => cachedData(p.url, () => skiTile(tileOf(p.url, 'ski'), urlDay(p.url), ac))));
@@ -2359,7 +2505,8 @@ function updateKey(changed = []) {
   const sw = [[5, '<10'], [15, '10'], [25, '20'], [35, '30'], [50, '45+']].map(([m, t]) => `<i style="background:${windCol(m)};border-radius:50%;width:9px;height:9px;margin-right:4px"></i>${t}`).join(' ') + ' MPH';
   const wl = document.getElementById('windleg'); if (wl && !wl.childNodes.length) wl.innerHTML = `WIND ${sw} <i style="background:#fff;height:3px;width:12px;margin-left:8px"></i>DRIFTING SNOW <i style="background:#ce96ff;width:5px;height:5px;border-radius:50%"></i>SETTLING`;
   const sl = document.getElementById('stleg'); if (sl && !sl.childNodes.length) sl.innerHTML = `STATIONS ${sw}`;
-  const sn = leg.querySelector('div[data-k="snow"]'); if (sn) sn.lastChild.textContent = SCENIC ? 'SNOW' : 'SNOW ≥20″'; // (Scenic shows snow at any depth)
+  const wd = SCENIC && SHOW_NAIP ? winterDate() : null; // (and the winter imagery's date)
+  const sn = leg.querySelector('div[data-k="snow"]'); if (sn) sn.lastChild.textContent = SCENIC ? `SNOW${wd ? ` · SATELLITE ${new Date(wd + 'T12:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }).toUpperCase()}` : ''}` : 'SNOW ≥20″'; // (Scenic shows snow at any depth)
   const on = (k) => layerState[k] !== false && (k !== 'avy' || layerState.avy || layerState.sample) && (k !== 'stations' || layerState.wind === false);
   for (const row of leg.querySelectorAll('div[data-k]')) {
     const k = row.dataset.k; row.classList.toggle('off', !on(k));
