@@ -1670,7 +1670,9 @@ async function naipTile(c, ac) {
   const [P0, el, s] = await Promise.all([photoPixels(c, N, c.z, ac), naipElev(c, N).catch(() => null), SHOW_SNOW ? Promise.race([snowFor(c), sleep(1500).then(() => null)]).catch(() => null) : null]); gone(ac);
   if (!P0) return naipNone();
   if (!el) return (await naipData(c, ac)).data;
-  const P = (await busy('WINTER', winterPixels(c, N, P0, ac)).catch((e) => { if (e.name === 'AbortError') throw e; return null; })) ?? P0; gone(ac);
+  // (the satellite's winter colours only zoomed out, to tile zoom 12 - ~10 m pixels there, about the view's own; closer
+  // in its 10 m blotched the 0.6 m photo, so it's the photo with today's snow painted on it)
+  const P = (c.z <= 12 ? await busy('WINTER', winterPixels(c, N, P0, ac)).catch((e) => { if (e.name === 'AbortError') throw e; return null; }) : null) ?? P0; gone(ac);
   return runJob({ kind: 'grade', sk: null, c, E: el.E, N, z: el.z, snow: snowJob(s), showWater: false, showCloud: false, liveShade: false, showGrades: false, scenic: true, photoPx: P, cliffs: SHOW_CLIFFS, photoOnly: true }, ac?.signal, false, !!el.own);
 }
 // The elevation under an imagery tile, N×N: the terrain tile itself (256) or its four next-zoom tiles (512) to zoom
@@ -1688,8 +1690,18 @@ async function naipElev(c, N) {
   }
   return { E, z: 15, own: true };
 }
-// A NAIP tile's bytes ({ data }): saved first, else fetched and kept; a clear PNG where there's no imagery.
+// An imagery tile's bytes ({ data }): saved first, else fetched and kept; a clear PNG where there's no imagery. The
+// source by the setting (Settings, Map: imagery): USDA NAIP (60 cm, summer 2023, statewide), or Esri's World Imagery
+// (Maxar and others, ~30-60 cm, mixed dates - sometimes sharper or less shadowed; credited in the sources box), kept in
+// the browser's cache.
+const ESRI_IMG = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile', ESRI_CACHE = caches.open('esri-img-v1').catch(() => null);
 async function naipData(c, ac) {
+  if (SK.imagery === 'esri') {
+    try {
+      const b = await (await cachedTile(`${ESRI_IMG}/${c.z}/${c.y}/${c.x}`, ESRI_CACHE)).arrayBuffer(), bmp = await createImageBitmap(new Blob([b])), blank = naipBlank(bmp); bmp.close();
+      return { data: blank ? await naipNone() : b };
+    } catch (e) { if (e.name === 'AbortError') throw e; return { data: await naipNone() }; }
+  }
   const keep = (rel, b) => window.__TAURI__?.core?.invoke('save_data', b, { headers: { 'x-path': rel, 'x-pulled': '1' } }).catch(() => {});
   if (window.__TAURI__) {
     try { const r = await fetch(`${LOCAL_LIDAR}/naip/${c.z}/${c.x}/${c.y}.jpg`); if (r.ok) return { data: await r.arrayBuffer() }; } catch { /* not saved */ }
@@ -1885,7 +1897,7 @@ async function skiTile(c, iso, ac, bg = false) {
   const { E, N, z } = await elevation(c); gone(ac);
   const s = SHOW_SNOW ? await Promise.race([snowFor(c), sleep(1500).then(() => null)]) : null; gone(ac);
   let P = SCENIC && SHOW_NAIP && c.z >= 11 ? await photoPixels(c, N, z, ac).catch((e) => { if (e.name === 'AbortError') throw e; return null; }) : null; gone(ac);
-  if (P) P = (await busy('WINTER', winterPixels(c, N, P, ac)).catch((e) => { if (e.name === 'AbortError') throw e; return null; })) ?? P; // (the latest clear winter view's colours)
+  if (P && c.z <= 12) P = (await busy('WINTER', winterPixels(c, N, P, ac)).catch((e) => { if (e.name === 'AbortError') throw e; return null; })) ?? P; // (the latest clear winter view's colours - zoomed out only: closer its 10 m pixels blotched the photo)
   return paint(c, E, N, z, s, ac?.signal, iso, bg, P);
 }
 maplibregl.addProtocol('ski', track('TILES', (p, ac) => cachedData(p.url, () => skiTile(tileOf(p.url, 'ski'), urlDay(p.url), ac))));
@@ -2314,7 +2326,7 @@ const map = new maplibregl.Map({
   },
 });
 map.addControl(new maplibregl.NavigationControl({ visualizePitch: true, showZoom: false }), 'top-right'); // (the compass only: zoom by wheel, pinch or + / −)
-const ATTRIB = new maplibregl.AttributionControl({ compact: true, customAttribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Avalanche NWAC · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Lights NASA Black Marble, streets Esri · Routing OSRM' });
+const ATTRIB = new maplibregl.AttributionControl({ compact: true, customAttribution: 'Terrain USGS 3DEP (AWS Terrain Tiles) · Snow NOAA NOHRSC · Forecast NBM, HRRR, GFS via <a href="https://open-meteo.com/">Open-Meteo</a> · Avalanche NWAC · Imagery USDA NAIP; World Imagery: Esri, Maxar, Earthstar Geographics and the GIS User Community · Winter colours Copernicus Sentinel-2 · Roads, peaks © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Lights NASA Black Marble, streets Esri · Routing OSRM' });
 map.addControl(ATTRIB, 'bottom-right');
 // (MapLibre opens the compact sources box when the map starts, until the first drag: it starts shut instead; ⓘ opens it.)
 const shutAttrib = () => ATTRIB._container?.classList.remove('maplibregl-compact-show'); // (what MapLibre's own first drag does)
@@ -3146,7 +3158,8 @@ function dayPlan(r, iso) {
   if (rr) { drive = rr.gate.min; extraKm = rr.mi * 1.609; via = rr.gate.name; } else if (w) { drive = w.min; road = w.via; }
   // (Paces, transitions, glacier time, gear and stops, earliest start and latest home: the settings' Trip planning.)
   const upP = SK.upPace ?? 4, dnP = SK.downPace ?? 10;
-  const up = (r.app + extraKm + r.gain / 100) / upP, down = (r.len + (r.zt - r.zb) / 100) / dnP, out = (r.exit + extraKm + r.exitGain / 100) / upP;
+  // (The way up: its skin track where there is one - its own length and climbs - else the route's approach.)
+  const A = approachOf(r), up = (A ? A.km + extraKm + Math.max(A.gain, r.gain) / 100 : r.app + extraKm + r.gain / 100) / upP, down = (r.len + (r.zt - r.zb) / 100) / dnP, out = (r.exit + extraKm + r.exitGain / 100) / upP;
   const tour = up + down + out + (SK.transMin ?? 30) / 60 + (r.glacier ? SK.glacierH ?? 1 : 0), dh = drive / 60; // glacier travel: more time (roping up, the slower pace)
   const lat = r.pts[1], lon = r.pts[0], sun = sunTimes(iso, lat, lon);
   // The rest of the day adds up too: gearing up at the car before skinning, changing out of ski gear after, and gas
@@ -3515,7 +3528,18 @@ function colorRuns() {
 const SKIN = new Map(), APPROACH = new Map(); let skinRi = null, apT = 0;
 if (!REPLAY && window.__TAURI__) fetch('http://lidar.localhost/heat/skintracks.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])).then((list) => {
   for (const t of list) SKIN.set(t.i, t);
-  const draw = () => map.getSource('skin')?.setData({ type: 'FeatureCollection', features: list.map((t) => ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: Array.from({ length: t.pts.length / 2 }, (_, k) => [t.pts[2 * k], t.pts[2 * k + 1]]) } })) });
+  // Drawn once each: runs from one trailhead share most of their track (traced a few metres apart), so the longest
+  // goes in whole and each other one only where it leaves those already drawn (more than ~60 m from them).
+  const G = 0.0004, cell = (lon, lat) => `${Math.round(lon / (G * 1.5))},${Math.round(lat / G)}`, taken = new Set(), feats = [];
+  for (const t of [...list].sort((a, b) => b.km - a.km)) {
+    const P = Array.from({ length: t.pts.length / 2 }, (_, k) => [t.pts[2 * k], t.pts[2 * k + 1]]), parts = []; let cur = null;
+    const near = ([lon, lat]) => { for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) if (taken.has(`${Math.round(lon / (G * 1.5)) + dx},${Math.round(lat / G) + dy}`)) return true; return false; };
+    for (const p of P) { if (near(p)) { if (cur?.length > 1) parts.push(cur); cur = null; } else (cur ??= parts.length || P.indexOf(p) === 0 ? [] : []).push(p); }
+    if (cur?.length > 1) parts.push(cur);
+    for (const p of P) taken.add(cell(p[0], p[1]));
+    if (parts.length) feats.push({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: parts } });
+  }
+  const draw = () => map.getSource('skin')?.setData({ type: 'FeatureCollection', features: feats });
   if (map.getSource('skin')) draw(); else map.once('load', draw);
 }).catch(() => {});
 function approachOf(r) {
@@ -3533,8 +3557,8 @@ function approachOf(r) {
     return { e, d: Math.max(0, sn.fit.A[o] + sn.fit.B[o] * e + snowFix(sn.fit, o, e)) };
   })).then((D) => {
     if (D.some((x) => x == null)) { APPROACH.delete(t); return; }
-    let bareKm = 0, topBare = -Infinity; D.forEach((x, k) => { if (x.d < 12) { bareKm += Ls[k]; topBare = Math.max(topBare, x.e); } });
-    APPROACH.set(t, { km: t.km, bareKm, snowFt: bareKm > 0 ? topBare / FT : null });
+    let bareKm = 0, topBare = -Infinity, gain = 0; D.forEach((x, k) => { if (x.d < 12) { bareKm += Ls[k]; topBare = Math.max(topBare, x.e); } if (k && x.e > D[k - 1].e) gain += x.e - D[k - 1].e; });
+    APPROACH.set(t, { km: t.km, gain: Math.max(gain, D[D.length - 1].e - D[0].e), bareKm, snowFt: bareKm > 0 ? topBare / FT : null }); // (gain: its climbs, m, every ~250 m)
     clearTimeout(apT); apT = setTimeout(() => { COV_VER++; bestRun(); rcDone = null; colorRuns(); window.rankRefresh?.(); }, 1500);
   }, () => APPROACH.delete(t));
   return null;
@@ -5885,6 +5909,7 @@ window.underTheHood = underTheHood;
 window.SKISET?.on((k) => {
   TRAIL = SK.trail; STREAK_SPEED = SK.streakSpeed; MAXLABELS = SK.peaksMax; CAM_CLEAR = SK.camClear;
   if (k === 'exagFar' || k === 'exagNear') { if (layerState['3d'] !== false) map.setTerrain(terrainNow()); }
+  if (k === 'imagery') { map.getSource('naip')?.setTiles([`naip://{z}/{x}/{y}?s=${++NAIP_GEN}`]); if (SCENIC) refreshTiles(); }
   if (k === 'pixelCap') map.setPixelRatio?.(Math.min(devicePixelRatio || 1, SK.pixelCap || 3));
   if (k === 'mbUse' || k === 'mbHours') { MB_GEN++; if (FORCING) setDay(day); return; }
   if (k === 'peaksMax') { drawPeaks(); return; }

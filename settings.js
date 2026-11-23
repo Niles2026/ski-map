@@ -35,6 +35,7 @@
     ['keyPan', 450, 'Arrow-key flying speed', 'num', [150, 1200, 50, 'px/s'], 'Map'],
     ['camClear', 150, 'Keep the camera above the ground by', 'num', [50, 600, 25, 'm'], 'Map'],
     ['confSecs', 9, 'Forecast confidence panel stays for', 'num', [3, 30, 1, 's'], 'Map'],
+    ['imagery', 'naip', 'Aerial imagery (IM, Scenic)', 'sel', [['naip', 'USDA NAIP - 60 cm, summer 2023'], ['esri', 'Esri World Imagery - mixed sources and dates']], 'Map'],
 
     ['streakDensity', 1, 'Wind streaks', 'sel', [[0.4, 'Few'], [0.7, 'Fewer'], [1, 'Normal'], [1.5, 'More'], [2.2, 'Many']], 'Wind streaks'],
     ['streakSpeed', 0.3, 'Streak speed', 'num', [0.1, 1.5, 0.1, '×'], 'Wind streaks'],
