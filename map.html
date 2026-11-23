@@ -3534,7 +3534,8 @@ if (!REPLAY && window.__TAURI__) fetch('http://lidar.localhost/heat/skintracks.j
   for (const t of [...list].sort((a, b) => b.km - a.km)) {
     const P = Array.from({ length: t.pts.length / 2 }, (_, k) => [t.pts[2 * k], t.pts[2 * k + 1]]), parts = []; let cur = null;
     const near = ([lon, lat]) => { for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) if (taken.has(`${Math.round(lon / (G * 1.5)) + dx},${Math.round(lat / G) + dy}`)) return true; return false; };
-    for (const p of P) { if (near(p)) { if (cur?.length > 1) parts.push(cur); cur = null; } else (cur ??= parts.length || P.indexOf(p) === 0 ? [] : []).push(p); }
+    let prev = null; // (a piece starts from the shared line's last point, so it joins it)
+    for (const p of P) { if (near(p)) { if (cur) { cur.push(p); if (cur.length > 1) parts.push(cur); } cur = null; } else (cur ??= prev ? [prev] : []).push(p); prev = p; }
     if (cur?.length > 1) parts.push(cur);
     for (const p of P) taken.add(cell(p[0], p[1]));
     if (parts.length) feats.push({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: parts } });

@@ -1,8 +1,8 @@
 ﻿// Skin tracks from Strava's winter heatmap (tools/heat-receiver.mjs or a strava-heat-z13.json download; kept on this
 // PC only). For each descent with a trailhead: the cheapest way from the trailhead to the run's top across the heat,
 // on a ~26 m grid (z13 512 px tiles, four pixels a cell) - a hot pixel is cheap, a cold one ~20 times dearer, so the
-// path follows the beaten track where there is one and cuts across only where there isn't. A track with under a third
-// of its length on heat is dropped (no track to follow). Writes %USERPROFILE%\Ski map data\heat\skintracks.json:
+// path follows the beaten track where there is one. A track with under 80% of its length on heat, or more than ~500 m
+// in one go off it, is dropped (no track to follow: the line would be made up). Writes %USERPROFILE%\Ski map data\heat\skintracks.json:
 // [{ i: route index, pts: [lon, lat, ...], heat: share of the length on heat, km }] - the map reads it from there.
 //   node tools/skintracks.mjs [path to strava-heat-z13.json to unpack first]
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
@@ -68,8 +68,11 @@ for (const [ri, r] of window.ROUTES.entries()) {
     }
   }
   if (from[G] < 0) continue;
-  const P = []; let onHeat = 0, n = 0; for (let u = G; u >= 0; u = from[u]) { P.push(u); n++; if (heat[u] > 0.1) onHeat++; }
-  if (onHeat / n < 0.33) continue;
+  const P = []; let onHeat = 0, n = 0, cold = 0, coldMax = 0;
+  for (let u = G; u >= 0; u = from[u]) { P.push(u); n++; if (heat[u] > 0.1) { onHeat++; cold = 0; } else coldMax = Math.max(coldMax, ++cold); }
+  // Only where people actually skin: 80% of it on heat, and nowhere more than ~500 m (20 cells) off it - else the
+  // cheapest line cuts straight across ridges and cliffs where nobody goes (Slate Mountain, 23 Nov 2026).
+  if (onHeat / n < 0.8 || coldMax > 20) continue;
   P.reverse(); const pts = []; // every other cell (~50 m), the ends kept
   for (let k = 0; k < P.length; k++) if (k % 2 === 0 || k === P.length - 1) { const u = P[k], px = (X0 + (u % W) * CELL + 1) / TP, py = (Y0 + ((u / W) | 0) * CELL + 1) / TP; pts.push(+lonOf(px).toFixed(5), +latOf(py).toFixed(5)); }
   let km = 0; for (let k = 2; k < pts.length; k += 2) km += Math.hypot((pts[k] - pts[k - 2]) * 111.32 * Math.cos(pts[k + 1] * D2R), (pts[k + 1] - pts[k - 1]) * 110.54);
