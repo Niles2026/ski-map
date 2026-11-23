@@ -2296,7 +2296,7 @@ const map = new maplibregl.Map({
         paint: { 'line-color': hov('#e2ccff', '#a98bd6'), 'line-width': hov(3, 1.1), 'line-opacity': hov(1, 0.45), ...dash([0.1, 3]) } },
       { id: 'r-up', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'up'], layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': hov('#c4fff9', '#7fe0d8'), 'line-width': hov(3, 1.1), 'line-opacity': hov(1, 0.5), ...dash([0.1, 3]) } },
-      { id: 'skin', type: 'line', source: 'skin', minzoom: 10, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#7fe0d8', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 14, 1.8], 'line-opacity': 0.55 } },
+      { id: 'skin', type: 'line', source: 'skin', minzoom: 10, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#7fe0d8', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 14, 1.8], 'line-opacity': ['case', ['get', 'est'], 0.3, 0.6] } }, // (estimated from the terrain: fainter)
       { id: 'r-down', type: 'line', source: 'routes', filter: ['==', ['get', 'kind'], 'down'], layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': hov('#e2ccff', ['coalesce', ['feature-state', 'c'], '#c9a2ff']), 'line-width': hov(4.2, 2.2), 'line-opacity': hov(1, ['case', ['boolean', ['feature-state', 'hz'], false], 0, 0.9]) } }, // (a hazard run: its dashes instead, r-haz; hovered, the whole line)
       { id: 'r-haz', type: 'line', source: 'routesHaz', layout: { 'line-cap': 'butt' }, paint: { 'line-color': '#ff6b5a', 'line-width': 2.4, 'line-opacity': 0.95 } },
@@ -3340,7 +3340,7 @@ function card(r, plan, s, head, foot) {
       ${s.haz?.length ? stat('HAZARD', s.haz.join(' · '), BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"') : ''}
       ${(() => { const A = approachOf(r); if (!A) return ''; const mi = (k) => (k * 0.6214).toFixed(1), bare = A.bareKm >= 0.1;
         const txt = bare ? `SNOW FROM ${(Math.round(A.snowFt / 100) * 100).toLocaleString('en-US')} FT · ${mi(A.bareKm)} MI BARE` : 'SNOW ALL THE WAY';
-        return stat(`APPROACH · SKIN TRACK ${mi(A.km)} MI`, txt, !bare ? GOOD : A.bareKm / A.km < 0.35 ? OKC : BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
+        return stat(`APPROACH · SKIN TRACK ${mi(A.km)} MI${A.est ? ' (EST.)' : ''}`, txt, !bare ? GOOD : A.bareKm / A.km < 0.35 ? OKC : BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
       ${stat('STORM TOTAL', b ? `${Math.round(b.stormIn)}″` : '–', b ? (b.stormIn > 30 ? OKC : b.stormIn >= 6 ? GOOD : DIM) : DIM)}
       ${stat('SLR', b ? `${b.slr}:1` : '–', b ? (b.slr >= 12 ? GOOD : b.slr >= 9 ? OKC : BAD) : DIM)}
@@ -3528,17 +3528,18 @@ function colorRuns() {
 const SKIN = new Map(), APPROACH = new Map(); let skinRi = null, apT = 0;
 if (!REPLAY && window.__TAURI__) fetch('http://lidar.localhost/heat/skintracks.json', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : [])).then((list) => {
   for (const t of list) SKIN.set(t.i, t);
-  // Drawn once each: runs from one trailhead share most of their track (traced a few metres apart), so the longest
-  // goes in whole and each other one only where it leaves those already drawn (more than ~60 m from them).
+  // Drawn once each: runs from one trailhead share most of their track (traced a few metres apart), so the tracks on
+  // Strava's heat go in first, longest first, and each other one only where it leaves those already drawn (more than
+  // ~60 m from them). Estimated ones (from the terrain alone) are fainter.
   const G = 0.0004, cell = (lon, lat) => `${Math.round(lon / (G * 1.5))},${Math.round(lat / G)}`, taken = new Set(), feats = [];
-  for (const t of [...list].sort((a, b) => b.km - a.km)) {
+  for (const t of [...list].sort((a, b) => (!!a.est - !!b.est) || b.km - a.km)) {
     const P = Array.from({ length: t.pts.length / 2 }, (_, k) => [t.pts[2 * k], t.pts[2 * k + 1]]), parts = []; let cur = null;
     const near = ([lon, lat]) => { for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) if (taken.has(`${Math.round(lon / (G * 1.5)) + dx},${Math.round(lat / G) + dy}`)) return true; return false; };
     let prev = null; // (a piece starts from the shared line's last point, so it joins it)
     for (const p of P) { if (near(p)) { if (cur) { cur.push(p); if (cur.length > 1) parts.push(cur); } cur = null; } else (cur ??= prev ? [prev] : []).push(p); prev = p; }
     if (cur?.length > 1) parts.push(cur);
     for (const p of P) taken.add(cell(p[0], p[1]));
-    if (parts.length) feats.push({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: parts } });
+    if (parts.length) feats.push({ type: 'Feature', properties: { est: !!t.est }, geometry: { type: 'MultiLineString', coordinates: parts } });
   }
   const draw = () => map.getSource('skin')?.setData({ type: 'FeatureCollection', features: feats });
   if (map.getSource('skin')) draw(); else map.once('load', draw);
@@ -3559,7 +3560,10 @@ function approachOf(r) {
   })).then((D) => {
     if (D.some((x) => x == null)) { APPROACH.delete(t); return; }
     let bareKm = 0, topBare = -Infinity, gain = 0; D.forEach((x, k) => { if (x.d < 12) { bareKm += Ls[k]; topBare = Math.max(topBare, x.e); } if (k && x.e > D[k - 1].e) gain += x.e - D[k - 1].e; });
-    APPROACH.set(t, { km: t.km, gain: Math.max(gain, D[D.length - 1].e - D[0].e), bareKm, snowFt: bareKm > 0 ? topBare / FT : null }); // (gain: its climbs, m, every ~250 m)
+    // (km: its length with the switchbacks it needs, tools/skintracks.mjs eff, bare in proportion; gain: the tracer's,
+    // from the ground every ~26 m, else its climbs here every ~250 m)
+    const k = t.eff && t.km ? t.eff / t.km : 1;
+    APPROACH.set(t, { km: t.eff ?? t.km, gain: t.gain ?? Math.max(gain, D[D.length - 1].e - D[0].e), bareKm: bareKm * k, snowFt: bareKm > 0 ? topBare / FT : null, est: !!t.est });
     clearTimeout(apT); apT = setTimeout(() => { COV_VER++; bestRun(); rcDone = null; colorRuns(); window.rankRefresh?.(); }, 1500);
   }, () => APPROACH.delete(t));
   return null;
