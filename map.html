@@ -926,8 +926,8 @@ function paintCore(job) {
         const slS = Math.atan(Math.hypot(gx, gy)) / D2R, cont = lit * lit * (3 - 2 * lit);
         R = 0.05 + 0.30 * cont; Gc = 0.058 + 0.32 * cont; B = 0.075 + 0.37 * cont;
         // (Snow at any depth, from half an inch: a dusting shows too.)
-        const o = (r * N + k) * 4, P = job.P;
-        // With the aerial photo (job.P, this tile's pixels): the summer photo only where there's no snow. Where there
+        const o = (r * N + k) * 4, P = job.photoPx;
+        // With the aerial photo (job.photoPx, this tile's pixels): the summer photo only where there's no snow. Where there
         // is, the snow, lit by the relief - and in the timber, snowy pines: the photo's dark tree crowns kept (the
         // canopy is the photo's darkest ground), frosted a little toward blue-grey, with the snow between them. Steep
         // rock that sheds its snow stays the photo's.
@@ -1185,7 +1185,7 @@ function pump() {
     // A grid built for this job alone is moved to the worker, not copied (megabytes a tile otherwise serialised here);
     // only when it is the whole of its buffer and not moved already.
     const E = q.own && q.job.E, xfer = E && E.byteLength > 0 && E.byteOffset === 0 && E.buffer.byteLength === E.byteLength ? [E.buffer] : [];
-    if (q.job.P) xfer.push(q.job.P.buffer); // (the photo's pixels, read for this job alone)
+    if (q.job.photoPx?.buffer) xfer.push(q.job.photoPx.buffer); // (the photo's pixels, read for this job alone; not P - the cloud jobs' padding)
     w.busy = true; pending.set(q.seq, q.resolve); w.postMessage({ id: q.seq, job: q.job }, xfer);
   }
 }
@@ -1224,7 +1224,7 @@ function paint(c, E, N, z, snowArea, signal, iso = day, bg = false, P = null) {
     snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
   }
   // (elevation() merged a fresh grid for this tile when it went a zoom deeper; at its own zoom E is the shared decoded tile)
-  return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES, scenic: SCENIC, P }, signal, bg, z > c.z);
+  return runJob({ kind: 'grade', sk: stateFor(iso).key, c, E, N, z, snow, showWater: SHOW_WATER, showCloud: SHOW_CLOUD, liveShade: LIDAR_ON, showGrades: SHOW_GRADES, scenic: SCENIC, photoPx: P }, signal, bg, z > c.z);
 }
 const tileOf = (url, scheme) => { const [z, x, y] = url.slice(scheme.length + 3).split(/[?.]/)[0].split('/').map(Number); return { z, x, y }; };
 const gone = (ac) => { if (ac?.signal?.aborted) throw new DOMException('aborted', 'AbortError'); };
