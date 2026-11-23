@@ -2188,14 +2188,26 @@ map.on('load', () => { loadStations(); scheduleStations(); });
 const KIND_LABEL = { down: 'DESCENT', tour: 'TRAVERSE', up: 'APPROACH / CLIMB' };
 let hoverId = null;
 const unhover = () => { if (hoverId != null) map.setFeatureState({ source: 'routes', id: hoverId }, { hover: false }); hoverId = null; };
-map.on('mousemove', 'r-hit', (e) => {
-  const f = e.features[0]; if (!f) return;
+// (Not MapLibre's layer mousemove: with the 3D terrain, every mouse event it builds reads the GPU's depth image to put
+// the pointer on the ground - a stall each time, and a fast mouse sends hundreds a second. Here once a frame at most,
+// only when the pointer has moved, and not while the map moves.)
+let hovPt = null, hovRaf = 0, hovOn = false;
+const hoverOff = () => { if (!hovOn) return; hovOn = false; unhover(); pointer(false); tip.remove(); };
+function hoverStep() {
+  hovRaf = 0; if (!hovPt || map.isMoving() || !map.getLayer('r-hit')) return;
+  const f = map.queryRenderedFeatures(hovPt, { layers: ['r-hit'] })[0]; if (!f) { hoverOff(); return; }
+  hovOn = true;
   if (hoverId !== f.id) { unhover(); hoverId = f.id; map.setFeatureState({ source: 'routes', id: f.id }, { hover: true }); }
   const r = ROUTES[f.id]; pointer(true);
   const pl = r.kind === 'down' && r.acc != null ? dayPlan(r, day) : null;
-  tip.setLngLat(e.lngLat).setHTML(`<b>${pl && !pl.fits ? `${TENT(14)} ` : ''}${r.name.toUpperCase()}</b><br><span style="color:#aab9cd">${KIND_LABEL[r.kind] ?? 'ROUTE'} · ${r.src}${pl && !pl.fits ? ' · OVERNIGHT' : ''}${r.glacier ? ' · GLACIER' : ''}</span>`).addTo(map);
-});
-map.on('mouseleave', 'r-hit', () => { unhover(); pointer(false); tip.remove(); });
+  tip.setLngLat(map.unproject(hovPt)).setHTML(`<b>${pl && !pl.fits ? `${TENT(14)} ` : ''}${r.name.toUpperCase()}</b><br><span style="color:#aab9cd">${KIND_LABEL[r.kind] ?? 'ROUTE'} · ${r.src}${pl && !pl.fits ? ' · OVERNIGHT' : ''}${r.glacier ? ' · GLACIER' : ''}</span>`).addTo(map);
+}
+map.getCanvasContainer().addEventListener('pointermove', (e) => {
+  const b = map.getCanvas().getBoundingClientRect(), p = [e.clientX - b.left, e.clientY - b.top];
+  if (hovPt && Math.abs(p[0] - hovPt[0]) + Math.abs(p[1] - hovPt[1]) < 2) return; hovPt = p;
+  if (!hovRaf) hovRaf = requestAnimationFrame(hoverStep);
+}, { passive: true });
+map.getCanvasContainer().addEventListener('pointerleave', () => { hovPt = null; hoverOff(); });
 
 // ---------- Avalanche forecast: NWAC's zones and danger (avalanche.org's public API), drawn in NWAC's danger colours
 // (grey: no rating, as in the early season). Display only: the danger is in the click popup and the run cards, and
@@ -2593,7 +2605,8 @@ function withDay(S, fn) {
 // is waiting or the idle time is nearly gone, and a day's grades (gradesFor, 0.1 s+ in one go) only in a long idle
 // spell. Dropped when another day is picked or the forecast changes (GEN); the scores wait for the map and the
 // avalanche forecasts (none are kept before those). Off with the look-ahead (settings, Resources).
-let warmTok = 0;
+let warmTok = 0, LAST_INPUT = 0; // LAST_INPUT: when the map was last touched (pointer, wheel, key)
+for (const ev of ['pointerdown', 'pointermove', 'wheel', 'keydown']) addEventListener(ev, () => { LAST_INPUT = performance.now(); }, { passive: true, capture: true });
 function warmDays() {
   if (!FORCING || SK.prefetch === false || typeof requestIdleCallback !== 'function') return;
   const tok = ++warmTok, g = GEN, d0 = DAYS.indexOf(day);
@@ -2610,7 +2623,9 @@ function warmDays() {
     const end = performance.now() + dl.timeRemaining() - 1;
     while (di < order.length && performance.now() < end) {
       const iso = order[di], S = DS.get(iso);
-      if (!S) { if (dl.timeRemaining() > 30 && !busy()) { dayState(iso); break; } later(500); return; } // (one day's grades per idle spell)
+      // (One day's grades per idle spell: a long one, or - when something animates every frame, the wind or the selected
+      // run, and idle spells never last 30 ms - once nothing has been touched for 1.5 s and the map is still.)
+      if (!S) { if ((dl.timeRemaining() > 30 || performance.now() - LAST_INPUT > 1500) && !busy()) { dayState(iso); break; } later(500); return; }
       if (!AVY.loaded) { di++; ri = 0; continue; } // (grades only until then: warmDays runs again once it's in)
       withDay(S, () => { for (; ri < ROUTES.length && performance.now() < end; ri++) { const r = ROUTES[ri]; if (RUN_COL !== 'off' ? r.kind === 'down' : dayFits(r, iso)) runScore(r, iso); } });
       if (tok !== warmTok || GEN !== g) return;
@@ -3021,7 +3036,7 @@ function streakCol(t) {
   return [m(255), m(240), m(200), a];
 }
 function drawSel(cur) { // cur: { seg: [lng, lat] from the tail to the head, segD: their distances along the run (m) }, or null
-  selDirty = false;
+  selDirty = false; window.fpsTick?.();
   const cv = map.getCanvas(), w = cv.clientWidth, h = cv.clientHeight, dpr = devicePixelRatio || 1, W = Math.round(w * dpr), H = Math.round(h * dpr);
   if (selCv.width !== W || selCv.height !== H) { selCv.width = W; selCv.height = H; selCv.style.width = `${w}px`; selCv.style.height = `${h}px`; }
   const g = selCv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
@@ -3493,7 +3508,7 @@ function seedPart(p, w, h, first = false) {
 }
 function windFrame() {
   if (!windOn) return;
-  windRaf = requestAnimationFrame(windFrame);
+  windRaf = requestAnimationFrame(windFrame); window.fpsTick?.();
   if (!windField || windFieldDirty) buildWindField();
   const { w, h } = windField, g = windCv.getContext('2d'), dpr = devicePixelRatio || 1;
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h); g.lineCap = 'round';
@@ -4339,14 +4354,14 @@ window.skiBench = async () => {
   // Summary per part: the median click (the main thread blocked), mean frame rate, the worst frame, the peak heap.
   const med = (a) => { const s = [...a].sort((x, y) => x - y); return s.length ? s[s.length >> 1] : null; };
   const sum = (a) => (a.length ? { click: med(a.map((x) => x.sync)), fps: a.reduce((s, x) => s + x.fps, 0) / a.length, worst: Math.max(...a.map((x) => x.worst)), heap: Math.max(...a.map((x) => x.heap ?? 0)) || null } : null);
-  const now = { at: new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), zoom: map.getZoom(), pitch: map.getPitch(), noRun: sum(res.noRun), run: sum(res.run), wind: sum(res.wind), stopped: stop };
+  const now = { at: new Date().toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), zoom: map.getZoom(), pitch: map.getPitch(), noRun: sum(res.noRun), run: sum(res.run), wind: sum(res.wind), all: sum([...res.noRun, ...res.run, ...res.wind]), stopped: stop };
   let prev = null; try { prev = JSON.parse(localStorage.getItem('ski-map-bench') || 'null'); localStorage.setItem('ski-map-bench', JSON.stringify(now)); } catch { /* fine */ }
   const fpsCol = (f) => (f >= 50 ? GOOD : f >= 30 ? OKC : BAD), msCol = (m) => (m <= 50 ? GOOD : m <= 150 ? OKC : BAD);
   const cell = (x, p, k) => { if (!x) return '<td>–</td>'; const v = x[k], pv = p?.[k]; const col = k === 'fps' ? fpsCol(v) : k === 'heap' ? '#cfd8e6' : msCol(v); return `<td style="text-align:right;padding:3px 0 3px 12px"><b style="color:${col}">${Math.round(v)}</b>${pv != null ? `<span style="color:#6f7d90"> · ${Math.round(pv)}</span>` : ''}</td>`; };
   const row = (label, k) => `<tr><td style="color:#8e9db2;padding:3px 0">${label}</td>${['click', 'fps', 'worst', 'heap'].map((c) => cell(now[k], prev?.[k], c)).join('')}</tr>`;
   el.innerHTML = `<div style="display:flex;justify-content:space-between;font:600 10px Inter,sans-serif;letter-spacing:2.5px;color:#8e9db2"><span>BENCHMARK${stop ? ' (STOPPED)' : ''} · ZOOM ${now.zoom.toFixed(1)}, ${Math.round(now.pitch)}° TILT</span><span class="x" style="cursor:pointer;font-size:18px;line-height:10px">×</span></div>
     <table style="width:100%;border-collapse:collapse;margin-top:10px;font-variant-numeric:tabular-nums"><tr style="color:#6f7d90;font-size:9.5px;letter-spacing:1.2px"><td></td><td style="text-align:right">DAY CLICK MS</td><td style="text-align:right">FPS</td><td style="text-align:right">WORST MS</td><td style="text-align:right">HEAP MB</td></tr>
-    ${row('NO RUN', 'noRun')}${row('RUN SELECTED', 'run')}${row('WIND ON', 'wind')}</table>
+    ${row('NO RUN', 'noRun')}${row('RUN SELECTED', 'run')}${row('WIND ON', 'wind')}${row('ALL', 'all').replace('<tr>', '<tr style="border-top:1px solid #1c2533;font-weight:700">')}</table>
     <div style="margin-top:8px;color:#6f7d90;font-size:10px">${prev ? `GREY: THE LAST RUN (${prev.at}, ZOOM ${prev.zoom?.toFixed(1)}, ${Math.round(prev.pitch ?? 0)}°)` : 'THE NEXT RUN WILL SHOW THESE BESIDE IT'} · DAY CLICK: MEDIAN TIME THE MAP IS FROZEN</div>`;
   el.querySelector('.x').onclick = () => el.remove();
 };
@@ -4356,14 +4371,20 @@ window.skiBench = async () => {
   const el = document.createElement('div'); el.id = 'fps'; document.body.append(el);
   el.style.cssText = 'position:absolute;right:44px;bottom:8px;z-index:6;font:600 10px Inter,sans-serif;letter-spacing:1.5px;color:#8e9db2;background:#0b1018cc;border:1px solid #1c2533;border-radius:5px;padding:3px 7px;pointer-events:none;font-variant-numeric:tabular-nums';
   let on = true; try { on = localStorage.getItem('ski-map-fps') !== '0'; } catch { /* shown */ }
-  let n = 0, worst = 0, t0 = performance.now(), last = t0;
-  const tick = (t) => {
-    n++; worst = Math.max(worst, t - last); last = t;
-    if (t - t0 >= 500) { const f = Math.round(n * 1000 / (t - t0)); el.textContent = `${f} FPS · ${Math.round(worst)} MS`; el.style.color = f >= 50 ? '#8e9db2' : f >= 30 ? OKC : BAD; n = 0; worst = 0; t0 = t; }
-    requestAnimationFrame(tick);
-  };
+  // (It counts the frames the map actually draws - MapLibre's redraws, the wind streaks', the selected run's - not a
+  // loop of its own: a counter running every frame kept the page from ever being idle long enough for the other days
+  // to be prepared ahead (warmDays), and every day click then paid for its day's grades. Still: '— FPS'.)
+  let n = 0, worst = 0, t0 = performance.now(), last = 0;
+  window.fpsTick = () => { const t = performance.now(); if (t - last < 4) return; if (last) worst = Math.max(worst, t - last); last = t; n++; };
+  map.on('render', fpsTick);
+  setInterval(() => {
+    if (!on) return; const t = performance.now(), idle = t - last > 600;
+    if (idle) { el.textContent = '— FPS'; el.style.color = '#8e9db2'; }
+    else { const f = Math.round(n * 1000 / (t - t0)); el.textContent = `${f} FPS · ${Math.round(worst)} MS`; el.style.color = f >= 50 ? '#8e9db2' : f >= 30 ? OKC : BAD; }
+    n = 0; worst = 0; t0 = t;
+  }, 500);
   const show = (v) => { on = v; el.style.display = v ? '' : 'none'; try { localStorage.setItem('ski-map-fps', v ? '1' : '0'); } catch { /* fine */ } };
-  show(on); requestAnimationFrame(tick);
+  show(on);
   addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'f' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !e.target.closest?.('input, textarea, [contenteditable]')) { e.preventDefault(); show(!on); } });
 }
 // Updates in the background (the app, main.rs DiskAssets): when the map's files are republished (app/publish-web.mjs)
