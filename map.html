@@ -339,8 +339,26 @@ async function fetchFresh(quiet) {
   const got = await SkiForcing.fetchForcing(keep.map((p) => PTS[p]), { start: addDays(today, -2), end: addDays(today, NDAYS - 1), tz: TZ, host: REPLAY ? 'historical-forecast-api.open-meteo.com' : undefined,
     onProgress: (n, t) => say(`${Math.round(n / t * 100)}%`), onWait: () => say('(OPEN-METEO RATE LIMIT: WAITING A MINUTE)') });
   const F = new Array(PTS.length).fill(null); keep.forEach((p, k) => { F[p] = got[k]; });
+  if (!REPLAY) keepHistory(F, (await savedForcing())?.F);
   try { await fcache?.put(FKEY, new Response(JSON.stringify(F), { headers: { 'x-at': String(Date.now()), 'content-type': 'application/json' } })); } catch { /* too big or blocked */ }
   return F;
+}
+// A fetch reaches 2 days back (more and Open-Meteo counts each request double), but the snow on the ground can be older
+// than that (ageSnow looks 5 days back): the saved forecast's earlier hours are kept in front of the new one, up to 7
+// days back, so the map sees the last storm while it's used every day or so - no extra calls. (Only where both have the
+// hour series; each hourly field together.)
+const HIST_H = 7 * 24;
+function keepHistory(F, old) {
+  if (!old) return;
+  F.forEach((N, p) => {
+    const O = old[p]; if (!N || !O?.time?.length || !N.time?.length) return;
+    const k = O.time.indexOf(N.time[0]); if (k <= 0) return;
+    const s0 = Math.max(0, k - (HIST_H - 48)), n = N.time.length; // (the fetch itself has 48 hours of the past)
+    for (const key of Object.keys(N)) {
+      const a = N[key], b = O[key]; if (!Array.isArray(a) || a.length !== n) continue; // (fields left empty, as z850)
+      N[key] = (Array.isArray(b) && b.length === O.time.length ? b.slice(s0, k) : new Array(k - s0).fill(null)).concat(a); // (a field the old one lacks: empty hours)
+    }
+  });
 }
 async function loadForcing(use) {
   const s = await savedForcing();

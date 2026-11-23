@@ -104,7 +104,8 @@
   function ageSnow(F, iEnd, z, opt = {}) {
     const { az = null, slope = 30, lat = 47.5, lon = -121.5, dayStart = iEnd - 11, ridgeDrop = null } = opt;
     const sl = slope * D2R, n = az == null ? null : [Math.sin(sl) * Math.sin(az * D2R), Math.sin(sl) * Math.cos(az * D2R), Math.cos(sl)];
-    let water = 0, rho = 100, ageH = 999, crust = false, moist = 0, windH = 0, wu = 0, wv = 0, softens = false, moved = 0, movedSp = 0;
+    let water = 0, rho = 100, ageH = 999, crust = false, moist = 0, windH = 0, wu = 0, wv = 0, softens = false, moved = 0, movedSp = 0, warmSeen = false;
+    const short = iEnd - 120 < 0; // (the forecast doesn't reach 5 days back: older snow is there unseen)
     for (let i = Math.max(0, iEnd - 120); i <= Math.max(iEnd, dayStart + 15); i++) {
       if (F.P[i] === undefined) break;
       const L = levels(F, i); if (!L) continue;
@@ -118,6 +119,7 @@
         rho = water + s > 0 ? (rho * water + (1000 / k) * s) / (water + s) : 1000 / k; water += s;
         if (cm >= 0.5) ageH = 0; else ageH++;
       } else ageH++;
+      if (r > 0.3 || heat > 0.5) warmSeen = true; // (rain or a thaw anywhere in what we can see: whatever was there before may have crusted)
       if (water <= 0) continue;
       rho += (350 - rho) * 0.006 * Math.exp(0.12 * Math.min(T, 0));               // settling
       const w = windAt(F, i, z);
@@ -138,7 +140,10 @@
     const lee = facing > 120 ? 1 : facing > 60 ? (facing - 60) / 60 * 0.6 : 0, windward = facing < 60 ? 1 : 0;
     const loadIn = moved * exposure * lee / 2.54, scourIn = moved * scourOf(z, ridgeDrop) * windward / 2.54;
     const recentIn = Math.max(0, water / Math.max(rho, 50) * 100 / 2.54 - scourIn * 0.8);
-    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, driftKmh: windKmh, exposure, facing, loadIn, scourIn, softens };
+    // unseenSoft: the snow under what we can see is older than the forecast reaches, and nothing we can see would have
+    // crusted it (no rain, no thaw on this slope, no crust): it's likely still settled snow, not firm.
+    const unseenSoft = short && !warmSeen && !crust;
+    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, driftKmh: windKmh, exposure, facing, loadIn, scourIn, softens, unseenSoft };
   }
 
   // One location, one elevation band (lo–hi, m), one day (i0: that day's midnight in the hourly series).
@@ -192,7 +197,8 @@
     // still is (light and recent nearly in full, dense or crusted hardly) - so a cold dry day doesn't wipe it out.
     const ag = ageSnow(F, i0 + 11, mid);
     const older = Math.max(0, ag.recentIn * 2.54 - depth);
-    const fresh = depth + 0.7 * older * clamp((260 - ag.rho) / 150, 0.1, 1) * (ag.crust ? 0.25 : 1);
+    // (Older snow we can't see, cold since: counted as ~12 cm of settled snow, ~200 kg/m³.)
+    const fresh = depth + 0.7 * older * clamp((260 - ag.rho) / 150, 0.1, 1) * (ag.crust ? 0.25 : 1) + (ag.unseenSoft ? 0.7 * 12 * 0.4 : 0);
     const score = (1 - Math.exp(-fresh / 22)) * clamp((slr - 5) / 7, 0.3, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
       * (rain > 4 ? 0.25 : rain > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1)
       * (daySnowLine > mid && cloud < 50 ? 1 - 0.08 - 0.17 * sunS : 1); // above freezing and clear: warms the snow, more so with a high sun
@@ -257,6 +263,7 @@
         return { key: 'settled', label: `SETTLED, DENSER SNOW${old}` };
       }
       if (st.softens && b.cloud < 50) return (b.sunS ?? 0) > 0.4 ? { key: 'corn', label: 'CORN (SOFTENS MIDDAY)' } : { key: 'crust', label: 'SUN-SOFTENED, CRUST LATER' };
+      if (st.unseenSoft) return { key: 'settled', label: st.recentIn >= 0.5 ? 'A DUSTING ON SETTLED SNOW' : 'SETTLED, OLDER SNOW' };
       return { key: 'firm', label: 'FIRM, OLD SNOW' };
     }
     const warm = b.daySnowLine > z; // above freezing at the run by day
