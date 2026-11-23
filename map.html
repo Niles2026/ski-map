@@ -258,7 +258,7 @@ const status = (t) => { const s = document.getElementById('status'); s.textConte
 // What's loading, in a small strip at the bottom: requests in flight by kind (busy / track), plus the runs whose snow
 // cover is still being read, the avalanche forecast and meteoblue's zones. Shown while anything is, and gone half a
 // second after the last finishes.
-const LOADING = { LIDAR: 0, IMAGERY: 0, TILES: 0, WX: 0, SNOW: 0, STATIONS: 0 };
+const LOADING = { LIDAR: 0, IMAGERY: 0, TILES: 0, WX: 0, SNOW: 0, STATIONS: 0, BASEMAP: 0 }; // (BASEMAP: tiles left of the statewide download, basemapKeep)
 function busy(kind, p) { LOADING[kind]++; const done = () => { LOADING[kind]--; }; Promise.resolve(p).then(done, done); return p; }
 const track = (kind, fn) => (...a) => busy(kind, fn(...a));
 {
@@ -676,13 +676,39 @@ function gradeAtT(ft, az) {
 // ---------- Terrain tiles (shared cache with the wallpaper): relief, skiable snow, grades, water.
 const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium';
 const tileCacheP = caches.open('terrarium-v1').catch(() => null);
-async function cachedTile(url) {
-  const cache = await tileCacheP;
+async function cachedTile(url, cacheP = tileCacheP) { // (kept for good in the cache - the terrain's, or the one given)
+  const cache = await cacheP;
   let res = null; try { res = cache && await cache.match(url); } catch { res = null; }
   if (!res) { res = await fetch(url); if (!res.ok) throw new Error(res.status); cache?.put(url, res.clone()).catch(() => {}); }
   return res;
 }
 const decoded = new Map(); // a few recent tiles, decoded (neighbouring map tiles share them)
+// The basemap kept for good: the state's elevation to zoom 11 (~1,600 tiles, ~150-200 MB), downloaded once in the
+// background a little after start - 4 at a time, only tiles not kept already - so statewide and regional views (and
+// the painted tiles drawn from them) load at once, offline too. Closer in, tiles are kept as they're seen (cachedTile),
+// and the lidar and imagery round the runs are saved by the map-data setup. Done once (localStorage 'ski-basemap' =
+// its version); a failed tile leaves it to try again next start. The loading strip counts what's left (BASEMAP).
+const BASEMAP_V = 'wa-z11-v1';
+async function basemapKeep() {
+  try { if (localStorage.getItem('ski-basemap') === BASEMAP_V) return; } catch { /* no storage: just check the cache */ }
+  const cache = await tileCacheP; if (!cache) return;
+  const list = [];
+  for (let z = 5; z <= 11; z++) {
+    const n = 2 ** z, tx = (lon) => Math.floor((lon + 180) / 360 * n), ty = (lat) => { const v = Math.sin(lat * D2R); return Math.floor((0.5 - Math.log((1 + v) / (1 - v)) / (4 * Math.PI)) * n); };
+    for (let x = tx(-124.9); x <= tx(-116.8); x++) for (let y = ty(49.1); y <= ty(45.5); y++) list.push(`${TERRARIUM}/${z}/${x}/${y}.png`);
+  }
+  let i = 0, fails = 0; LOADING.BASEMAP = list.length;
+  const worker = async () => {
+    while (i < list.length) {
+      const url = list[i++];
+      try { if (!(await cache.match(url))) { await cachedTile(url); await sleep(40); } } catch { fails++; }
+      LOADING.BASEMAP--;
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  LOADING.BASEMAP = 0;
+  if (!fails) try { localStorage.setItem('ski-basemap', BASEMAP_V); } catch { /* next start checks again */ }
+}
 // The skyline around a spot (degrees, 24 directions from north) out to ~10 km, from zoom-11 terrain (~50 m cells): for
 // the popup's light (terrain shading; the runs have theirs baked, horizon.mjs). null if the tiles don't come.
 async function horizonHere(lng, lat, e0) {
@@ -1944,10 +1970,11 @@ async function avyTile(c, iso, ac, bg = false) {
 // water:// lakes and rivers from the USGS National Hydrography (its cached map), in the map's water colour: the
 // terrain alone misses lakes whose surface isn't dead flat in the data (Baker Lake, Lake Chelan). Lake names printed
 // on it are filled over; streams show from zoom 10.
+const WATER_CACHE = caches.open('water-v1').catch(() => null);
 maplibregl.addProtocol('water', async (p) => {
   const c = tileOf(p.url, 'water');
-  const r = await fetch(`https://basemap.nationalmap.gov/arcgis/rest/services/USGSHydroCached/MapServer/tile/${c.z}/${c.y}/${c.x}`);
-  if (!r.ok) throw new Error(r.status);
+  // (kept for good once fetched - the water doesn't change: WATER_CACHE)
+  const r = await cachedTile(`https://basemap.nationalmap.gov/arcgis/rest/services/USGSHydroCached/MapServer/tile/${c.z}/${c.y}/${c.x}`, WATER_CACHE);
   const im = await createImageBitmap(await r.blob()), cv = new OffscreenCanvas(256, 256), g = cv.getContext('2d', { willReadFrequently: true });
   g.drawImage(im, 0, 0); im.close();
   const img = g.getImageData(0, 0, 256, 256), d = img.data, K = new Uint8Array(65536); // 1 lake, 2 stream
@@ -2183,6 +2210,9 @@ const CAM0 =(() => { try { const c = JSON.parse(localStorage.getItem('ski-map-ca
 const map = new maplibregl.Map({
   container: 'map', attributionControl: false, center: CAM0?.center ?? [-120.85, 47.3], zoom: CAM0?.zoom ?? startZoom, pitch: CAM0?.pitch ?? 40, bearing: CAM0?.bearing ?? 0,
   maxPitch: 85, // (MapLibre's most: near level with the ground, the horizon on screen - more to load)
+  // (more tiles kept in memory per source, from more zooms around the one shown: panning or zooming back to where you
+  // just were doesn't load them again - MapLibre's own default is about a screenful)
+  maxTileCacheSize: 300, maxTileCacheZoomLevels: 7,
   minZoom: 5.5, maxZoom: 17,
   pixelRatio: Math.min(devicePixelRatio || 1, SK.pixelCap || 3), // (settings, Resources: map sharpness on high-DPI screens)
   style: {
@@ -2776,6 +2806,7 @@ async function lakeIce(feats = LAKE_FEATS) {
 }
 const loadRivers = nhdLoader({ layer: 6, where: 'ftype IN (460,558) AND (gnis_name IS NOT NULL OR visibilityfilter >= 100000)', fields: 'objectid,visibilityfilter', tz: 11, minZoom: 10.5, source: 'rivers', max: 400 });
 onSettled(() => { loadLakes(); loadRivers(); });
+map.once('load', () => setTimeout(basemapKeep, 15000)); // (a little after the first view: the statewide basemap, kept - not on 'idle': with the cloud sea drifting the map is never idle)
 map.on('load', () => { loadLakes(); loadRivers(); });
 // Wind roses (zoom 8.5 and in): at each station with wind, the last 24 hours - a petal for each of 16 directions, as
 // long as the share of hours it blew from there (square-rooted so light directions still show), coloured by its mean
