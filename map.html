@@ -747,7 +747,7 @@ function settleSnow() {
 function snowFor(c) {
   const zs = Math.min(c.z, 9), dz = c.z - zs, ax = c.x >> dz, ay = c.y >> dz, key = `${zs}/${ax}/${ay}`;
   if (!snowAreas.has(key)) snowAreas.set(key, Promise.all([snowDepth({ x: ax, y: ay, z: zs }).then((D) => D ?? snowDepth({ x: ax, y: ay, z: zs })), terrarium(zs, ax, ay).catch(() => null)])
-    .then(([D, Ez]) => { const f = D && Ez ? fitSnow(D, Ez) : null; if (f) { f.D = D; snowFits.set(key, f); settleSnow(); } return f; }));
+    .then(([D, Ez]) => { const f = D && Ez ? fitSnow(D, Ez) : null; if (f) { f.D = D; snowFits.set(key, f); settleSnow(); stationFix(); } return f; }));
   return snowAreas.get(key).then((fit) => (fit ? { fit, zs, ax, ay, dz, ox: c.x - (ax << dz), oy: c.y - (ay << dz) } : null));
 }
 // Snow following the contours: in each ~6 km block (8×8 over the area, each fitted with its neighbours), NOAA's
@@ -757,14 +757,27 @@ const NB = 8, BS = 256 / NB;
 function fitSnow(D, Ez) {
   const A = new Float32Array(NB * NB), Bv = new Float32Array(NB * NB), Mx = new Float32Array(NB * NB); // Mx: the deepest season's snow in the block
   for (let bj = 0; bj < NB; bj++) for (let bi = 0; bi < NB; bi++) {
-    let n = 0, se = 0, sd = 0, see = 0, sed = 0, nAll = 0;
+    let n = 0, se = 0, sd = 0, see = 0, sed = 0, nAll = 0; const PE = [], PS = []; // every pixel's elevation, and whether it has snow
     const y0 = Math.max(0, (bj - 1) * BS), y1 = Math.min(256, (bj + 2) * BS), x0 = Math.max(0, (bi - 1) * BS), x1 = Math.min(256, (bi + 2) * BS);
     for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) {
-      nAll++; const d = D[y * 256 + x]; if (d <= 0 || d >= 100) continue; // (glacier depths, 100"+, left out of the season's line)
-      const e = Ez[y * 256 + x]; n++; se += e; sd += d; see += e * e; sed += e * d; if (d > Mx[bj * NB + bi]) Mx[bj * NB + bi] = d;
+      nAll++; const d = D[y * 256 + x], e = Ez[y * 256 + x]; PE.push(e); PS.push(d > 0 ? 1 : 0); if (d <= 0 || d >= 100) continue; // (glacier depths, 100"+, left out of the season's line)
+      n++; se += e; sd += d; see += e * e; sed += e * d; if (d > Mx[bj * NB + bi]) Mx[bj * NB + bi] = d;
     }
     const o = bj * NB + bi;
     if (n < 12) continue;                                  // (next to) no snow: none
+    // The snow line, where there's bare ground below snow: the height that best splits NOAA's bare pixels (below) from
+    // its snowy ones (above). The depth line is then pinned to 0 there and fitted through the snowy pixels above it:
+    // depth = b·(elevation − line). (A straight line through the snowy pixels alone never saw where the snow ends, and
+    // carried it on down: St Helens 21 Nov 2026 had 9" at 3,600 ft and 14" at 4,500 ft against 1" and 6" reported.)
+    const bare = PS.length - PS.reduce((a, v) => a + v, 0);
+    if (bare >= 0.08 * PS.length && n >= 0.08 * PS.length) {
+      const ord = PE.map((e, k) => k).sort((a, b) => PE[a] - PE[b]);
+      let err = bare, best = err, bk = -1; for (let k = 0; k < ord.length; k++) { err += PS[ord[k]] ? 1 : -1; if (err < best) { best = err; bk = k; } }
+      const line = bk < 0 ? PE[ord[0]] : bk >= ord.length - 1 ? PE[ord[ord.length - 1]] : (PE[ord[bk]] + PE[ord[bk + 1]]) / 2;
+      let num = 0, den = 0;
+      for (let y = y0; y < y1; y += 2) for (let x = x0; x < x1; x += 2) { const d = D[y * 256 + x], e = Ez[y * 256 + x] - line; if (d > 0 && d < 100 && e > 0) { num += d * e; den += e * e; } }
+      if (den > 0) { const bb = Math.min(num / den, 0.05); if (bb > 0) { Bv[o] = bb; A[o] = -bb * line; continue; } }
+    }
     const vee = see / n - (se / n) ** 2, b = vee > 100 ? (sed / n - (se / n) * (sd / n)) / vee : 0;
     // Deeper higher up: a snow line, at most 5" more per 100 m. (Glaciers are left out above, and the cap was 12": near
     // the volcanoes the glaciers' 150-600" pulled the line that steep, and runs below them came out 3-10 times deeper
@@ -773,7 +786,41 @@ function fitSnow(D, Ez) {
     if (b > 0) { const bb = Math.min(b, 0.05); Bv[o] = bb; A[o] = sd / n - bb * (se / n); }
     else { A[o] = (sd / n) * (n / nAll); Bv[o] = 0; }      // no clear trend: the block's average
   }
-  return { A, B: Bv, Mx };
+  return { A, B: Bv, Mx, C: new Float32Array(NB * NB), Z: new Float32Array(NB * NB) }; // C, Z: the stations' correction (stationFix)
+}
+// NWAC's stations measure the snow where NOAA estimates it, and NOAA misses by inches here and there (21-22 Nov 2026:
+// St Helens' Sheep Canyon 5" where NOAA had 11", Paradise 5" against 18", Mount Crag 12" against 5" near Vesper, which
+// was reported a foot deep). Each block gets the stations' misses near it added back, fading with distance (~12 km) and
+// with height away from the stations (~500 m): depth + C·exp(−((elevation − Z) / 500 m)²), C the weighted miss, Z the
+// stations' height - so Paradise's correction doesn't thin Muir 1,100 m higher. A station far off what NOAA shows
+// anywhere near it (a broken or buried sensor: 140-190" in thin years) is left out.
+const SNOW_EW = 500, SNOW_DK = 12;
+const snowFix = (f, o, e) => (f.C?.[o] ? f.C[o] * Math.exp(-(((e - f.Z[o]) / SNOW_EW) ** 2)) : 0);
+let stFixT = 0;
+function stationFix() {
+  clearTimeout(stFixT);
+  stFixT = setTimeout(() => {
+    const list = STATIONS?.list ?? []; if (!list.length || !snowFits.size) return;
+    const R = [];
+    for (const s of list) {
+      const hs = s.o?.snow_depth, obs = Array.isArray(hs) ? hs.find((v) => v != null) : hs; if (obs == null || !(s.ft > 0)) continue;
+      const n = 2 ** 9, fx = (s.lon + 180) / 360 * n, sy = Math.sin(s.lat * D2R), fy = (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n;
+      const f = snowFits.get(`9/${Math.floor(fx)}/${Math.floor(fy)}`); if (!f) continue;
+      const o = Math.floor(Math.min(255, Math.floor((fy % 1) * 256)) / BS) * NB + Math.floor(Math.min(255, Math.floor((fx % 1) * 256)) / BS), z = s.ft * FT;
+      const model = Math.max(0, f.A[o] + f.B[o] * z); if (obs > 60 && obs > 3 * model + 20) continue; // (a broken sensor)
+      R.push({ lat: s.lat, lon: s.lon, z, r: obs - model });
+    }
+    for (const [key, f] of snowFits) {
+      const [zs, ax, ay] = key.split('/').map(Number);
+      for (let bj = 0; bj < NB; bj++) for (let bi = 0; bi < NB; bi++) {
+        const lat = tile2lat(ay + (bj + 0.5) / NB, zs), lon = tile2lon(ax + (bi + 0.5) / NB, zs); let sw = 0, sr = 0, sz = 0;
+        for (const q of R) { const d = kmBetween(lat, lon, q.lat, q.lon); if (d > 3 * SNOW_DK) continue; const w = Math.exp(-((d / SNOW_DK) ** 2)); sw += w; sr += w * q.r; sz += w * q.z; }
+        const o = bj * NB + bi; f.C[o] = sw > 0.05 ? sr / (sw + 0.3) : 0; f.Z[o] = sw > 0 ? sz / sw : 0; // (+0.3: one far station doesn't count in full)
+      }
+      f.lite = null;
+    }
+    COVER.clear(); TCACHE?.clear?.(); refreshTiles(); setTimeout(() => { bestRun(); colorRuns(); }, 3000);
+  }, 1500);
 }
 // A replay's snow depth: NOAA's SNODAS for that day (the same snow analysis as the live layer; tools/snodas.mjs saves
 // it as replay/snodas/YYYY-MM-DD), in place of today's.
@@ -846,7 +893,7 @@ function coverOf(r) { // the run's cover now, or null while it loads (asks for i
       const g = gndAt(r, k, S.length) === 'C' ? 0 : t.fit.D?.[py * 256 + px] ?? 0;
       // (On a glacier no deeper than the deepest season's snow NOAA shows nearby: the line, climbing a volcano past any
       // measured snow, would bridge every crevasse.)
-      const line = Math.max(0, t.fit.A[o] + t.fit.B[o] * s.z);
+      const line = Math.max(0, t.fit.A[o] + t.fit.B[o] * s.z + snowFix(t.fit, o, s.z));
       return gndAt(r, k, S.length) === 'C' ? Math.min(line, t.fit.Mx?.[o] ?? line) : Math.max(line, g >= 100 ? g : 0);
     });
   })), Promise.all(S.map((s) => exposureAt(s.lat, s.lon).catch(() => 0)))]).then(([D, X]) => {
@@ -930,15 +977,16 @@ function paintCore(job) {
     for (let k = 0; k < N; k++) { const fx = snow.ax * NB + (snow.ox + (k + 0.5) / N) / sc * NB - 0.5, i0 = Math.floor(fx); CI[k] = i0; CU[k] = fx - i0; }
     for (let r = 0; r < N; r++) { const fy = snow.ay * NB + (snow.oy + (r + 0.5) / N) / sc * NB - 0.5, j0 = Math.floor(fy); RJ[r] = j0; RV[r] = fy - j0; }
     // (fx only grows with k and fy with r, so the corners run from the first pixel's to one past the last's)
-    const gi0 = CI[0], gj0 = RJ[0], LW = CI[N - 1] - gi0 + 2, LH = RJ[N - 1] - gj0 + 2, LA = new Float64Array(LW * LH), LB = new Float64Array(LW * LH);
+    const gi0 = CI[0], gj0 = RJ[0], LW = CI[N - 1] - gi0 + 2, LH = RJ[N - 1] - gj0 + 2, LA = new Float64Array(LW * LH), LB = new Float64Array(LW * LH), LC = new Float64Array(LW * LH), LZ = new Float64Array(LW * LH);
     for (let b = 0; b < LH; b++) for (let a = 0; a < LW; a++) {
       const gi = gi0 + a, gj = gj0 + b, f = snow.fits[`${snow.zs}/${Math.floor(gi / NB)}/${Math.floor(gj / NB)}`] ?? snow.fits[snow.own];
-      const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB); LA[b * LW + a] = f.A[o]; LB[b * LW + a] = f.B[o];
+      const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB); LA[b * LW + a] = f.A[o]; LB[b * LW + a] = f.B[o]; LC[b * LW + a] = f.C?.[o] ?? 0; LZ[b * LW + a] = f.Z?.[o] ?? 0;
     }
+    // (the stations' correction, stationFix: C inches at height Z, fading 500 m either way)
+    const dq = (q, e) => Math.max(0, LA[q] + LB[q] * e + (LC[q] ? LC[q] * Math.exp(-(((e - LZ[q]) / 500) ** 2)) : 0));
     depthAt = (r, k, e) => {
       const q = (RJ[r] - gj0) * LW + (CI[k] - gi0), u = CU[k], v = RV[r];
-      const d00 = Math.max(0, LA[q] + LB[q] * e), d10 = Math.max(0, LA[q + 1] + LB[q + 1] * e);
-      const d01 = Math.max(0, LA[q + LW] + LB[q + LW] * e), d11 = Math.max(0, LA[q + LW + 1] + LB[q + LW + 1] * e);
+      const d00 = dq(q, e), d10 = dq(q + 1, e), d01 = dq(q + LW, e), d11 = dq(q + LW + 1, e);
       return Math.min(250, (d00 * (1 - u) + d10 * u) * (1 - v) + (d01 * (1 - u) + d11 * u) * v);
     };
   }
@@ -1263,7 +1311,7 @@ function paint(c, E, N, z, snowArea, signal, iso = day, bg = false, P = null) {
     // (all paintCore reads of a fit is A and B, 64 floats each, the same arrays by reference, set once and never
     // replaced; D - the area's 256×256 NOAA depths, 256 KB, kept for coverOf - and Mx stay here instead of being
     // copied to a worker with every tile)
-    const lite = (f) => f && (f.lite ??= { A: f.A, B: f.B });
+    const lite = (f) => f && (f.lite ??= { A: f.A, B: f.B, C: f.C, Z: f.Z });
     const fits = {}; for (const [k, f] of snowFits) if (k.startsWith(`${snowArea.zs}/`)) { const [, x, y] = k.split('/').map(Number); if (Math.abs(x - snowArea.ax) <= 1 && Math.abs(y - snowArea.ay) <= 1) fits[k] = lite(f); }
     const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= lite(snowArea.fit);
     snow = { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
@@ -1993,7 +2041,7 @@ async function loadStations() {
   try {
     const sv = JSON.parse(localStorage.getItem(ST_KEY) || 'null');
     if (sv && sv.at >= lastStationUpdate() && sv.list?.length) { // (saved since the last hourly update: still current)
-      STATIONS.list = sv.list; STATIONS.at = sv.at; drawStations();
+      STATIONS.list = sv.list; STATIONS.at = sv.at; drawStations(); stationFix();
       if (STATIONS.list.some((s) => s.h24) && sv.k) { STATION_K = sv.k; drawRoses(); if (FORCING_RAW) { FORCING = adjustForcing(FORCING_RAW); setDay(day); } } else loadRoses();
       return;
     }
@@ -2006,7 +2054,7 @@ async function loadStations() {
     STATIONS.list = (j.STATION ?? []).map((s) => ({ id: s.stid, name: s.name, lat: +s.latitude, lon: +s.longitude, ft: +s.elevation, partner: s.meta?.weather_station_partner, o: s.observations?.[0] ?? {} }))
       .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon) && s.lat >= G.lat0 && s.lat <= G.lat0 + (G.nlat - 1) * G.d + 0.2 && s.lon >= G.lon0 && s.lon <= G.lon0 + (G.nlon - 1) * G.d
         && s.ft >= 2500 && !/decommis/i.test(s.name) && fresh(s.o));
-    STATIONS.at = Date.now(); drawStations(); saveStations(); loadRoses();
+    STATIONS.at = Date.now(); drawStations(); saveStations(); loadRoses(); stationFix();
   } catch (e) { console.warn('stations', e); }
 }
 function drawStations() {
