@@ -174,6 +174,14 @@
       }
       body.append(row);
     }
+    // Data: your meteoblue account, signed in once in the meteogram window (the app keeps its own browser's cookies, so
+    // it stays signed in; the morning run and every meteogram you open use it). You type the password on meteoblue's page.
+    if (tab === 'Data' && window.__TAURI__) {
+      const row = document.createElement('div'); row.className = 'row';
+      row.innerHTML = '<label>meteoblue account (stays signed in)</label><button type="button" class="act">Sign in</button>';
+      row.querySelector('button').onclick = () => window.__TAURI__.core.invoke('open_meteoblue', { url: 'https://www.meteoblue.com/en/user/login/index' });
+      body.append(row);
+    }
   }
   let cssOn = false;
   const ensureCss = () => { if (cssOn) return; cssOn = true; const st = document.createElement('style'); st.textContent = css; document.head.append(st); };
