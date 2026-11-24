@@ -114,6 +114,7 @@
   #rank td.on { background: #ffffff0d; }
   #rank td.b { text-decoration: underline; text-underline-offset: 3px; }
   #rank tr:hover td { background: #18202c; }
+  #rank tr.sel td { background: #1f2c3f; } #rank tr.sel td.nm { color: #fff; box-shadow: inset 3px 0 #9fd3ff; } /* the selected run, in every view */
   #rank .rm { margin-top: 8px; font: 600 9px Inter, sans-serif; letter-spacing: 1.8px; color: #8e9db2; cursor: pointer; }
   #best .alt em { font: 500 9px Inter, sans-serif; font-style: normal; letter-spacing: 1.3px; color: #6f7d90; }
   #days button { position: relative; overflow: hidden; }
@@ -3783,7 +3784,14 @@ const RANK_M = {
 // rankM: the measure shown; rankM2: a second one beside it in each cell (Shift+click or right-click a button), or none.
 let rankM = 'score', rankM2 = null, rankBig = false;
 const cellOf = (R, iso, m = rankM) => { const s = R.s[iso]; return s ? RANK_M[m].f(s, R, iso) : null; };
-const rankRows = () => { const key = (R) => (rankSort ? cellOf(R, rankSort)?.v ?? -1e9 : R.best); const all = rankSort || rankM === 'score' ? [...RANK.rows].sort((a, b) => key(b) - key(a)) : RANK.rows; return rankAllRows ? all : all.slice(0, 40); };
+// The rows shown, each with its place (rank). The selected run is always among them: under the top 40, after them at
+// its own place (so it stays in view whatever the grid shows or is sorted by).
+const rankRows = () => {
+  const key = (R) => (rankSort ? cellOf(R, rankSort)?.v ?? -1e9 : R.best); const all = rankSort || rankM === 'score' ? [...RANK.rows].sort((a, b) => key(b) - key(a)) : RANK.rows;
+  all.forEach((R, i) => { R.rank = i + 1; });
+  const top = rankAllRows ? all : all.slice(0, 40), s = SEL && !rankAllRows ? all.find((R) => R.r === SEL) : null;
+  return s && !top.includes(s) ? [...top, s] : top;
+};
 async function rankAll() {
   if (!FORCING || rankBusy) return; rankBusy = true;
   const rows = new Map(), g0 = GEN, cv0 = COV_VER;
@@ -3812,7 +3820,7 @@ function drawRank() {
   if (!RANK) { rankEl.innerHTML = `${head}<div class="rb">${FORCING ? 'SCORING…' : 'FORECAST LOADING'}</div>`; return; }
   const list = rankRows();
   const dh = DAYS.map((iso) => { const d = new Date(iso + 'T12:00:00Z'); return `<th class="${iso === day ? 'on' : ''}${iso === rankSort ? ' srt' : ''}" data-s="${iso}" title="Sort by this day">${d.toLocaleDateString('en-US', { weekday: 'narrow', timeZone: 'UTC' })}<br>${d.getUTCDate()}${iso === rankSort ? '<br>▾' : ''}</th>`; }).join('');
-  const body = list.map((R, k) => `<tr><td class="n">${k + 1}</td><td class="nm" data-k="${k}" title="${R.r.name} · best ${new Date(R.bestDay + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}">${R.r.name.toUpperCase()}</td>${DAYS.map((iso) => {
+  const body = list.map((R, k) => `<tr${R.r === SEL ? ' class="sel"' : ''}><td class="n">${R.rank ?? k + 1}</td><td class="nm" data-k="${k}" title="${R.r.name} · best ${new Date(R.bestDay + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}">${R.r.name.toUpperCase()}</td>${DAYS.map((iso) => {
     const x = cellOf(R, iso), y = rankM2 ? cellOf(R, iso, rankM2) : null;
     if (x == null && y == null) return `<td class="${iso === day ? 'on' : ''}">·</td>`;
     const t1 = x == null ? '·' : `<span style="color:${x.c}">${x.t}</span>`, t2 = rankM2 ? `<em style="color:${y?.c ?? DIM}">${y?.t ?? '·'}</em>` : '';
@@ -3820,8 +3828,14 @@ function drawRank() {
   }).join('')}</tr>`).join('');
   const ms = `<div class="rmode">${Object.entries(RANK_M).map(([k, m]) => `<button data-m="${k}" class="${k === rankM ? 'on' : k === rankM2 ? 'on2' : ''}" title="${m.title ? `${m.title}. ` : ''}Shift+click or right-click: show it second, beside the first">${m.label}</button>`).join('')}</div>`;
   const key = `<div class="rkey">${RANK_M[rankM].key()}${rankM2 ? `<br><b>2ND</b> ${RANK_M[rankM2].key()}` : ''}</div>`;
+  const st = rankEl.querySelector('.rt')?.scrollTop ?? 0; // (redrawn: kept where you'd scrolled to)
   rankEl.innerHTML = `${head}${ms}${key}<div class="rt"><table><thead><tr><th></th><th class="bst${rankSort ? '' : ' srt'}" data-s="" title="Sort by each run's best day">BEST DAY${rankSort ? '' : ' ▾'}</th>${dh}</tr></thead><tbody>${body}</tbody></table></div>
     ${RANK.rows.length > 40 ? `<div class="rm">${rankAllRows ? 'TOP 40' : `ALL ${RANK.rows.length} RUNS`}</div>` : ''}`;
+  const rt = rankEl.querySelector('.rt'); if (rt) rt.scrollTop = st;
+  // A newly selected run (or the view changed under it): its row brought into view.
+  const vkey = `${SEL ? ROUTES.indexOf(SEL) : -1}|${rankM}|${rankSort}|${rankAllRows}`;
+  if (SEL && vkey !== drawRank.last) rankEl.querySelector('tr.sel')?.scrollIntoView({ block: 'nearest' });
+  drawRank.last = vkey;
 }
 async function openRank(v = !rankEl.classList.contains('on')) {
   rankEl.classList.toggle('on', v); stripBtns.rank?.classList.toggle('on', v); if (!v) return;
@@ -4156,7 +4170,7 @@ function orbitPeak(lon, lat) {
   });
 }
 function selectRun(r) {
-  stopTour(); SEL = r;
+  stopTour(); SEL = r; if (rankEl.classList.contains('on') && RANK) drawRank(); // (its row highlighted in the grid)
   setLine('sel', rco(r));
   showCard();
   const P = rco(r), Ls = [0];
@@ -4242,7 +4256,7 @@ function selectRun(r) {
 }
 function clearRun() {
   if (!SEL) return;
-  stopTour(); SEL = null; runAnim = null; setLine('sel', null); selCur = null; drawSel(null);
+  stopTour(); SEL = null; runAnim = null; setLine('sel', null); selCur = null; drawSel(null); if (rankEl.classList.contains('on') && RANK) drawRank();
   if (map.getTerrain()) map.setTerrain(terrainNow());
   showCard(); saveCam();
 }
