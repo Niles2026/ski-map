@@ -591,7 +591,7 @@ window.__TAURI__?.event?.listen('mb-cloud', (e) => {
 const DS = new Map(); let DS_F = null, DS_MB = -1, GEN = 0, HAS_G = null;
 function dayState(iso) {
   if (mbLive().length !== MBCAP.length) { MBCAP = mbLive(); MB_GEN++; } // (expired ones drop out)
-  if (DS_F !== FORCING || DS_MB !== MB_GEN) { applyMB(FORCING); DS_MB = MB_GEN; DS.clear(); DS_F = FORCING; GEN++; HAS_G = subsFor(FORCING); TCACHE.clear(); }
+  if (DS_F !== FORCING || DS_MB !== MB_GEN) { applyMB(FORCING); DS_MB = MB_GEN; DS.clear(); DS_F = FORCING; GEN++; HAS_G = subsFor(FORCING); TCACHE.clear(); clearTimeout(dayState.rk); dayState.rk = setTimeout(() => window.rankRefresh?.(), 800); } // (an open grid redone with the new forecast: NWAC's snow levels, meteoblue, the stations - it had kept the old scores while the cards moved on)
   let S = DS.get(iso); if (S) return S;
   const keep = [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, WINDU, WINDV, SURFU, SURFV, SURF];
   const Q = gradesFor(iso); // (fills the day globals: taken for this day, then put back)
