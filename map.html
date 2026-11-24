@@ -5426,9 +5426,9 @@ map.on('click', async (ev) => {
     }
   } else body += '<span style="color:#8e9db2">forecast still loading</span>';
   body += avyHTML(lat, lng, ft, az);
-  const mb = `https://www.meteoblue.com/en/weather/forecast/meteogramweb/${lat.toFixed(3)}N${lng.toFixed(3)}E${Math.round(e)}`, OPENSNOW = 'https://opensnow.com/dailysnow/washington';
+  const mb = `https://www.meteoblue.com/en/weather/forecast/meteogramweb/${lat.toFixed(3)}N${lng.toFixed(3)}E${Math.round(e)}`, OPENSNOW = `https://opensnow.com/location/${lng.toFixed(4)},${lat.toFixed(4)}`; // (OpenSnow's point forecast for the spot: longitude first)
   body += `<br><a class="mb" href="${mb}" target="_blank" rel="noopener">METEOGRAM (METEOBLUE) ▸</a>`
-    + `<br><a class="mb" href="${OPENSNOW}" target="_blank" rel="noopener">WASHINGTON DAILY SNOW (OPENSNOW) ▸</a>`;
+    + `<br><a class="mb" href="${OPENSNOW}" target="_blank" rel="noopener">POINT FORECAST (OPENSNOW) ▸</a>`;
   popup.setLngLat(ev.lngLat).setHTML(body).addTo(map);
   for (const a of popup.getElement()?.querySelectorAll('a.mb') ?? []) a.addEventListener('click', (x) => {
     const inv = window.__TAURI__?.core?.invoke; if (!inv) return; // a browser: the link opens a tab

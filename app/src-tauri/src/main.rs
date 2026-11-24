@@ -183,7 +183,7 @@ async fn wsdot_passes() -> Result<String, String> {
 #[tauri::command]
 async fn open_meteoblue(app: tauri::AppHandle, url: String) {
     let os = url.starts_with("https://opensnow.com/"); // (OpenSnow's pages: their own window, signed in the same way)
-    let ok = (os || url.starts_with("https://www.meteoblue.com/")) && url.chars().all(|c| c.is_ascii_alphanumeric() || "/:.-_".contains(c));
+    let ok = (os || url.starts_with("https://www.meteoblue.com/")) && url.chars().all(|c| c.is_ascii_alphanumeric() || "/:.-_".contains(c) || (os && c == ','));
     let Ok(parsed) = url.parse::<tauri::Url>() else { return };
     if !ok { return; }
     if os {
