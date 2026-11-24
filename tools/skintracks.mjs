@@ -22,6 +22,12 @@ const GL = { 10: 'T', 20: 'S', 60: 'R' };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..'), dir = join(homedir(), 'Ski map data', 'heat'), window = {};
 new Function('window', readFileSync(join(root, 'routes.js'), 'utf8'))(window);
+// Ski areas' base parking, as the map adds it (map.html SKI_BASES): a run closer to a base than to its access starts there.
+for (const [name, lat, lon, z, min, mi] of [['Crystal Mountain (base area)', 46.9353, -121.4747, 1341, 126, 81.7]]) {
+  if (window.ROUTE_ACCESS.some((a) => a[0] === name)) continue; const ai = window.ROUTE_ACCESS.push([name, lat, lon, z, min, mi, 'parking', null]) - 1;
+  const kmB = (la1, lo1, la2, lo2) => Math.hypot(la1 - la2, (lo1 - lo2) * Math.cos(la1 * Math.PI / 180)) * 111.2;
+  for (const r of window.ROUTES) { if (r.kind !== 'down' || r.acc == null) continue; const a = window.ROUTE_ACCESS[r.acc]; if (!a) continue; const dN = kmB(lat, lon, r.pts[1], r.pts[0]); if (dN <= 10 && dN < kmB(a[1], a[2], r.pts[1], r.pts[0])) r.acc = ai; }
+}
 // A download from the Strava tile page: { "13/x/y": base64 png }, unpacked into the heat folder.
 if (process.argv[2]) {
   const J = JSON.parse(readFileSync(process.argv[2], 'utf8')); let k = 0;

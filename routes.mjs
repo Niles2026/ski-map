@@ -222,6 +222,9 @@ try {
   for (const [name, lat, lon] of ctx.passes) accessOf(name, lon, lat, 'trailhead');
 } catch (e) { console.log(`(no context.js trailheads: ${e.message})`); }
 for (const [name, lat, lon] of accessPts) accessOf(name, lon, lat, 'parking');
+// Ski areas' base parking (the passes and route files miss some: Crystal's runs all went to Chinook Pass, closed all
+// winter). The map adds these to routes baked before (map.html SKI_BASES).
+for (const [name, lat, lon] of [['Crystal Mountain (base area)', 46.9353, -121.4747]]) accessOf(name, lon, lat, 'parking');
 const osrmGet = async (path) => { for (let i = 0; ; i++) { try { const r = await (await fetch(`https://router.project-osrm.org/${path}`)).json(); await new Promise((res) => setTimeout(res, 1100)); return r; } catch (e) { if (i >= 3) throw e; await new Promise((res) => setTimeout(res, 3000)); } } };
 let n = 0;
 for (const r of routes) {

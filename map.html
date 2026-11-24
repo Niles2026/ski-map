@@ -3228,6 +3228,20 @@ function lightHTML(L) {
 // hour of transitions. Closed roads: parked at the gate, the closed road skinned both ways. A clicked run gets the
 // same card.
 const ACC = window.ROUTE_ACCESS ?? [];
+// Ski areas' base parking, where the routes' own access points miss it: a run closer to the base than to its access
+// starts there (approach, climb and exit redone from it). Crystal's runs had all been sent to Chinook Pass, which is
+// closed for the winter, so every one became an overnight up the closed highway. (routes.mjs now has them too.)
+// [name, lat, lon, height m, drive from Seattle (min, OSRM), miles]
+const SKI_BASES = [['Crystal Mountain (base area)', 46.9353, -121.4747, 1341, 126, 81.7]];
+for (const [name, lat, lon, z, min, mi] of SKI_BASES) {
+  if (ACC.some((a) => a[0] === name)) continue; const ai = ACC.push([name, lat, lon, z, min, mi, 'parking', null]) - 1;
+  for (const r of ROUTES) {
+    if (r.kind !== 'down' || r.acc == null || r.zt == null || !ACC[r.acc]) continue;
+    const a = ACC[r.acc], n = r.pts.length, dNew = kmBetween(lat, lon, r.pts[1], r.pts[0]), dOld = kmBetween(a[1], a[2], r.pts[1], r.pts[0]);
+    if (dNew > 10 || dNew >= dOld) continue;
+    Object.assign(r, { acc: ai, app: +(dNew * 1.25).toFixed(2), gain: Math.max(0, r.zt - z), exit: +(kmBetween(lat, lon, r.pts[n - 1], r.pts[n - 2]) * 1.2).toFixed(2), exitGain: Math.max(0, z - r.zb) });
+  }
+}
 const TZ_OFF = new Map(); // date -> the Pacific clock's offset from UTC that day (h): a time-zone formatter is built on every call otherwise, and dayPlan asks for every run on every day click
 const fmtT = (h) => { const t = Math.round(h * 60), hh = Math.floor(t / 60) % 24, mm = t % 60, h12 = ((hh + 11) % 12) + 1; return `${h12}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`; };
 function sunTimes(iso, lat, lon) { // local hours (NOAA's approximation)
