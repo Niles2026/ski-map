@@ -458,8 +458,70 @@ function applyMB(FS) {
     const F = FS[p]; if (!F) return; let best = null;
     for (const c of live) { const d = kmBetween(lat, lon, c.lat, c.lon); if (d < MB_FAR && (!best || d < best.d)) best = { d, c }; }
     if (best) F.mb = { c: best.c, w: 1 - sstep(MB_NEAR, MB_FAR, best.d) }; else delete F.mb;
-    mbTemp(F);
+    mbTemp(F); nwacShift(F, lat, lon);
   });
+}
+// NWAC's forecaster's snow levels (their mountain weather forecast, by zone, every 6 hours for about two days, then
+// every 12 for some zones): the models ran 1,000-2,000 ft colder than NWAC west of the Crest (23 Nov 2026: Mt Baker
+// 22" at 5,000 ft against NWAC's 10-14", from a snow level of 2,000 ft against 3,500). In each NWAC zone our freezing
+// level is moved, period by period, so it sits NWAC_OFF over their snow level; the temperatures with it (~150 m a degree, half at 500 hPa). After their last period,
+// the average of their last day's shift, fading out over two days. (Freezing levels, given when nothing falls, are
+// matched as freezing levels.) Fetched by the app (nwac_weather), kept 3 hours.
+// NWAC_OFF: their snow level (where snow starts to accumulate) is our freezing level less 150 m - fitted to their snow
+// at 5,000 ft over 48 hours, 23-25 Nov 2026: 7 of 8 stations inside their ranges (at 300 m, our half-snow point, every
+// west-side station came out at a third to half of theirs).
+let NWAC_WX = null; const NWAC_KEY = 'ski-nwac-wx', NWAC_OFF = 150;
+try { const s = JSON.parse(localStorage.getItem(NWAC_KEY) || 'null'); if (s && Date.now() - s.at < 3 * 3600e3) NWAC_WX = s; } catch { /* none */ }
+async function loadNwacWx() {
+  const inv = window.__TAURI__?.core?.invoke; if (!inv || REPLAY || (NWAC_WX && Date.now() - NWAC_WX.at < 3 * 3600e3)) return;
+  try {
+    const html = await busy('WX', inv('nwac_weather'));
+    const t = html.replace(/<script[\s\S]*?<\/script>/g, ' ').replace(/<style[\s\S]*?<\/style>/g, ' ').replace(/<!-- -->/g, '').replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, ' ');
+    const MON = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 }, yr = +today.slice(0, 4);
+    const table = (from, to, hours) => { // one snow level table: its first period's start, and each zone's levels
+      const a = t.indexOf(from); if (a < 0) return null; const b = to ? t.indexOf(to, a + from.length) : -1, s = t.slice(a, b > a ? b : a + 6000);
+      const h = s.match(/Zone (?:\w{3}) (\w{3}) (\d{1,2}) (Night|Day)/); if (!h) return null;
+      const d = new Date(Date.UTC(yr, MON[h[1]], +h[2])), iso = d.toISOString().slice(0, 10), start = `${iso}T${h[3] === 'Night' ? '16' : '04'}:00`;
+      const zones = {}, re = /([A-Z][A-Za-z ]+?) ((?:(?:<?[\d,]+'|none) (?:snow|freezing) level ?)+)/g; let m;
+      while ((m = re.exec(s))) {
+        const name = m[1].trim().replace(/^(?:(?:Zone|Evening|Night|Morning|Afternoon|Day) )+/, ''); // (the column headers run into the first zone's name)
+        if (name in zones) continue; // (the page repeats the table in a compact form further down: the first, full one counts)
+        zones[name] = [...m[2].matchAll(/(?:none|(<?)([\d,]+)') (snow|freezing) level/g)].map((x) => (x[2] ? { ft: +x[2].replace(/,/g, '') - (x[1] ? 500 : 0), kind: x[3] } : null));
+      }
+      return { start, hours, zones };
+    };
+    const main = table('Snow and Freezing Level (ft)', '5000\' Temperatures', 6), ext = table('Snow Levels (ft)', 'Looking for weather by zone', 12); // (the extended outlook's own table: "Extended" first comes in the page's tab list)
+    if (!main || !Object.keys(main.zones).length) return;
+    NWAC_WX = { at: Date.now(), main, ext };
+    try { localStorage.setItem(NWAC_KEY, JSON.stringify(NWAC_WX)); } catch { /* fine */ }
+    MB_GEN++; if (FORCING) setDay(day); // (re-applied: the day's grades redone)
+  } catch (e) { console.warn('NWAC weather:', e); }
+}
+function nwacShift(F, lat, lon) {
+  if (!NWAC_WX || !F.fl) return; let z = null; try { z = zoneAt(lat, lon); } catch { return; } if (!z) return;
+  const key = (tb) => tb && Object.keys(tb.zones).find((k) => z.name?.toLowerCase().includes(k.toLowerCase()));
+  const km = key(NWAC_WX.main); if (!km) return;
+  if (!F.t850o) { F.t850o = F.t850.slice(); F.t700o = F.t700.slice(); F.t500o = F.t500.slice(); F.flo = F.fl.slice(); }
+  const n = F.time.length, shift = new Float64Array(n), has = new Uint8Array(n);
+  const put = (tb, k) => {
+    const i0 = F.time.indexOf(tb.start); if (i0 < 0) return;
+    tb.zones[k].forEach((v, j) => {
+      if (!v) return; const a = i0 + j * tb.hours, b = Math.min(n, a + tb.hours); let s = 0, c = 0; for (let i = a; i < b; i++) if (F.fl[i] != null) { s += F.fl[i]; c++; } if (!c) return;
+      const target = v.ft * 0.3048 + (v.kind === 'snow' ? NWAC_OFF : 0), d = clamp(target - s / c, -1200, 1200);
+      for (let i = a; i < b; i++) { shift[i] = d; has[i] = 1; }
+    });
+  };
+  put(NWAC_WX.main, km); const ke = key(NWAC_WX.ext); if (ke) put(NWAC_WX.ext, ke);
+  let last = -1; for (let i = 0; i < n; i++) if (has[i]) last = i; if (last < 0) return;
+  let tail = 0, tc = 0; for (let i = Math.max(0, last - 23); i <= last; i++) if (has[i]) { tail += shift[i]; tc++; } tail = tc ? tail / tc : 0;
+  for (let i = 0; i < n; i++) {
+    let d = has[i] ? shift[i] : 0;
+    if (!has[i] && i > last) d = tail * Math.max(0, 1 - (i - last) / 48); // (after their forecast: fading over two days)
+    if (!d) continue; let sm = d; // (eased over the 6-hour steps' edges)
+    if (has[i]) { let s = 0, c = 0; for (let j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 2); j++) if (has[j]) { s += shift[j]; c++; } sm = s / c; }
+    const dt = sm * 0.0065;
+    F.fl[i] = Math.max(0, F.fl[i] + sm); if (F.t850[i] != null) F.t850[i] += dt; if (F.t700[i] != null) F.t700[i] += dt; if (F.t500[i] != null) F.t500[i] += 0.5 * dt;
+  }
 }
 // meteoblue's temperature too (the capture's tc: °C by the hour at its meteogram's height): where it was read, our
 // 850 / 700 hPa temperatures (and half at 500, and the freezing level with them) are shifted by its difference from ours at that height, hour by hour
@@ -2549,6 +2611,26 @@ function wsdotLive() {
   s.onerror = () => delete window[cb];
   document.head.append(s);
 }
+// Live pass status without a code: WSDOT's own travel site's pass reports (public; fetched by the app, which its pages
+// allow - wsdot_passes), on opening and every half hour. A closure stands for the whole forecast (a road closed for
+// the season stays closed; an open one is taken as open through the days ahead - WSDOT closes SR 20 when the
+// avalanche danger says, not on a date). Without it (a browser, or offline): the usual seasonal dates.
+async function wsdotPublic() {
+  const inv = window.__TAURI__?.core?.invoke; if (!inv) return;
+  try {
+    const data = JSON.parse(await inv('wsdot_passes')); if (!Array.isArray(data)) return;
+    const find = (re) => data.find((p) => re.test(p.mountainPass?.mountainPassName ?? ''));
+    const set = (id, ...ps) => {
+      ps = ps.filter(Boolean); if (!ps.length || !closureById(id)) return;
+      const rs = ps.flatMap((p) => [p.condition?.restrictionOne?.publicPage, p.condition?.restrictionTwo?.publicPage]).filter(Boolean);
+      const closed = rs.some((t) => /closed/i.test(t));
+      LIVE.set(id, { closed, text: (closed ? rs.find((t) => /closed/i.test(t)) : rs[0] || ps[0].condition?.roadCondition || 'OPEN').toUpperCase().slice(0, 80) });
+    };
+    set('chinook', find(/chinook/i), find(/cayuse/i)); set('ncascades', find(/north cascade/i));
+    passModeKey(); if (ready) drawContext(); SC_VER++; bestRun(); window.rankRefresh?.();
+  } catch (e) { console.warn('wsdot', e); }
+}
+wsdotPublic(); setInterval(wsdotPublic, 30 * 60e3);
 wsdotLive();
 { // the key, hidden until asked for (remembered)
   const btn = document.getElementById('keybtn'), leg = document.getElementById('legend');
@@ -2608,26 +2690,6 @@ function draggable(el, handle, key) {
   });
   addEventListener('pointermove', (e) => {
     if (!st) return;
-// Live pass status without a code: WSDOT's own travel site's pass reports (public; fetched by the app, which its pages
-// allow - wsdot_passes), on opening and every half hour. A closure stands for the whole forecast (a road closed for
-// the season stays closed; an open one is taken as open through the days ahead - WSDOT closes SR 20 when the
-// avalanche danger says, not on a date). Without it (a browser, or offline): the usual seasonal dates.
-async function wsdotPublic() {
-  const inv = window.__TAURI__?.core?.invoke; if (!inv) return;
-  try {
-    const data = JSON.parse(await inv('wsdot_passes')); if (!Array.isArray(data)) return;
-    const find = (re) => data.find((p) => re.test(p.mountainPass?.mountainPassName ?? ''));
-    const set = (id, ...ps) => {
-      ps = ps.filter(Boolean); if (!ps.length || !closureById(id)) return;
-      const rs = ps.flatMap((p) => [p.condition?.restrictionOne?.publicPage, p.condition?.restrictionTwo?.publicPage]).filter(Boolean);
-      const closed = rs.some((t) => /closed/i.test(t));
-      LIVE.set(id, { closed, text: (closed ? rs.find((t) => /closed/i.test(t)) : rs[0] || ps[0].condition?.roadCondition || 'OPEN').toUpperCase().slice(0, 80) });
-    };
-    set('chinook', find(/chinook/i), find(/cayuse/i)); set('ncascades', find(/north cascade/i));
-    passModeKey(); if (ready) drawContext(); SC_VER++; bestRun(); window.rankRefresh?.();
-  } catch (e) { console.warn('wsdot', e); }
-}
-wsdotPublic(); setInterval(wsdotPublic, 30 * 60e3);
     if (!moved && Math.hypot(e.clientX - st.x0, e.clientY - st.y0) < 4) return;
     if (!moved) { moved = true; el.classList.add('dragging'); }
     place(e.clientX - st.dx, e.clientY - st.dy);
@@ -3106,6 +3168,9 @@ fetch('https://api.avalanche.org/v2/public/products/map-layer/NWAC').then((r) =>
     } catch { /* no forecast */ }
   }));
   AVY.loaded = true; SC_VER++; avyRefresh(); bestRun(); warmDays(); // (the other days' scores waited for this: see warmDays)
+  // NWAC's snow levels need the zones: a saved forecast is applied now, a fresh one fetched (and again every hour, when
+  // over 3 hours old).
+  if (NWAC_WX && FORCING) { MB_GEN++; setDay(day); } loadNwacWx(); setInterval(loadNwacWx, 3600e3);
 }).catch(() => { AVY.loaded = true; SC_VER++; avyNote(); warmDays(); /* offline: no overlay */ });
 // A problem's rose (as NWAC draws it): aspects round the compass, the alpine in the middle, below treeline outside;
 // the forecast's aspects and bands filled, this spot's outlined.
