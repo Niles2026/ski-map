@@ -872,7 +872,7 @@ function stationFix() {
       }
       f.lite = null;
     }
-    COVER.clear(); COV_VER++; TCACHE?.clear?.(); refreshTiles(); setTimeout(() => { bestRun(); colorRuns(); window.rankRefresh?.(); }, 3000);
+    COVER.clear(); APPROACH.clear(); COV_VER++; TCACHE?.clear?.(); refreshTiles(); // (the approaches too: they read the same depths) setTimeout(() => { bestRun(); colorRuns(); window.rankRefresh?.(); }, 3000);
   }, 1500);
 }
 // A replay's snow depth: NOAA's SNODAS for that day (the same snow analysis as the live layer; tools/snodas.mjs saves
@@ -3167,8 +3167,10 @@ function dayPlan(r, iso) {
   // (Paces, transitions, glacier time, gear and stops, earliest start and latest home: the settings' Trip planning.)
   const upP = SK.upPace ?? 4, dnP = SK.downPace ?? 10;
   // (The way up: its skin track where there is one - its own length and climbs - else the route's approach.)
-  const A = approachOf(r), up = (A ? A.km + extraKm + Math.max(A.gain, r.gain) / 100 : r.app + extraKm + r.gain / 100) / upP, down = (r.len + (r.zt - r.zb) / 100) / dnP, out = (r.exit + extraKm + r.exitGain / 100) / upP;
-  const tour = up + down + out + (SK.transMin ?? 30) / 60 + (r.glacier ? SK.glacierH ?? 1 : 0), dh = drive / 60; // glacier travel: more time (roping up, the slower pace)
+  const A = approachOn(r, iso), up = (A ? A.km + extraKm + Math.max(A.gain, r.gain) / 100 : r.app + extraKm + r.gain / 100) / upP, down = (r.len + (r.zt - r.zb) / 100) / dnP, out = (r.exit + extraKm + r.exitGain / 100) / upP;
+  // (Back out along a bare skin track: walked, ~4 km/h, not skied - the part of it beyond what the exit already counts.)
+  const walkOut = A?.bareKm > 0 ? Math.max(0, A.bareKm / 4 - A.bareKm / dnP) : 0;
+  const tour = up + down + out + walkOut + (SK.transMin ?? 30) / 60 + (r.glacier ? SK.glacierH ?? 1 : 0), dh = drive / 60; // glacier travel: more time (roping up, the slower pace)
   const lat = r.pts[1], lon = r.pts[0], sun = sunTimes(iso, lat, lon);
   // The rest of the day adds up too: gearing up at the car before skinning, changing out of ski gear after, and gas
   // and dinner on the way home.
@@ -3346,7 +3348,7 @@ function card(r, plan, s, head, foot) {
         const [txt, col] = d < 30 ? [`OPEN · ~${d}″ OF THE SEASON'S SNOW ON THE ICE`, BAD] : d < 60 ? [`THIN BRIDGES · ~${d}″ (60″+ TO START BRIDGING)`, BAD] : [`BRIDGING · ~${d}″ · STILL ROPE UP AND PROBE`, OKC];
         return stat(`CREVASSES · GLACIER ${share}% OF THE RUN`, txt, col).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
       ${s.haz?.length ? stat('HAZARD', s.haz.join(' · '), BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"') : ''}
-      ${(() => { const A = approachOf(r); if (!A) return ''; const mi = (k) => (k * 0.6214).toFixed(1), bare = A.bareKm >= 0.1;
+      ${(() => { const A = approachOn(r, day); if (!A) return ''; const mi = (k) => (k * 0.6214).toFixed(1), bare = A.bareKm >= 0.1;
         const txt = bare ? `SNOW FROM ${(Math.round(A.snowFt / 100) * 100).toLocaleString('en-US')} FT · ${mi(A.bareKm)} MI BARE` : 'SNOW ALL THE WAY';
         return stat(`APPROACH · SKIN TRACK ${mi(A.km)} MI${A.est ? ' (EST.)' : ''}`, txt, !bare ? GOOD : A.bareKm / A.km < 0.35 ? OKC : BAD).replace('class="st"', 'class="st" style="grid-column:1/-1"'); })()}
       ${stat('NEW 24 HR', b ? `${Math.round(b.depthIn)}″` : '–', b ? (b.depthIn > 18 ? BAD : b.depthIn >= 6 ? GOOD : b.depthIn >= 2 ? OKC : DIM) : DIM)}
@@ -3386,7 +3388,7 @@ function dayRuns(iso) {
     const plan = dayFits(r, iso); if (!plan) continue;
     n++;
     const s = runScore(r, iso); if (!s) continue; // (a copy: scaled here for the trip)
-    s.q = showQ(s, s.q * tripFactor(r, plan, s) * approachFactor(r)); holdHazards(r, s);
+    s.app = approachOn(r, iso); s.q = showQ(s, s.q * tripFactor(r, plan, s) * approachFactor(r, iso)); holdHazards(r, s);
     all.push({ r, plan, s });
   }
   return { n, all };
@@ -3434,7 +3436,10 @@ function qCeil(s) {
   // ...and by how much of it has snow on it (coverFactor's cut, eased: 43% covered caps it near 57) and the light
   // (flat light all day takes 18% off; your shadow two thirds of the day, or the trees' contrast, none).
   const cc = Math.sqrt(coverFactor(s.cover)), lc = 0.82 + 0.18 * Math.min(1, Math.max(1.5 * (s.shadow ?? 1), tr));
-  return sc * vc * cc * lc;
+  // ...and its approach: a skin track that's bare is walked in and walked back out (skis on the pack, both ways), so
+  // a fully bare one caps the run at about half (Barometer Bowl, 25 Nov: 3.8 of 3.9 mi bare, the day's pick at 44).
+  const A = s.app, ac = A && A.km > 0 ? 1 - 0.5 * Math.min(1, A.bareKm / A.km) : 1;
+  return sc * vc * cc * lc * ac;
 }
 const showQ = (s, q) => Math.min(calQ(q), qCeil(s));
 // Bands on that scale (last December, every run-day: 26% good, 21% fair, 53% poor, a quarter of them bare).
@@ -3530,7 +3535,8 @@ function colorRuns() {
 }
 // Skin tracks (tools/skintracks.mjs: traced from Strava's winter heatmap, kept on this PC only, in the data folder's
 // heat/skintracks.json): drawn thin, and each one's snow sampled every ~250 m - NOAA's depth for the ground's own height
-// there (snowFor, with the stations' correction), skinnable from 12" - for the run's APPROACH line on its card: how
+// there (snowFor, with the stations' correction), covered from 20" (SKIABLE_IN: skinned up and skied back out, over
+// brush, rock and forest floor) - for the run's APPROACH line on its card: how
 // far the track is bare and the height the snow starts. A bare approach costs the run up to 35% (walking it, skis on
 // the pack, in thin cover).
 const SKIN = new Map(), APPROACH = new Map(); let skinRi = null, apT = 0;
@@ -3564,19 +3570,36 @@ function approachOf(r) {
     const [ex, ey] = tz(12), E = await terrarium(12, Math.floor(ex), Math.floor(ey)), e = E?.[Math.min(255, Math.floor((ey % 1) * 256)) * 256 + Math.min(255, Math.floor((ex % 1) * 256))];
     const [fx, fy] = tz(9), sn = await snowFor({ x: Math.floor(fx), y: Math.floor(fy), z: 9 }); if (!sn || !(e > -500)) return null;
     const px = Math.min(255, Math.floor((fx % 1) * 256)), py = Math.min(255, Math.floor((fy % 1) * 256)), o = Math.floor(py / BS) * NB + Math.floor(px / BS);
-    return { e, d: Math.max(0, sn.fit.A[o] + sn.fit.B[o] * e + snowFix(sn.fit, o, e)) };
+    return { e, d: Math.max(0, sn.fit.A[o] + sn.fit.B[o] * e + snowFix(sn.fit, o, e)), lat, lon };
   })).then((D) => {
     if (D.some((x) => x == null)) { APPROACH.delete(t); return; }
-    let bareKm = 0, topBare = -Infinity, gain = 0; D.forEach((x, k) => { if (x.d < 12) { bareKm += Ls[k]; topBare = Math.max(topBare, x.e); } if (k && x.e > D[k - 1].e) gain += x.e - D[k - 1].e; });
+    let gain = 0; D.forEach((x, k) => { if (k && x.e > D[k - 1].e) gain += x.e - D[k - 1].e; });
     // (km: its length with the switchbacks it needs, tools/skintracks.mjs eff, bare in proportion; gain: the tracer's,
     // from the ground every ~26 m, else its climbs here every ~250 m)
     const k = t.eff && t.km ? t.eff / t.km : 1;
-    APPROACH.set(t, { km: t.eff ?? t.km, gain: t.gain ?? Math.max(gain, D[D.length - 1].e - D[0].e), bareKm: bareKm * k, snowFt: bareKm > 0 ? topBare / FT : null, est: !!t.est });
+    APPROACH.set(t, approachSum({ km: t.eff ?? t.km, gain: t.gain ?? Math.max(gain, D[D.length - 1].e - D[0].e), est: !!t.est, k, S: D.map((x, j) => ({ ...x, L: Ls[j] })), days: new Map() }, D.map((x) => x.d)));
     clearTimeout(apT); apT = setTimeout(() => { COV_VER++; bestRun(); rcDone = null; colorRuns(); window.rankRefresh?.(); }, 1500);
   }, () => APPROACH.delete(t));
   return null;
 }
-const approachFactor = (r) => { const A = approachOf(r); return A && A.km > 0 ? 1 - 0.35 * Math.min(1, A.bareKm / A.km) : 1; };
+// The approach's snow given a depth at each sample: how far it's bare (under SKIABLE_IN) and where the snow starts.
+function approachSum(A, dep) {
+  let bareKm = 0, topBare = -Infinity; A.S.forEach((x, j) => { if (dep[j] < SKIABLE_IN) { bareKm += x.L; topBare = Math.max(topBare, x.e); } });
+  return { ...A, bareKm: bareKm * A.k, snowFt: bareKm > 0 ? topBare / FT : null };
+}
+// On a later day: today's depth at each sample plus the forecast's snow and melt there by 9 am that day (snowWalk, as
+// the runs' own cover: coverOn). Kept per day and forecast.
+function approachOn(r, iso) {
+  const A = approachOf(r); if (!A) return null; const off = DAYS.indexOf(iso); if (off <= 0 || !FORCING) return A;
+  const key = `${iso}|${GEN}`, hit = A.days.get(key); if (hit) return hit;
+  const dep = A.S.map((x) => {
+    const W = gridW(x.lat, x.lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1; if (p < 0 || !FORCING[p]) return x.d;
+    const T = FORCING[p].time, i9 = T.indexOf(`${iso}T09:00`), i2 = i9 >= 0 ? i9 : T.length, w = snowWalk(p, x.e, 0); if (!w) return x.d;
+    let d = x.d; for (let h = 0, e = i2 - w.i1; h < e; h++) d = Math.max(0, d + w.add[h] - w.loss[h]); return d;
+  });
+  const out = approachSum(A, dep); A.days.set(key, out); return out;
+}
+const approachFactor = (r, iso = day) => { const A = approachOn(r, iso); return A && A.km > 0 ? 1 - 0.35 * Math.min(1, A.bareKm / A.km) : 1; };
 // The day's hazard runs (hazardsOf) drawn dashed in red, whatever the runs are coloured by: cut into real 80 m dashes
 // with 60 m gaps (the map's own dash pattern crawls on the 3D terrain), their whole line hidden under them.
 let hzLast = new Set(), hzKey = '';
@@ -3922,7 +3945,7 @@ function showCard() {
   }
   if (SEL) {
     const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day), fit = r.acc != null && s ? dayFits(r, day) : null;
-    if (s) { s.q = showQ(s, s.q * (fit ? tripFactor(r, fit, s) : 1) * approachFactor(r)); holdHazards(r, s); } // (as the grid and the day's best: a run that fits a day trip)
+    if (s) { s.app = approachOn(r, day); s.q = showQ(s, s.q * (fit ? tripFactor(r, fit, s) : 1) * approachFactor(r, day)); holdHazards(r, s); } // (as the grid and the day's best: a run that fits a day trip)
     const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
     const others = bestShown ? [bestShown, ...(bestShown.alts ?? [])].filter((x) => x.r !== r) : [];
     panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot) + altRows(others, bestShown && bestShown.r !== r ? ["DAY'S BEST", '2ND', '3RD'] : ['2ND', '3RD']);
