@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-nwac-weather"
+description = "Enables the nwac_weather command without any pre-configured scope."
+commands.allow = ["nwac_weather"]
+
+[[permission]]
+identifier = "deny-nwac-weather"
+description = "Denies the nwac_weather command without any pre-configured scope."
+commands.deny = ["nwac_weather"]

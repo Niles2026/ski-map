@@ -156,6 +156,28 @@ fn run_zones(app: &tauri::AppHandle) {
     if !MB_TOUCHED.load(Ordering::SeqCst) { if let Some(w) = app.get_webview_window("meteogram") { let _ = w.close(); } }
 }
 
+/// NWAC's mountain weather forecast page (their forecaster's snow levels by zone, every 6 hours, for the map to steer its
+/// freezing level by): fetched here because the page doesn't allow other sites to read it. The page's text, its tags
+/// left in; the map reads the snow level table out of it. One request, when the map asks (a few times a day).
+#[tauri::command]
+async fn nwac_weather() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        ureq::get("https://nwac.us/weather/forecast").set("user-agent", "ski-map/1.0").timeout(Duration::from_secs(30)).call()
+            .map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
+}
+
+/// WSDOT's mountain pass reports, as its own travel site reads them (public, no access code; its pages don't let other
+/// sites read them, so fetched here): each pass's restrictions - "Closed for the season" - for the map's winter
+/// closures. One request when the map opens and every half hour.
+#[tauri::command]
+async fn wsdot_passes() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        ureq::get("https://wsdot.com/travel/real-time/service/api/MountainPass").set("user-agent", "ski-map/1.0").timeout(Duration::from_secs(30)).call()
+            .map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
+}
+
 /// The ski map's meteoblue meteogram link: opened in a window of the app (one, reused: a later click shows the new
 /// place in it). meteoblue pages only. (Async: creating a window from a synchronous command can deadlock on Windows.)
 #[tauri::command]
@@ -420,7 +442,7 @@ fn main() {
     let dir = std::env::var("USERPROFILE").ok().map(|h| std::path::PathBuf::from(h).join("Ski map data").join("web"));
     ctx.set_assets(Box::new(DiskAssets { inner, dir, built }));
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![open_meteoblue, meteoblue_cloud, save_data, list_data, windninja_available, windninja_run])
+        .invoke_handler(tauri::generate_handler![open_meteoblue, meteoblue_cloud, save_data, list_data, windninja_available, windninja_run, nwac_weather, wsdot_passes])
         // A second start (the desktop shortcut while the app runs in the tray): the map opens in this one.
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|a| a == "--demo") { start_demo(app); } else { open_ski_map(app); }

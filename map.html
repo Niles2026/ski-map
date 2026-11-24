@@ -2608,6 +2608,26 @@ function draggable(el, handle, key) {
   });
   addEventListener('pointermove', (e) => {
     if (!st) return;
+// Live pass status without a code: WSDOT's own travel site's pass reports (public; fetched by the app, which its pages
+// allow - wsdot_passes), on opening and every half hour. A closure stands for the whole forecast (a road closed for
+// the season stays closed; an open one is taken as open through the days ahead - WSDOT closes SR 20 when the
+// avalanche danger says, not on a date). Without it (a browser, or offline): the usual seasonal dates.
+async function wsdotPublic() {
+  const inv = window.__TAURI__?.core?.invoke; if (!inv) return;
+  try {
+    const data = JSON.parse(await inv('wsdot_passes')); if (!Array.isArray(data)) return;
+    const find = (re) => data.find((p) => re.test(p.mountainPass?.mountainPassName ?? ''));
+    const set = (id, ...ps) => {
+      ps = ps.filter(Boolean); if (!ps.length || !closureById(id)) return;
+      const rs = ps.flatMap((p) => [p.condition?.restrictionOne?.publicPage, p.condition?.restrictionTwo?.publicPage]).filter(Boolean);
+      const closed = rs.some((t) => /closed/i.test(t));
+      LIVE.set(id, { closed, text: (closed ? rs.find((t) => /closed/i.test(t)) : rs[0] || ps[0].condition?.roadCondition || 'OPEN').toUpperCase().slice(0, 80) });
+    };
+    set('chinook', find(/chinook/i), find(/cayuse/i)); set('ncascades', find(/north cascade/i));
+    passModeKey(); if (ready) drawContext(); SC_VER++; bestRun(); window.rankRefresh?.();
+  } catch (e) { console.warn('wsdot', e); }
+}
+wsdotPublic(); setInterval(wsdotPublic, 30 * 60e3);
     if (!moved && Math.hypot(e.clientX - st.x0, e.clientY - st.y0) < 4) return;
     if (!moved) { moved = true; el.classList.add('dragging'); }
     place(e.clientX - st.dx, e.clientY - st.dy);
@@ -2998,15 +3018,9 @@ async function stationPopup(id) {
   } catch { popup.setHTML(`${head}<br>readings unavailable`); }
 }
 map.on('load', () => { loadStations(); scheduleStations(); });
-{ // the legend says where closures come from, and offers to switch to live WSDOT status
-  const el = document.getElementById('passmode'); let code = null; try { code = localStorage.getItem('wsdot-code'); } catch { /* none */ }
-  el.innerHTML = code ? ' · <a id="wsdotset" title="Closures live from WSDOT: click to change the code">LIVE</a>' : ' · <a id="wsdotset" title="Closures on their usual seasonal dates: click to use live WSDOT status">SEASONAL</a>';
-  document.getElementById('wsdotset').onclick = () => {
-    const v = window.prompt('WSDOT Traveler API access code (free, from wsdot.wa.gov/traffic/api). Leave empty to go back to the usual seasonal dates.', code ?? '');
-    if (v === null) return; try { if (v.trim()) localStorage.setItem('wsdot-code', v.trim()); else localStorage.removeItem('wsdot-code'); } catch { /* fine */ }
-    location.reload();
-  };
-}
+// The legend says where closures come from: live from WSDOT, or the usual seasonal dates.
+function passModeKey() { const el = document.getElementById('passmode'); if (el) { el.textContent = LIVE.size ? ' · LIVE (WSDOT)' : ' · SEASONAL'; el.title = LIVE.size ? 'Closures live from WSDOT\'s pass reports' : 'Closures on their usual seasonal dates (WSDOT\'s pass reports not reached)'; } }
+passModeKey();
 
 // ---------- Ski routes: Climber Kyle's traverses and your own files (Documents\Ski routes, baked by routes.mjs).
 // Hover for the name; click for the run's card, a fly-by, slope angles and recent satellite imagery.

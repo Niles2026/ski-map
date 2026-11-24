@@ -1,5 +1,5 @@
 {
   "identifier": "default",
   "windows": ["ski-map"],
-  "permissions": ["core:default", "allow-open-meteoblue", "allow-save-data", "allow-list-data", "allow-windninja-available", "allow-windninja-run"]
+  "permissions": ["core:default", "allow-open-meteoblue", "allow-save-data", "allow-list-data", "allow-windninja-available", "allow-windninja-run", "allow-nwac-weather", "allow-wsdot-passes"]
 }
