@@ -3945,6 +3945,18 @@ let confT = 0;
 confEl.addEventListener('mouseenter', () => clearTimeout(confT));
 confEl.addEventListener('mouseleave', () => { confT = setTimeout(() => confEl.classList.remove('on'), 1800); });
 confEl.addEventListener('click', () => confEl.classList.remove('on'));
+// Under the HUD on the left, unless the best-run panel (or the rank grid) has been put there: then beside it on the
+// right if there's room, else under it, else over it, else on the right side of the screen.
+function placeConf() {
+  const top0 = document.getElementById('hud').getBoundingClientRect().bottom + 10, W = 410, H = confEl.offsetHeight || 190;
+  const boxes = ['best', 'rank'].map((id) => document.getElementById(id)).filter((el) => el && getComputedStyle(el).display !== 'none').map((el) => el.getBoundingClientRect()).filter((r) => r.width);
+  const hits = (x, y) => boxes.some((r) => x < r.right + 8 && x + W > r.left - 8 && y < r.bottom + 8 && y + H > r.top - 8);
+  const tries = [[28, top0]];
+  for (const r of boxes) tries.push([r.right + 12, top0], [r.right + 12, r.top], [28, r.bottom + 10], [28, r.top - H - 10]);
+  tries.push([innerWidth - W - 60, top0]);
+  const [x, y] = tries.find(([x, y]) => x >= 0 && y >= 0 && x + W <= innerWidth - 50 && y + H <= innerHeight - 10 && !hits(x, y)) ?? tries[0];
+  Object.assign(confEl.style, { left: `${x}px`, top: `${y}px` });
+}
 function showConfidence() {
   const k = CONF?.[DAYS.indexOf(day)]; if (!k) return;
   const W = 352, H = 92, top = 10, bot = 16, N = DAYS.length, X = (i) => 8 + i * (W - 16) / (N - 1);
@@ -3994,7 +4006,7 @@ function showConfidence() {
       <circle cx="${sx.toFixed(1)}" cy="${sy.toFixed(1)}" r="4" fill="none" stroke="${col}" stroke-width="1.5"><animate attributeName="r" values="4;13" dur="1.6s" repeatCount="indefinite"/><animate attributeName="opacity" values="0.9;0" dur="1.6s" repeatCount="indefinite"/></circle>
       ${lbl}
     </svg>`;
-  confEl.style.top = `${document.getElementById('hud').getBoundingClientRect().bottom + 10}px`;
+  placeConf();
   // Drawn in: the line traced left to right, the band faded up, the percentage counted up.
   const line = confEl.querySelector('.cfline'), len = line.getTotalLength?.() ?? 600;
   line.style.strokeDasharray = len; line.style.strokeDashoffset = len; line.style.transition = 'stroke-dashoffset 1.1s ease';
@@ -5414,12 +5426,13 @@ map.on('click', async (ev) => {
     }
   } else body += '<span style="color:#8e9db2">forecast still loading</span>';
   body += avyHTML(lat, lng, ft, az);
-  const mb = `https://www.meteoblue.com/en/weather/forecast/meteogramweb/${lat.toFixed(3)}N${lng.toFixed(3)}E${Math.round(e)}`;
-  body += `<br><a class="mb" href="${mb}" target="_blank" rel="noopener">METEOGRAM (METEOBLUE) ▸</a>`;
+  const mb = `https://www.meteoblue.com/en/weather/forecast/meteogramweb/${lat.toFixed(3)}N${lng.toFixed(3)}E${Math.round(e)}`, OPENSNOW = 'https://opensnow.com/dailysnow/washington';
+  body += `<br><a class="mb" href="${mb}" target="_blank" rel="noopener">METEOGRAM (METEOBLUE) ▸</a>`
+    + `<br><a class="mb" href="${OPENSNOW}" target="_blank" rel="noopener">WASHINGTON DAILY SNOW (OPENSNOW) ▸</a>`;
   popup.setLngLat(ev.lngLat).setHTML(body).addTo(map);
-  popup.getElement()?.querySelector('a.mb')?.addEventListener('click', (x) => {
+  for (const a of popup.getElement()?.querySelectorAll('a.mb') ?? []) a.addEventListener('click', (x) => {
     const inv = window.__TAURI__?.core?.invoke; if (!inv) return; // a browser: the link opens a tab
-    x.preventDefault(); inv('open_meteoblue', { url: mb });
+    x.preventDefault(); inv('open_meteoblue', { url: a.getAttribute('href') });
   });
 });
 

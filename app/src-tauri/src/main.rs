@@ -182,9 +182,15 @@ async fn wsdot_passes() -> Result<String, String> {
 /// place in it). meteoblue pages only. (Async: creating a window from a synchronous command can deadlock on Windows.)
 #[tauri::command]
 async fn open_meteoblue(app: tauri::AppHandle, url: String) {
-    let ok = url.starts_with("https://www.meteoblue.com/") && url.chars().all(|c| c.is_ascii_alphanumeric() || "/:.-_".contains(c));
+    let os = url.starts_with("https://opensnow.com/"); // (OpenSnow's pages: their own window, signed in the same way)
+    let ok = (os || url.starts_with("https://www.meteoblue.com/")) && url.chars().all(|c| c.is_ascii_alphanumeric() || "/:.-_".contains(c));
     let Ok(parsed) = url.parse::<tauri::Url>() else { return };
     if !ok { return; }
+    if os {
+        if let Some(w) = app.get_webview_window("opensnow") { let _ = w.navigate(parsed); let _ = w.unminimize(); let _ = w.show(); let _ = w.set_focus(); }
+        else { let _ = WebviewWindowBuilder::new(&app, "opensnow", WebviewUrl::External(parsed)).title("OpenSnow").inner_size(1180.0, 900.0).min_inner_size(600.0, 400.0).center().build(); }
+        return;
+    }
     if let Some(w) = app.get_webview_window("meteogram") {
         let _ = w.navigate(parsed);
         let _ = w.unminimize();
