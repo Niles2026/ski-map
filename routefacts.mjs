@@ -52,8 +52,8 @@ async function tileOf(f, k) {
   })());
   return f.tiles.get(k);
 }
-// The land cover class at a place (10: tree cover).
-async function coverAt(lon, lat) {
+// The land cover class at a place (10: tree cover). (Also used by tools/skintracks.mjs, for the ground under a track.)
+export async function coverAt(lon, lat) {
   const f = await fileOf(lon, lat), px = Math.floor((lon - f.x0) / f.sx), py = Math.floor((f.y0 - lat) / f.sy);
   if (px < 0 || py < 0 || px >= f.W || py >= f.H) return 0;
   const k = Math.floor(py / f.th) * f.across + Math.floor(px / f.tw), t = await tileOf(f, k);

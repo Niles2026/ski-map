@@ -780,7 +780,10 @@ const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t 
 // Snow on the ground today: NOAA NOHRSC's SNODAS analysis (1 km). Its map paints depth classes in colours; they're
 // read back to inches through its legend.
 const SNOW = 'https://mapservices.weather.noaa.gov/raster/rest/services/snow/NOHRSC_Snow_Analysis/MapServer';
-const snowPalette = fetch(`${SNOW}/legend?f=json`).then((r) => r.json()).then(async (j) => {
+// (Asked for again when it failed: once at start-up with the network not up yet, it left every snow depth empty for the
+// whole session - no cover, no approaches, the picks scored as if every run were covered.)
+let snowPalP = null;
+const snowPalette = () => (snowPalP ??= fetch(`${SNOW}/legend?f=json`).then((r) => r.json()).then(async (j) => {
   const out = [];
   for (const x of j.layers.find((l) => l.layerId === 3).legend) {
     const [a, b] = x.label.split('-').map(parseFloat), im = await createImageBitmap(await (await fetch(`data:${x.contentType};base64,${x.imageData}`)).blob());
@@ -788,7 +791,7 @@ const snowPalette = fetch(`${SNOW}/legend?f=json`).then((r) => r.json()).then(as
     const d = g.getImageData(im.width >> 1, im.height >> 1, 1, 1).data; out.push([d[0], d[1], d[2], (a + b) / 2]);
   }
   return out;
-});
+}).catch((e) => { snowPalP = null; throw e; }));
 // One request per zoom-9 area (~50 km), shared by every tile inside it (the data is 1 km anyway); one retry.
 const snowAreas = new Map(), snowFits = new Map(); // fits by area, as they arrive (for blending across area edges)
 // Tiles drawn before their (or a neighbouring area's) snow arrived are redrawn once arrivals settle (at most every 20 s).
@@ -800,7 +803,7 @@ function settleSnow() {
 function snowFor(c) {
   const zs = Math.min(c.z, 9), dz = c.z - zs, ax = c.x >> dz, ay = c.y >> dz, key = `${zs}/${ax}/${ay}`;
   if (!snowAreas.has(key)) snowAreas.set(key, busy('SNOW', Promise.all([snowDepth({ x: ax, y: ay, z: zs }).then((D) => D ?? snowDepth({ x: ax, y: ay, z: zs })), terrarium(zs, ax, ay).catch(() => null)])
-    .then(([D, Ez]) => { const f = D && Ez ? fitSnow(D, Ez) : null; if (f) { f.D = D; snowFits.set(key, f); settleSnow(); stationFix(); } return f; })));
+    .then(([D, Ez]) => { const f = D && Ez ? fitSnow(D, Ez) : null; if (f) { f.D = D; snowFits.set(key, f); settleSnow(); stationFix(); } else setTimeout(() => snowAreas.delete(key), 60000); return f; }))); // (none: asked again after a minute)
   return snowAreas.get(key).then((fit) => (fit ? { fit, zs, ax, ay, dz, ox: c.x - (ax << dz), oy: c.y - (ay << dz) } : null));
 }
 // Snow following the contours: in each ~6 km block (8×8 over the area, each fitted with its neighbours), NOAA's
@@ -892,7 +895,7 @@ async function snowDepth(c, n = 256) { // inches, n×n over the tile; null if NO
   }
   try {
     const url = `${SNOW}/export?bbox=${merc(c.x, c.y, c.z).join(',')}&bboxSR=3857&imageSR=3857&size=${n},${n}&format=png32&transparent=true&layers=show:3&f=image&d=${today}`;
-    const [pal, im] = await Promise.all([snowPalette, fetch(url).then((r) => r.blob()).then((b) => createImageBitmap(b))]);
+    const [pal, im] = await Promise.all([snowPalette(), fetch(url).then((r) => r.blob()).then((b) => createImageBitmap(b))]);
     const cv = new OffscreenCanvas(n, n), g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0); im.close();
     const d = g.getImageData(0, 0, n, n).data, D = new Float32Array(n * n);
     for (let i = 0, j = 0; i < n * n; i++, j += 4) {
@@ -3564,7 +3567,16 @@ function approachOf(r) {
   const a = APPROACH.get(t); if (a === 'pending') return null; if (a) return a;
   APPROACH.set(t, 'pending');
   const P = Array.from({ length: t.pts.length / 2 }, (_, k) => [t.pts[2 * k], t.pts[2 * k + 1]]), S = [P[0]], Ls = [0];
-  for (let k = 1, acc = 0; k < P.length; k++) { acc += kmBetween(P[k - 1][1], P[k - 1][0], P[k][1], P[k][0]); if (acc >= 0.25 || k === P.length - 1) { S.push(P[k]); Ls.push(acc); acc = 0; } }
+  // The depth each stretch needs, by the ground under most of it (the track's gnd, tools/skintracks.mjs): 24" in the
+  // trees, 30" in brush, 36" on rock, and never under 20" (skinned up and skied back out).
+  const needOfG = (g) => Math.max(SKIABLE_IN, NEED_IN[g] ?? SKIABLE_IN), Nd = [needOfG(t.gnd?.[0])];
+  for (let k = 1, acc = 0, k0 = 1; k < P.length; k++) {
+    acc += kmBetween(P[k - 1][1], P[k - 1][0], P[k][1], P[k][0]);
+    if (acc >= 0.25 || k === P.length - 1) {
+      S.push(P[k]); Ls.push(acc); acc = 0;
+      const n = {}; for (const c of t.gnd?.slice(k0, k + 1) ?? '') n[c] = (n[c] ?? 0) + 1; Nd.push(needOfG(Object.entries(n).sort((a, b) => b[1] - a[1])[0]?.[0])); k0 = k + 1;
+    }
+  }
   Promise.all(S.map(async ([lon, lat]) => {
     const tz = (z) => { const n = 2 ** z, sy = Math.sin(lat * D2R); return [(lon + 180) / 360 * n, (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n]; };
     const [ex, ey] = tz(12), E = await terrarium(12, Math.floor(ex), Math.floor(ey)), e = E?.[Math.min(255, Math.floor((ey % 1) * 256)) * 256 + Math.min(255, Math.floor((ex % 1) * 256))];
@@ -3577,14 +3589,15 @@ function approachOf(r) {
     // (km: its length with the switchbacks it needs, tools/skintracks.mjs eff, bare in proportion; gain: the tracer's,
     // from the ground every ~26 m, else its climbs here every ~250 m)
     const k = t.eff && t.km ? t.eff / t.km : 1;
-    APPROACH.set(t, approachSum({ km: t.eff ?? t.km, gain: t.gain ?? Math.max(gain, D[D.length - 1].e - D[0].e), est: !!t.est, k, S: D.map((x, j) => ({ ...x, L: Ls[j] })), days: new Map() }, D.map((x) => x.d)));
+    APPROACH.set(t, approachSum({ km: t.eff ?? t.km, gain: t.gain ?? Math.max(gain, D[D.length - 1].e - D[0].e), est: !!t.est, k, S: D.map((x, j) => ({ ...x, L: Ls[j], need: Nd[j] })), days: new Map() }, D.map((x) => x.d)));
     clearTimeout(apT); apT = setTimeout(() => { COV_VER++; bestRun(); rcDone = null; colorRuns(); window.rankRefresh?.(); }, 1500);
   }, () => APPROACH.delete(t));
   return null;
 }
-// The approach's snow given a depth at each sample: how far it's bare (under SKIABLE_IN) and where the snow starts.
+// The approach's snow given a depth at each sample: how far it's bare (under what its ground needs) and where the
+// snow starts.
 function approachSum(A, dep) {
-  let bareKm = 0, topBare = -Infinity; A.S.forEach((x, j) => { if (dep[j] < SKIABLE_IN) { bareKm += x.L; topBare = Math.max(topBare, x.e); } });
+  let bareKm = 0, topBare = -Infinity; A.S.forEach((x, j) => { if (dep[j] < (x.need ?? SKIABLE_IN)) { bareKm += x.L; topBare = Math.max(topBare, x.e); } });
   return { ...A, bareKm: bareKm * A.k, snowFt: bareKm > 0 ? topBare / FT : null };
 }
 // On a later day: today's depth at each sample plus the forecast's snow and melt there by 9 am that day (snowWalk, as

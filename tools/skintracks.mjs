@@ -8,7 +8,7 @@
 // up), downhill on skins a little dearer than flat. Where Strava's heat shows a beaten track, it costs half: people
 // skin there for a reason (and it's the one you'll find). A track with under 80% of its length on heat is marked an
 // estimate (est), drawn fainter on the map.
-// Writes heat/skintracks.json: [{ i: route index, pts: [lon, lat, ...], heat: share on heat, km: drawn length, eff:
+// Writes heat/skintracks.json: [{ i: route index, pts: [lon, lat, ...], gnd: the ground at each point, heat: share on heat, km: drawn length, eff:
 // length with its switchbacks (km), gain: m climbed, est }].
 //   node tools/skintracks.mjs [path to strava-heat-z13.json to unpack first]
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
@@ -16,6 +16,9 @@ import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
+import { coverAt } from '../routefacts.mjs';
+// The ground under each point (ESA WorldCover, as the runs' own gnd): T trees, S brush, R rock, G meadow and the rest.
+const GL = { 10: 'T', 20: 'S', 60: 'R' };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..'), dir = join(homedir(), 'Ski map data', 'heat'), window = {};
 new Function('window', readFileSync(join(root, 'routes.js'), 'utf8'))(window);
@@ -99,7 +102,8 @@ for (const [ri, r] of window.ROUTES.entries()) {
   for (let k = 0; k < P.length; k++) if (k % 2 === 0 || k === P.length - 1) { const u = P[k], px = (X0 + (u % W) * CELL + CELL / 2) / TP, py = (Y0 + ((u / W) | 0) * CELL + CELL / 2) / TP; pts.push(+lonOf(px).toFixed(5), +latOf(py).toFixed(5)); }
   let km = 0; for (let k = 2; k < pts.length; k += 2) km += Math.hypot((pts[k] - pts[k - 2]) * 111.32 * Math.cos(pts[k + 1] * D2R), (pts[k + 1] - pts[k - 1]) * 110.54);
   const share = onHeat / P.length;
-  out.push({ i: ri, pts, heat: +share.toFixed(2), km: +km.toFixed(2), eff: +(eff / 1000).toFixed(2), gain: Math.round(gain), est: share < 0.8 });
+  let gnd = ''; for (let k = 0; k < pts.length; k += 2) { let c = 0; try { c = await coverAt(pts[k], pts[k + 1]); } catch { /* unknown */ } gnd += GL[c] ?? 'G'; }
+  out.push({ i: ri, pts, gnd, heat: +share.toFixed(2), km: +km.toFixed(2), eff: +(eff / 1000).toFixed(2), gain: Math.round(gain), est: share < 0.8 });
 }
 writeFileSync(join(dir, 'skintracks.json'), JSON.stringify(out));
 console.log(`${out.length} skin tracks of ${tried} runs tried (${out.filter((t) => !t.est).length} on Strava heat, ${out.filter((t) => t.est).length} estimated)`);
