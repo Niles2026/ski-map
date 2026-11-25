@@ -4954,6 +4954,7 @@ const LAYERS = [ // key, label, on, set
   ['peaks', 'PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
   ['roads', 'ROADS TO TRAILHEADS', true, (v) => visible(['roads', 'closed', 'gates', 'spots', 'drive', 'drive-closed'], v)],
   ['stations', 'WEATHER STATIONS (NWAC)', true, (v) => { visible(['st-dot', 'st-arrow'], v); layerState.stations = v; drawRoses(); }],
+  ['cams', 'LIVE CAMS (WSDOT, NPS) AND THEIR VIEWS', true, (v) => { if (map.getLayer('cam-dot')) visible(['cam-fov', 'cam-fov-line', 'cam-sel', 'cam-dot'], v); if (!v) camPop.remove(); }],
   ['water', 'WATER', true, (v) => { SHOW_WATER = v; visible(['water', 'lake', 'lake-ice', 'lake-shade', 'river'], v); refreshTiles(); }],
   ['lights', 'CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['borders', 'STATE LINES', true, (v) => visible(['borders'], v)],
@@ -5014,7 +5015,7 @@ map.on('load', photoOrder);
 const stripBtns = {};
 // The layer strip's buttons (short tags; the name and the shortcut key in the tooltip).
 const STRIP = { grades: ['Q', 'q'], snow: ['SN', 's'], cloud: ['CL', 'c'], avy: ['AV', 'a'], slope: ['∠', 'd'], windload: ['WL', 'l'], wind: ['W', 'w'],
-  routes: ['RT', 'r'], peaks: ['▲', 'p'], stations: ['ST', 't'], roads: ['RD', 'o'], water: ['≈', 'h'], lidar: ['LI', 'x'], naip: ['IM', 'n'], '3d': ['3D', '3'],
+  routes: ['RT', 'r'], peaks: ['▲', 'p'], stations: ['ST', 't'], cams: ['CAM', 'v'], roads: ['RD', 'o'], water: ['≈', 'h'], lidar: ['LI', 'x'], naip: ['IM', 'n'], '3d': ['3D', '3'],
   sample: ['', 'm'], lights: ['', 'i'], borders: ['', 'b'] }; // (no tag: no strip button, but a key; the menu shows every key)
 // Keys for the main layers (single letters; not while typing, nor with Ctrl / Alt / Cmd).
 addEventListener('keydown', (e) => {
@@ -5527,7 +5528,89 @@ const pvLegend = () => `<div style="display:flex;gap:10px;font-size:9px;letter-s
 
 // ---------- Click: a run selects it; anywhere else, the model at that exact spot (nearest forecast point, that
 // elevation and aspect) and the avalanche danger there.
+// ---------- Live cams: WSDOT's highway cameras within ~12 km of a run (their public Travel Center feed: the picture,
+// the title and the way each faces - N, E, S, W, or B for both ways along the road; kept 3 days) and the park's own at
+// Paradise and Longmire, each with its view drawn as a cone (a road cam ~60° wide and ~1 km out; one looking both
+// ways, a cone each way; the Paradise Mountain cam up to the summit). Click one for its picture, every minute anew.
+const NPS_CAMS = [ // (headings from the park's own notes: "looking east from the Jackson Visitor Center" etc.)
+  { t: 'Paradise · Mountain (NPS)', lat: 46.7860, lon: -121.7356, ft: 5420, dirs: [346], fov: 40, km: 7.5, url: 'https://www.nps.gov/webcams-mora/mountain.jpg' },
+  { t: 'Paradise · East (NPS)', lat: 46.7860, lon: -121.7354, ft: 5420, dirs: [90], fov: 60, km: 4, url: 'https://www.nps.gov/webcams-mora/east.jpg' },
+  { t: 'Paradise · West (NPS)', lat: 46.7860, lon: -121.7358, ft: 5420, dirs: [270], fov: 60, km: 4, url: 'https://www.nps.gov/webcams-mora/west.jpg' },
+  { t: 'Paradise · Tatoosh (NPS)', lat: 46.7858, lon: -121.7356, ft: 5420, dirs: [180], fov: 60, km: 4, url: 'https://www.nps.gov/webcams-mora/tatoosh.jpg' },
+  { t: 'Longmire (NPS)', lat: 46.7505, lon: -121.8131, ft: 2760, dirs: [225], fov: 60, km: 1.5, url: 'https://www.nps.gov/webcams-mora/longmire.jpg' },
+];
+let CAMS = [];
+const camPop = new maplibregl.Popup({ maxWidth: '440px', className: 'campop' });
+let camT = 0;
+camPop.on('close', () => { clearInterval(camT); if (map.getLayer('cam-sel')) map.setFilter('cam-sel', ['==', ['get', 'i'], -1]); });
+function camCone(c, dir) { // a fan of the view: from the cam out to its reach, its width either side of the heading
+  const kx = 111.32 * Math.cos(c.lat * D2R), ring = [[c.lon, c.lat]];
+  for (let k = 0; k <= 12; k++) { const a = (dir - c.fov / 2 + c.fov * k / 12) * D2R; ring.push([c.lon + Math.sin(a) * c.km / kx, c.lat + Math.cos(a) * c.km / 111.32]); }
+  ring.push([c.lon, c.lat]); return ring;
+}
+function camsDraw() {
+  if (!ready || !CAMS.length) return;
+  const pts = { type: 'FeatureCollection', features: CAMS.map((c, i) => ({ type: 'Feature', properties: { i }, geometry: { type: 'Point', coordinates: [c.lon, c.lat] } })) };
+  const fov = { type: 'FeatureCollection', features: CAMS.flatMap((c, i) => c.dirs.map((d) => ({ type: 'Feature', properties: { i }, geometry: { type: 'Polygon', coordinates: [camCone(c, d)] } }))) };
+  if (map.getSource('cams')) { map.getSource('cams').setData(pts); map.getSource('camfov').setData(fov); return; }
+  const vis = layerState.cams ? 'visible' : 'none';
+  map.addSource('cams', { type: 'geojson', data: pts }); map.addSource('camfov', { type: 'geojson', data: fov });
+  map.addLayer({ id: 'cam-fov', type: 'fill', source: 'camfov', layout: { visibility: vis }, paint: { 'fill-color': '#9fd3ff', 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0.04, 13, 0.12] }, minzoom: 9 });
+  map.addLayer({ id: 'cam-fov-line', type: 'line', source: 'camfov', layout: { visibility: vis }, paint: { 'line-color': '#9fd3ff', 'line-width': 0.8, 'line-opacity': 0.45 }, minzoom: 10 });
+  map.addLayer({ id: 'cam-sel', type: 'fill', source: 'camfov', filter: ['==', ['get', 'i'], -1], layout: { visibility: vis }, paint: { 'fill-color': '#ffe08a', 'fill-opacity': 0.35 } });
+  map.addLayer({ id: 'cam-dot', type: 'circle', source: 'cams', layout: { visibility: vis }, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 2.5, 12, 5], 'circle-color': '#9fd3ff', 'circle-stroke-color': '#0b1018', 'circle-stroke-width': 1.5 } });
+}
+async function loadCams() {
+  let W = null;
+  try { const s = JSON.parse(localStorage.getItem('ski-cams') || 'null'); if (s && Date.now() - s.t < 3 * 864e5) W = s.c; } catch { /* fetch */ }
+  if (!W) {
+    try {
+      const j = await (await fetch('https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/0/query?where=1%3D1&outFields=*&outSR=4326&f=json&resultRecordCount=2000')).json();
+      const ends = ROUTES.flatMap((r) => [[r.pts[1], r.pts[0]], [r.pts[r.pts.length - 1], r.pts[r.pts.length - 2]]]);
+      W = (j.features ?? []).filter((f) => f.geometry && f.attributes?.ImageURL && ends.some(([la, lo]) => kmBetween(la, lo, f.geometry.y, f.geometry.x) < 12))
+        .map((f) => ({ t: f.attributes.CameraTitle.trim(), lat: +f.geometry.y.toFixed(5), lon: +f.geometry.x.toFixed(5), d: (f.attributes.CompassDirection || '').trim(), url: f.attributes.ImageURL }));
+      try { localStorage.setItem('ski-cams', JSON.stringify({ t: Date.now(), c: W })); } catch { /* fine */ }
+    } catch { W = []; }
+  }
+  // (a cam looking both ways: a cone each way along the road under it - the bearing of the nearest stretch of the
+  // map's drives to the trailheads within 400 m; N/E/S/W cams turned to the road's own way nearest that compass point)
+  const roadAt = (lat, lon) => {
+    const kx = 111.32 * Math.cos(lat * D2R); let best = 0.4, brg = null;
+    for (const f of CTX.routes ?? []) {
+      if (!f) continue;
+      for (let i = 0; i + 3 < f.length; i += 2) {
+        const ax = (f[i] - lon) * kx, ay = (f[i + 1] - lat) * 111.32, bx = (f[i + 2] - lon) * kx, by = (f[i + 3] - lat) * 111.32, dx = bx - ax, dy = by - ay, L = dx * dx + dy * dy;
+        const t = L > 0 ? clamp(-(ax * dx + ay * dy) / L, 0, 1) : 0, d = Math.hypot(ax + t * dx, ay + t * dy);
+        if (d < best && L > 1e-6) { best = d; brg = (Math.atan2(dx, dy) / D2R + 360) % 360; }
+      }
+    }
+    return brg;
+  };
+  const H = { N: 0, E: 90, S: 180, W: 270 };
+  CAMS = [...NPS_CAMS, ...W.map((c) => {
+    const rb = roadAt(c.lat, c.lon), want = H[c.d];
+    let dirs = [];
+    if (want != null) dirs = [rb == null ? want : [rb, (rb + 180) % 360].sort((a, b) => Math.abs(((a - want + 540) % 360) - 180) - Math.abs(((b - want + 540) % 360) - 180))[0]];
+    else if (c.d === 'B' && rb != null) dirs = [rb, (rb + 180) % 360];
+    return { ...c, dirs, fov: 60, km: 1, wsdot: true };
+  })];
+  camsDraw();
+}
+map.on('load', () => setTimeout(loadCams, 2500));
+function camPopup(i) {
+  const c = CAMS[i]; if (!c) return;
+  const src = () => `${c.url}${c.url.includes('?') ? '&' : '?'}t=${Math.floor(Date.now() / 60000)}`;
+  const way = c.dirs.length ? `LOOKING ${c.dirs.map((d) => comp(d)).join(' / ')}` : c.d === 'B' ? 'LOOKING BOTH WAYS ALONG THE ROAD' : '';
+  camPop.setLngLat([c.lon, c.lat]).setHTML(`<b>${c.t.toUpperCase()}</b><br><span style="color:#8e9db2;font-size:10px;letter-spacing:1px">${way}${c.wsdot ? ' · WSDOT' : ''} · EVERY MINUTE</span>
+    <a href="${c.url}" target="_blank" rel="noopener"><img src="${src()}" alt="" style="display:block;width:400px;max-width:100%;margin-top:6px;border-radius:6px;background:#141c27;min-height:120px"></a>`).addTo(map);
+  if (map.getLayer('cam-sel')) map.setFilter('cam-sel', ['==', ['get', 'i'], i]);
+  clearInterval(camT); camT = setInterval(() => { const im = camPop.getElement()?.querySelector('img'); if (im) im.src = src(); }, 60000);
+}
+map.on('mouseenter', 'cam-dot', () => { map.getCanvas().style.cursor = 'pointer'; });
+map.on('mouseleave', 'cam-dot', () => { map.getCanvas().style.cursor = ''; });
 map.on('click', async (ev) => {
+  { const cm = map.getLayer('cam-dot') && layerState.cams ? map.queryRenderedFeatures([[ev.point.x - 7, ev.point.y - 7], [ev.point.x + 7, ev.point.y + 7]], { layers: ['cam-dot'] }) : [];
+    if (cm.length) { camPopup(cm[0].properties.i); return; } }
   { const st = map.getLayer('st-dot') && map.getLayoutProperty('st-dot', 'visibility') !== 'none' ? map.queryRenderedFeatures([[ev.point.x - 6, ev.point.y - 6], [ev.point.x + 6, ev.point.y + 6]], { layers: ['st-dot', 'rose-bg', 'rose-petal'].filter((l) => map.getLayoutProperty(l, 'visibility') !== 'none') }) : [];
     if (st.length) { stationPopup(st[0].properties.id); return; } }
   if (SHOW_ROUTES) { const hit = map.queryRenderedFeatures(ev.point, { layers: ['r-hit'] }); if (hit.length) { selectRun(ROUTES[hit[0].id]); return; } }
