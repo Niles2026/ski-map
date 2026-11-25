@@ -905,7 +905,7 @@ function fitSnow(D, Ez) {
     if (b > 0) { const bb = Math.min(b, 0.05); Bv[o] = bb; A[o] = sd / n - bb * (se / n); }
     else { A[o] = (sd / n) * (n / nAll); Bv[o] = 0; }      // no clear trend: the block's average
   }
-  return { A, B: Bv, Mx, C: new Float32Array(NB * NB), Z: new Float32Array(NB * NB) }; // C, Z: the stations' correction (stationFix)
+  return { A, B: Bv, Mx, C: new Float32Array(NB * NB), Z: new Float32Array(NB * NB), G: new Float32Array(NB * NB) }; // C, Z, G: the stations' correction (stationFix)
 }
 // NWAC's stations measure the snow where NOAA estimates it, and NOAA misses by inches here and there (21-22 Nov 2026:
 // St Helens' Sheep Canyon 5" where NOAA had 11", Paradise 5" against 18", Mount Crag 12" against 5" near Vesper, which
@@ -913,8 +913,64 @@ function fitSnow(D, Ez) {
 // with height away from the stations (~500 m): depth + C·exp(−((elevation − Z) / 500 m)²), C the weighted miss, Z the
 // stations' height - so Paradise's correction doesn't thin Muir 1,100 m higher. A station far off what NOAA shows
 // anywhere near it (a broken or buried sensor: 140-190" in thin years) is left out.
+// The misses can also change with height (G, inches per metre, where they were measured over 150 m+ of height: NWAC's
+// field observations give depths at several heights, Bootjack 23 Nov 2026 3"/14" at 5,000/6,000 ft where NOAA's line
+// had 6"/10"): the correction is C + G·(elevation − Z), fading the same way.
 const SNOW_EW = 500, SNOW_DK = 12;
-const snowFix = (f, o, e) => (f.C?.[o] ? f.C[o] * Math.exp(-(((e - f.Z[o]) / SNOW_EW) ** 2)) : 0);
+const snowFix = (f, o, e) => (f.C?.[o] || f.G?.[o] ? (f.C[o] + (f.G?.[o] ?? 0) * (e - f.Z[o])) * Math.exp(-(((e - f.Z[o]) / SNOW_EW) ** 2)) : 0);
+// NWAC's field observations (forecasters' and the public's, the last 6 days): the snow depths they give at a height
+// ("6,000ft: 35cm", "20-25cm around 5100 ft", "12+ inches above 6,000'"), read from their text - new snow, a layer,
+// drifts, a crack's depth and "more than / up to" amounts left out. Each joins the stations' correction where it was
+// seen, at 0.6 of a station's weight, fading over ~3 days (the snow has moved on since). Refreshed every 3 hours.
+let OBS_HS = [];
+function obsDepths(o) {
+  const strip = (s) => (s || '').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&#39;|&rsquo;/g, "'").replace(/\s+/g, ' ');
+  const txt = `${strip(o.advanced_fields?.snowpack_summary)}. ${strip(o.observation_summary)}`, out = [];
+  const num = (s) => parseFloat(String(s).replace(/,/g, ''));
+  // (clause by clause - a depth pairs only with a height in its own clause: "6 inches at the treeline, and 1-2 feet on
+  // Monitor Ridge (5000-7000')" gives 18" at 6,000 ft, not 6" at the 3,600 ft named before it)
+  for (const sen of txt.split(/(?<=[.;!?])\s+|,\s+|;\s+/)) {
+    // heights: 5,100 ft / 5100' / 6.1k / (5000-7000')
+    const E = [], used = [];
+    for (const m of sen.matchAll(/(\d{1,2},?\d{3}|\d(?:\.\d)?k)\s*(?:(?:-|–|to)\s*(\d{1,2},?\d{3}|\d(?:\.\d)?k))?\s*(ft\b|feet|'|’|(?<=k))/gi)) {
+      const v = (s) => (/k$/i.test(s) ? parseFloat(s) * 1000 : num(s)), a = v(m[1]), b = m[2] ? v(m[2]) : a;
+      if (a >= 1500 && a <= 14500) { E.push({ s: m.index, e: m.index + m[0].length, ft: (a + b) / 2 }); used.push([m.index, m.index + m[0].length]); }
+    }
+    if (!E.length) continue;
+    const Dk = [...sen.matchAll(/\d+(?:\.\d+)?\s*(?:cm\b|in\b|inch|"|″|”)/gi)].map((x) => x.index).filter((i) => !used.some(([s, e]) => i >= s && i < e));
+    for (const m of sen.matchAll(/(\d+(?:\.\d+)?)\s*(?:(?:-|–|to)\s*(\d+(?:\.\d+)?))?\+?\s*(cm\b|centimet\w*|in\b|inch\w*|"|″|”|feet\b|foot\b|ft\b)/gi)) {
+      if (used.some(([s, e]) => m.index >= s && m.index < e)) continue; // (a height, not a depth)
+      const after = sen.slice(m.index + m[0].length, m.index + m[0].length + 26), before = sen.slice(Math.max(0, m.index - 22), m.index);
+      if (/^\s*(?:of\s+)?(?:\w+\s+)?(?:new|recent|fresh|old|overnight|storm|deep crack|crack|slab|thick|wide|long|pen|boot|layer|drift|of snow overnight)/i.test(after)) continue;
+      if (/(?:more than|up to|less than|under|over|never|new|drifts?|drifted)\s*(?:of\s*)?$/i.test(before)) continue;
+      const u = m[3].toLowerCase(), k = u.startsWith('c') ? 1 / 2.54 : /^(feet|foot|ft)$/.test(u) ? 12 : 1, d = ((num(m[1]) + num(m[2] ?? m[1])) / 2) * k;
+      if (!(d >= 0) || d > 200) continue;
+      // (its height: the one just before it as "6,000ft: 35cm", else the nearer of the ones either side with no other
+      // depth between, within 60 characters)
+      const ds = m.index, de = m.index + m[0].length, clear = (a, b) => !Dk.some((i) => i > a && i < b && i !== ds);
+      const prev = E.filter((e) => e.e <= ds && clear(e.e, ds)).pop(), next = E.find((e) => e.s >= de && clear(de, e.s));
+      let ft = null;
+      if (prev && /^[\s:=–-]*$/.test(sen.slice(prev.e, ds))) ft = prev.ft;
+      else { const gp = prev ? ds - prev.e : 1e9, gn = next ? next.s - de : 1e9; if (Math.min(gp, gn) < 60) ft = gp <= gn ? prev.ft : next.ft; }
+      if (ft != null) out.push({ ft, hs: d });
+    }
+  }
+  return out;
+}
+async function loadNwacObs() {
+  try {
+    const d0 = new Date(Date.now() - 6 * 864e5).toISOString().slice(0, 10), d1 = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+    const j = await (await fetch(`https://api.avalanche.org/obs/v1/public/observation?center_id=NWAC&start_date=${d0}&end_date=${d1}`)).json();
+    const P = [];
+    for (const o of j ?? []) {
+      if (String(o.center_id).toLowerCase() !== 'nwac' || !o.location_point) continue;
+      const age = Math.max(0, (Date.now() - Date.parse(`${o.start_date}T14:00:00`)) / 864e5);
+      for (const p of obsDepths(o)) P.push({ lat: o.location_point.lat, lon: o.location_point.lng, z: p.ft * FT, hs: p.hs, w: 0.6 * Math.exp(-age / 3), where: o.location_name, date: o.start_date });
+    }
+    OBS_HS = P; stationFix();
+  } catch { /* none this time */ }
+}
+setTimeout(loadNwacObs, 4000); setInterval(loadNwacObs, 3 * 3600e3);
 let stFixT = 0;
 function stationFix() {
   clearTimeout(stFixT);
@@ -927,14 +983,25 @@ function stationFix() {
       const f = snowFits.get(`9/${Math.floor(fx)}/${Math.floor(fy)}`); if (!f) continue;
       const o = Math.floor(Math.min(255, Math.floor((fy % 1) * 256)) / BS) * NB + Math.floor(Math.min(255, Math.floor((fx % 1) * 256)) / BS), z = s.ft * FT;
       const model = Math.max(0, f.A[o] + f.B[o] * z); if (obs > 60 && obs > 3 * model + 20) continue; // (a broken sensor)
-      R.push({ lat: s.lat, lon: s.lon, z, r: obs - model });
+      R.push({ lat: s.lat, lon: s.lon, z, r: obs - model, w: 1 });
+    }
+    // (NWAC's field observations: depths at heights, as more stations - loadNwacObs)
+    for (const p of OBS_HS) {
+      if (!(p.w > 0.02)) continue;
+      const n = 2 ** 9, fx = (p.lon + 180) / 360 * n, sy = Math.sin(p.lat * D2R), fy = (0.5 - Math.log((1 + sy) / (1 - sy)) / (4 * Math.PI)) * n;
+      const f = snowFits.get(`9/${Math.floor(fx)}/${Math.floor(fy)}`); if (!f) continue;
+      const o = Math.floor(Math.min(255, Math.floor((fy % 1) * 256)) / BS) * NB + Math.floor(Math.min(255, Math.floor((fx % 1) * 256)) / BS);
+      R.push({ lat: p.lat, lon: p.lon, z: p.z, r: p.hs - Math.max(0, f.A[o] + f.B[o] * p.z), w: p.w });
     }
     for (const [key, f] of snowFits) {
-      const [zs, ax, ay] = key.split('/').map(Number);
+      const [zs, ax, ay] = key.split('/').map(Number); f.G ??= new Float32Array(NB * NB);
       for (let bj = 0; bj < NB; bj++) for (let bi = 0; bi < NB; bi++) {
-        const lat = tile2lat(ay + (bj + 0.5) / NB, zs), lon = tile2lon(ax + (bi + 0.5) / NB, zs); let sw = 0, sr = 0, sz = 0;
-        for (const q of R) { const d = kmBetween(lat, lon, q.lat, q.lon); if (d > 3 * SNOW_DK) continue; const w = Math.exp(-((d / SNOW_DK) ** 2)); sw += w; sr += w * q.r; sz += w * q.z; }
-        const o = bj * NB + bi; f.C[o] = sw > 0.05 ? sr / (sw + 0.3) : 0; f.Z[o] = sw > 0 ? sz / sw : 0; // (+0.3: one far station doesn't count in full)
+        const lat = tile2lat(ay + (bj + 0.5) / NB, zs), lon = tile2lon(ax + (bi + 0.5) / NB, zs); let sw = 0, sr = 0, sz = 0; const near = [];
+        for (const q of R) { const d = kmBetween(lat, lon, q.lat, q.lon); if (d > 3 * SNOW_DK) continue; const w = q.w * Math.exp(-((d / SNOW_DK) ** 2)); sw += w; sr += w * q.r; sz += w * q.z; near.push([w, q]); }
+        const o = bj * NB + bi, Z = sw > 0 ? sz / sw : 0, rm = sw > 0 ? sr / sw : 0; f.C[o] = sw > 0.05 ? sr / (sw + 0.3) : 0; f.Z[o] = Z; // (+0.3: one far station doesn't count in full)
+        // (the miss's change with height, where the measurements span 150 m+: at most 3" per 100 m either way)
+        let vzz = 0, vzr = 0; for (const [w, q] of near) { vzz += w * (q.z - Z) ** 2; vzr += w * (q.z - Z) * (q.r - rm); }
+        f.G[o] = sw > 0.05 && vzz / sw >= 150 ** 2 ? clamp(vzr / vzz, -0.03, 0.03) * sw / (sw + 0.3) : 0;
       }
       f.lite = null;
     }
@@ -1291,13 +1358,13 @@ function snowDepthFn(snow, N) {
   for (let k = 0; k < N; k++) { const fx = snow.ax * NB + (snow.ox + (k + 0.5) / N) / sc * NB - 0.5, i0 = Math.floor(fx); CI[k] = i0; CU[k] = fx - i0; }
   for (let r = 0; r < N; r++) { const fy = snow.ay * NB + (snow.oy + (r + 0.5) / N) / sc * NB - 0.5, j0 = Math.floor(fy); RJ[r] = j0; RV[r] = fy - j0; }
   // (fx only grows with k and fy with r, so the corners run from the first pixel's to one past the last's)
-  const gi0 = CI[0], gj0 = RJ[0], LW = CI[N - 1] - gi0 + 2, LH = RJ[N - 1] - gj0 + 2, LA = new Float64Array(LW * LH), LB = new Float64Array(LW * LH), LC = new Float64Array(LW * LH), LZ = new Float64Array(LW * LH);
+  const gi0 = CI[0], gj0 = RJ[0], LW = CI[N - 1] - gi0 + 2, LH = RJ[N - 1] - gj0 + 2, LA = new Float64Array(LW * LH), LB = new Float64Array(LW * LH), LC = new Float64Array(LW * LH), LZ = new Float64Array(LW * LH), LG = new Float64Array(LW * LH);
   for (let b = 0; b < LH; b++) for (let a = 0; a < LW; a++) {
     const gi = gi0 + a, gj = gj0 + b, f = snow.fits[`${snow.zs}/${Math.floor(gi / NB)}/${Math.floor(gj / NB)}`] ?? snow.fits[snow.own];
-    const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB); LA[b * LW + a] = f.A[o]; LB[b * LW + a] = f.B[o]; LC[b * LW + a] = f.C?.[o] ?? 0; LZ[b * LW + a] = f.Z?.[o] ?? 0;
+    const o = (((gj % NB) + NB) % NB) * NB + (((gi % NB) + NB) % NB); LA[b * LW + a] = f.A[o]; LB[b * LW + a] = f.B[o]; LC[b * LW + a] = f.C?.[o] ?? 0; LZ[b * LW + a] = f.Z?.[o] ?? 0; LG[b * LW + a] = f.G?.[o] ?? 0;
   }
-  // (the stations' correction, stationFix: C inches at height Z, fading 500 m either way)
-  const dq = (q, e) => Math.max(0, LA[q] + LB[q] * e + (LC[q] ? LC[q] * Math.exp(-(((e - LZ[q]) / 500) ** 2)) : 0));
+  // (the stations' correction, stationFix: C inches at height Z, changing G per metre with height, fading 500 m either way)
+  const dq = (q, e) => Math.max(0, LA[q] + LB[q] * e + (LC[q] || LG[q] ? (LC[q] + LG[q] * (e - LZ[q])) * Math.exp(-(((e - LZ[q]) / 500) ** 2)) : 0));
   return (r, k, e) => {
     const q = (RJ[r] - gj0) * LW + (CI[k] - gi0), u = CU[k], v = RV[r];
     const d00 = dq(q, e), d10 = dq(q + 1, e), d01 = dq(q + LW, e), d11 = dq(q + LW + 1, e);
@@ -1661,7 +1728,7 @@ function snowJob(snowArea) {
   // (all paintCore reads of a fit is A and B, 64 floats each, the same arrays by reference, set once and never
   // replaced; D - the area's 256×256 NOAA depths, 256 KB, kept for coverOf - and Mx stay here instead of being
   // copied to a worker with every tile)
-  const lite = (f) => f && (f.lite ??= { A: f.A, B: f.B, C: f.C, Z: f.Z });
+  const lite = (f) => f && (f.lite ??= { A: f.A, B: f.B, C: f.C, Z: f.Z, G: f.G });
   const fits = {}; for (const [k, f] of snowFits) if (k.startsWith(`${snowArea.zs}/`)) { const [, x, y] = k.split('/').map(Number); if (Math.abs(x - snowArea.ax) <= 1 && Math.abs(y - snowArea.ay) <= 1) fits[k] = lite(f); }
   const own = `${snowArea.zs}/${snowArea.ax}/${snowArea.ay}`; fits[own] ??= lite(snowArea.fit);
   return { ax: snowArea.ax, ay: snowArea.ay, zs: snowArea.zs, ox: snowArea.ox, oy: snowArea.oy, dz: snowArea.dz, fits, own };
@@ -2299,7 +2366,17 @@ function cliffHook() {
 }
 // The view comes back where it was left (place, zoom, tilt, turn), e.g. after an update reopens the map.
 const CAM0 =(() => { try { const c = JSON.parse(localStorage.getItem('ski-map-cam') || 'null'); return c && Array.isArray(c.center) ? c : null; } catch { return null; } })();
+// Panning stays on the tours: their box with ~10 km round it, never past the forecast's reach (the grid, and the quarter
+// degree its edge fades over: gridFade) - nothing out there is scored (the user's call). No routes: the forecast grid.
+const PAN_BOUNDS = (() => {
+  const gw = G.lon0 - 0.25, gs = G.lat0 - 0.25, ge = G.lon0 + (G.nlon - 1) * G.d + 0.25, gn = G.lat0 + (G.nlat - 1) * G.d + 0.25;
+  let w = 180, e = -180, so = 90, n = -90;
+  for (const r of window.ROUTES ?? []) for (let i = 0; i < r.pts.length; i += 2) { const x = r.pts[i], y = r.pts[i + 1]; if (x < w) w = x; if (x > e) e = x; if (y < so) so = y; if (y > n) n = y; }
+  if (w > e) return [[gw, gs], [ge, gn]];
+  return [[Math.max(gw, w - 0.13), Math.max(gs, so - 0.09)], [Math.min(ge, e + 0.13), Math.min(gn, n + 0.09)]];
+})();
 const map = new maplibregl.Map({
+  maxBounds: PAN_BOUNDS,
   container: 'map', attributionControl: false, center: CAM0?.center ?? [-120.85, 47.3], zoom: CAM0?.zoom ?? startZoom, pitch: CAM0?.pitch ?? 40, bearing: CAM0?.bearing ?? 0,
   maxPitch: 70, // (back from MapLibre's most, 85: flatter views put the horizon on screen, with far more to load)
   // (more tiles kept in memory per source, from more zooms around the one shown: panning or zooming back to where you
