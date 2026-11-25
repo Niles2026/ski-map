@@ -2305,7 +2305,7 @@ function cliffHook() {
 const CAM0 =(() => { try { const c = JSON.parse(localStorage.getItem('ski-map-cam') || 'null'); return c && Array.isArray(c.center) ? c : null; } catch { return null; } })();
 const map = new maplibregl.Map({
   container: 'map', attributionControl: false, center: CAM0?.center ?? [-120.85, 47.3], zoom: CAM0?.zoom ?? startZoom, pitch: CAM0?.pitch ?? 40, bearing: CAM0?.bearing ?? 0,
-  maxPitch: 85, // (MapLibre's most: near level with the ground, the horizon on screen - more to load)
+  maxPitch: 70, // (back from MapLibre's most, 85: flatter views put the horizon on screen, with far more to load)
   // (more tiles kept in memory per source, from more zooms around the one shown: panning or zooming back to where you
   // just were doesn't load them again - MapLibre's own default is about a screenful)
   maxTileCacheSize: 300, maxTileCacheZoomLevels: 7,
