@@ -118,15 +118,6 @@
   #skisetup .nav button { background: #141c27; color: #c9d4e3; border: 1px solid #2a3647; border-radius: 7px; padding: 7px 14px; font: 600 12px Inter, sans-serif; cursor: pointer; }
   #skisetup .nav button.go { background: #1f6f45; border-color: #2f9e5f; color: #fff; }
   #skisetup .dots { display: flex; gap: 6px; } #skisetup .dots span { width: 6px; height: 6px; border-radius: 50%; background: #2a3647; } #skisetup .dots span.on { background: #4deb85; }
-  /* tour */
-  #skitour-ring { position: fixed; z-index: 41; border: 2px solid #4deb85; border-radius: 10px; box-shadow: 0 0 0 9999px #05080ca8; pointer-events: none; transition: all .25s ease; }
-  #skitour { position: fixed; z-index: 42; width: 320px; max-width: calc(100vw - 32px); background: #0b1018; border: 1px solid #2f9e5f; border-radius: 10px; padding: 14px 16px; color: #e8eef8; font: 13px/1.45 Inter, system-ui, sans-serif; box-shadow: 0 10px 40px #000c; display: grid; gap: 10px; }
-  #skitour b { font-size: 14px; } #skitour p { margin: 0; color: #c9d4e3; }
-  #skitour .nav { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: #6f7d90; font-size: 11px; }
-  #skitour .nav div { display: flex; gap: 6px; }
-  #skitour button { background: #141c27; color: #c9d4e3; border: 1px solid #2a3647; border-radius: 6px; padding: 5px 11px; font: 600 11.5px Inter, sans-serif; cursor: pointer; }
-  #skitour button.go { background: #1f6f45; border-color: #2f9e5f; color: #fff; }
-  @media (prefers-reduced-motion: reduce) { #skitour-ring { transition: none; } }
   @media (prefers-reduced-motion: reduce) { #skiset .sw span, #skiset .sw span::after { transition: none; } }`;
   let el = null, tab = 'Trip planning';
   try { tab = localStorage.getItem('ski-map-settings-tab') || tab; } catch { /* fine */ }
@@ -140,12 +131,10 @@
       const keys = [['Alt+1 … Alt+=', 'Day 1 to 12'], ['Q S C A D L W', 'Layers (all in the layer list)'], ['K', 'Every run on every day'], ['U', 'Colour the runs'], ['G', 'meteoblue cloud for the ski zones'],
         ['Arrows', 'Fly'], ['Shift+arrows', 'Turn and tilt'], ['Space / Shift+Space', 'Climb / descend'], ['Esc', 'Close the selected run'], ['Ctrl+,', 'Settings']];
       body.innerHTML = `<div class="row"><label>First-launch setup</label><button type="button" class="act" data-a="setup">Run again</button></div>
-        <div class="row"><label>Tour of the map</label><button type="button" class="act" data-a="tour">Start</button></div>
         <div class="row"><label>Benchmark (~1 min, this view)</label><button type="button" class="act" data-a="bench">Run</button></div>
         <div class="row"><label>All settings</label><button type="button" class="act" data-a="reset">Reset to defaults</button></div>
         ${keys.map(([k, t]) => `<div class="row"><label>${t}</label><span class="kb">${k}</span></div>`).join('')}`;
       body.querySelector('[data-a=setup]').onclick = () => { show(false); setup(); };
-      body.querySelector('[data-a=tour]').onclick = () => { show(false); tour(); };
       body.querySelector('[data-a=bench]').onclick = () => { show(false); window.skiBench?.(); };
       body.querySelector('[data-a=reset]').onclick = () => { for (const s of S) set1(s[0], s[1]); render(); };
       return;
@@ -203,7 +192,7 @@
     el.classList.toggle('on', on);
     if (on) { render(); el.querySelector('.tabs button.on')?.focus(); }
   }
-  // ---- First-launch setup: how much this computer and connection should do. Then the tour.
+  // ---- First-launch setup: how much this computer and connection should do.
   const QS = [
     { k: 'perf', q: 'How hard should the map work this computer?', o: [
       ['light', 'Light', 'Laptop on battery, or older graphics. Fewer wind streaks, standard sharpness, nothing prepared in the background.'],
@@ -232,51 +221,14 @@
         if (i < QS.length - 1) { i++; draw(); return; }
         for (const qq of QS) set(qq.k, pick[qq.k]);
         try { localStorage.setItem('ski-map-setup-done', '1'); } catch { /* fine */ }
-        setupEl.remove(); setupEl = null; if (then) tour();
+        setupEl.remove(); setupEl = null;
       };
       (setupEl.querySelector('.opt.on') ?? setupEl.querySelector('.opt'))?.focus();
     };
     setupEl.addEventListener('keydown', (e) => e.stopPropagation());
     document.body.append(setupEl); draw();
   }
-  // ---- The tour: a ring round each part of the map, with a note. Parts not on screen yet are skipped.
-  const STEPS = [
-    ['#days', 'Days', 'The next 12 days. Alt+1 … Alt+= jumps to one; the bar under each is the forecast\'s confidence.'],
-    ['#views', 'Views', 'Sets of layers: the ski grades, the snow, the cloud, avalanche danger.'],
-    ['#find', 'Find', 'Type a peak or a run; Enter flies there.'],
-    ['#best', 'The day\'s best run', 'Score, snow, light, avalanche danger, the drive and the times. Other choices under it; click a run on the map for its own card.'],
-    ['#layers', 'Layers', 'Each tag switches a layer; every layer has a key (in the list). RANK lists every run on every day.'],
-    [null, 'Anywhere on the map', 'Click for that spot: its snow, light, wind, the day hour by hour and a meteoblue meteogram. Arrows fly, Shift+arrows turn and tilt, Space climbs.'],
-    ['#find .gear', 'Settings', 'Trip planning, run picks, the map, wind streaks, resources and data. Ctrl+, opens them too.'],
-  ];
-  let ring = null, tip = null;
-  function tour() {
-    ensureCss(); ring?.remove(); tip?.remove();
-    const steps = STEPS.filter(([sel]) => !sel || (document.querySelector(sel)?.offsetParent ?? null));
-    let i = 0;
-    ring = document.createElement('div'); ring.id = 'skitour-ring';
-    tip = document.createElement('div'); tip.id = 'skitour'; tip.setAttribute('role', 'dialog');
-    document.body.append(ring, tip);
-    const end = () => { ring?.remove(); tip?.remove(); ring = tip = null; removeEventListener('keydown', key, true); try { localStorage.setItem('ski-map-tour-done', '1'); } catch { /* fine */ } };
-    const key = (e) => { if (e.key === 'Escape') { e.stopPropagation(); end(); } else if (e.key === 'ArrowRight' || e.key === 'Enter') { e.stopPropagation(); e.preventDefault(); go(1); } else if (e.key === 'ArrowLeft') { e.stopPropagation(); e.preventDefault(); go(-1); } };
-    addEventListener('keydown', key, true);
-    const go = (d) => { i += d; if (i >= steps.length) return end(); i = Math.max(0, i); draw(); };
-    const draw = () => {
-      const [sel, t, d] = steps[i], tgt = sel && document.querySelector(sel), W = innerWidth, H = innerHeight;
-      tip.innerHTML = `<b>${t}</b><p>${d}</p><div class="nav"><span>${i + 1} / ${steps.length}</span><div><button type="button" class="x">Skip</button>${i ? '<button type="button" class="bk">Back</button>' : ''}<button type="button" class="go">${i < steps.length - 1 ? 'Next' : 'Done'}</button></div></div>`;
-      tip.querySelector('.x').onclick = end; tip.querySelector('.go').onclick = () => go(1); tip.querySelector('.bk')?.addEventListener('click', () => go(-1));
-      let r = tgt ? tgt.getBoundingClientRect() : { left: W / 2 - 90, top: H / 2 - 90, width: 180, height: 180, right: W / 2 + 90, bottom: H / 2 + 90 };
-      const p = 6; Object.assign(ring.style, { left: `${r.left - p}px`, top: `${r.top - p}px`, width: `${r.width + 2 * p}px`, height: `${r.height + 2 * p}px`, borderRadius: tgt ? '10px' : '50%' });
-      // The note beside the ring: right of it if there's room, else left, else below.
-      const tw = Math.min(320, W - 32), th = tip.offsetHeight || 140;
-      let x = r.right + 18, y = r.top;
-      if (x + tw > W - 16) x = r.left - 18 - tw;
-      if (x < 16) { x = Math.min(Math.max(16, r.left), W - 16 - tw); y = r.bottom + 18; if (y + th > H - 16) y = r.top - 18 - th; }
-      tip.style.left = `${x}px`; tip.style.top = `${Math.min(Math.max(16, y), H - 16 - th)}px`;
-      tip.querySelector('.go').focus();
-    };
-    draw();
-  }
+  // (The map tour after setup was dropped, 25 Nov 2026.)
   // First launch: once the map has had a moment to lay itself out.
   function firstRun() {
     let done = false; try { done = !!localStorage.getItem('ski-map-setup-done'); } catch { done = true; }
