@@ -5607,9 +5607,11 @@ function kbStep(t) {
   const tp = turning ? [0, 0] : [x / l * (SK.keyPan ?? 450), y / l * (SK.keyPan ?? 450)], tr = turning ? [x * 45, -y * 25] : [0, 0]; // px/s; deg/s of turn and tilt
   const h = camHeight(), tz = held.has(' ') ? (held.shift ? -1 : 1) * Math.max(100, h * 0.5) : 0; // m/s up or down, faster the higher (half the height a second)
   // Momentum: speeding up gently while a key is held, gliding to a stop over ~2–3 s once let go (eased by time, not
-  // by frame, so it feels the same at any frame rate).
-  const up = 1 - Math.exp(-2.4 * dt), glide = 1 - Math.exp(-1.6 * dt);
-  const ev = tp[0] || tp[1] ? up : glide, er = tr[0] || tr[1] ? up : glide, ez = tz ? up : glide;
+  // by frame, so it feels the same at any frame rate). A motion let go while another is being steered (forward, then
+  // Shift to tilt down) coasts on far longer - ~5 s - so the inputs can be alternated and blend (the user's call).
+  const up = 1 - Math.exp(-2.4 * dt), glide = 1 - Math.exp(-1.6 * dt), coast = 1 - Math.exp(-0.35 * dt);
+  const pan = !!(tp[0] || tp[1]), turn = !!(tr[0] || tr[1]), lift = !!tz, off = (me, ...others) => (me ? up : others.some(Boolean) ? coast : glide);
+  const ev = off(pan, turn, lift), er = off(turn, pan, lift), ez = off(lift, pan, turn);
   kv = [kv[0] + (tp[0] - kv[0]) * ev, kv[1] + (tp[1] - kv[1]) * ev]; kr = [kr[0] + (tr[0] - kr[0]) * er, kr[1] + (tr[1] - kr[1]) * er]; kz += (tz - kz) * ez;
   const moving = Math.hypot(...kv) > 3 || Math.hypot(...kr) > 0.2 || Math.abs(kz) > 3;
   if (moving) { camBusy = performance.now(); if (!kbFrozen && map.terrain) { map._elevationFreeze = true; kbFrozen = true; } }
@@ -5637,6 +5639,7 @@ function kbStep(t) {
 addEventListener('keydown', (e) => {
   if (e.altKey || e.ctrlKey || e.metaKey || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? '')) return;
   if (KEYS.has(e.key)) { e.preventDefault(); held.add(e.key); held.shift = e.shiftKey; stopTour(); if (!kbRaf) kbRaf = requestAnimationFrame(kbStep); }
+  else if (e.key === 'Shift') held.shift = true; // (Shift pressed mid-flight, an arrow still held: switches to turning at once)
   else if (e.key === '+' || e.key === '=') map.easeTo({ zoom: map.getZoom() + 0.6, duration: 280 });
   else if (e.key === '-' || e.key === '_') map.easeTo({ zoom: map.getZoom() - 0.6, duration: 280 });
 });
