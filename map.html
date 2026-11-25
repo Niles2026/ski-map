@@ -774,18 +774,24 @@ async function basemapKeep() {
 }
 // The skyline around a spot (degrees, 24 directions from north) out to ~10 km, from zoom-11 terrain (~50 m cells): for
 // the popup's light (terrain shading; the runs have theirs baked, horizon.mjs). null if the tiles don't come.
+// (Its few tiles fetched once, together, then read straight: it awaited a tile ~1,300 times in turn, and with the
+// decoded-tile cache full the map's own tiles pushed them out between reads - a spot's popup took seconds to a minute.)
+const HZ_MEMO = new Map();
 async function horizonHere(lng, lat, e0) {
+  const key = `${lng.toFixed(3)},${lat.toFixed(3)}`; if (HZ_MEMO.has(key)) return HZ_MEMO.get(key);
   try {
     const z = 11, n = 2 ** z * 256, mx = (lon) => (lon + 180) / 360 * n, my = (la) => { const s = Math.sin(la * D2R); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n; };
-    const kx = 111320 * Math.cos(lat * D2R), out = [], eye = e0 + 2;
-    for (let a = 0; a < 24; a++) {
-      const az = a * 15 * D2R; let best = 0;
-      for (let d = 100; d <= 10000; d += d < 1000 ? 50 : d < 4000 ? 150 : 400) {
-        const X = mx(lng + Math.sin(az) * d / kx), Y = my(lat + Math.cos(az) * d / 111320), E = await terrarium(z, Math.floor(X / 256), Math.floor(Y / 256));
-        const h = E[Math.floor(Y % 256) * 256 + Math.floor(X % 256)], ang = Math.atan2(h - eye - 0.87 * d * d / 12742000, d) / D2R; if (ang > best) best = ang;
-      }
-      out.push(Math.round(Math.min(60, best)));
+    const kx = 111320 * Math.cos(lat * D2R), out = [], eye = e0 + 2, S = [];
+    for (let a = 0; a < 24; a++) { const az = a * 15 * D2R; for (let d = 100; d <= 10000; d += d < 1000 ? 50 : d < 4000 ? 150 : 400) S.push([a, d, mx(lng + Math.sin(az) * d / kx), my(lat + Math.cos(az) * d / 111320)]); }
+    const T = new Map(); for (const [, , X, Y] of S) { const k = `${Math.floor(X / 256)}/${Math.floor(Y / 256)}`; if (!T.has(k)) T.set(k, terrarium(z, Math.floor(X / 256), Math.floor(Y / 256))); }
+    const keys = [...T.keys()], tiles = await Promise.all(keys.map((k) => T.get(k))); keys.forEach((k, i) => T.set(k, tiles[i]));
+    const best = new Array(24).fill(0);
+    for (const [a, d, X, Y] of S) {
+      const E = T.get(`${Math.floor(X / 256)}/${Math.floor(Y / 256)}`), h = E[Math.floor(Y % 256) * 256 + Math.floor(X % 256)], ang = Math.atan2(h - eye - 0.87 * d * d / 12742000, d) / D2R;
+      if (ang > best[a]) best[a] = ang;
     }
+    for (const b of best) out.push(Math.round(Math.min(60, b)));
+    HZ_MEMO.set(key, out); if (HZ_MEMO.size > 200) HZ_MEMO.delete(HZ_MEMO.keys().next().value);
     return out;
   } catch { return null; }
 }
