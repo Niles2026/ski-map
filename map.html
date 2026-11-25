@@ -837,7 +837,7 @@ const tile2lon = (x, z) => x / 2 ** z * 360 - 180;
 const merc = (x, y, z) => { const n = 2 ** z, s = WORLD / n; return [x * s - WORLD / 2, WORLD / 2 - (y + 1) * s, (x + 1) * s - WORLD / 2, WORLD / 2 - y * s]; };
 const SUN = (() => { const az = 315 * D2R, alt = 35 * D2R; return [Math.sin(az) * Math.cos(alt), Math.cos(az) * Math.cos(alt), Math.sin(alt)]; })();
 const GREEN = [0.30, 0.92, 0.52], AMBER = [1.0, 0.69, 0.28];
-let SHOW_WATER = true, SHOW_SNOW = true, SHOW_CLOUD = true, SHOW_GRADES = true, SCENIC = false, SHOW_NAIP = false, SHOW_CLIFFS = true;
+let SHOW_WATER = true, SHOW_SNOW = true, SHOW_CLOUD = true, SHOW_GRADES = true, SCENIC = false, SHOW_NAIP = false, SHOW_CLIFFS = false; // (cliffs dropped - the user's call: the photo's steep faces as the photo has them)
 const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 // Snow on the ground today: NOAA NOHRSC's SNODAS analysis (1 km). Its map paints depth classes in colours; they're
@@ -2436,7 +2436,7 @@ setInterval(() => {
 }, 2000);
 const saveCam = () => { if (!Number.isFinite(map.transform._zoom)) return; try { const c = map.getCenter(); localStorage.setItem('ski-map-cam', JSON.stringify({ center: [+c.lng.toFixed(5), +c.lat.toFixed(5)], zoom: +map.getZoom().toFixed(2), pitch: +map.getPitch().toFixed(1), bearing: +map.getBearing().toFixed(1), run: SEL?.name ?? null })); } catch { /* fine */ } };
 onSettled(() => { if (!tour) saveCam(); });
-map.on('render', function hookCliffs() { if (cliffHook()) map.off('render', hookCliffs); }); // (once MapLibre has its first shader programs)
+// (cliffHook unhooked: cliffs dropped) // (once MapLibre has its first shader programs)
 // The run that was selected comes back too, without its fly-by: the view stays where it was.
 map.on('load', () => {
   const r = CAM0?.run && ROUTES.find((x) => x.name === CAM0.run); if (!r) return;
@@ -3555,7 +3555,8 @@ function qCeil(s) {
 // (trip: the day trip's own factor, tripFactor - in the ceiling too, or a long tour cost the top runs nothing)
 const showQ = (s, q, trip = 1) => Math.min(calQ(q * trip), qCeil(s) * trip);
 // Bands on that scale (last December, every run-day: 26% good, 21% fair, 53% poor, a quarter of them bare).
-const Q_GOOD = 0.8, Q_FAIR = 0.6;
+const Q_GOOD = 0.8, Q_FAIR = 0.5; // (fair from 50 - the user's call; was 60)
+const SCORE_FAIR = '#ffd84a'; // (a fair score in yellow - the scores' own; amber stays for the other middling things)
 const qBand = (q) => (q >= Q_GOOD ? 'GOOD' : q >= Q_FAIR ? 'FAIR' : 'POOR');
 // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it. (The run card for a
 // selected run takes the same, so its score is the grid's.)
@@ -3799,7 +3800,7 @@ function runCond(R, iso) {
 const kc = (...xs) => xs.map(([c, t]) => `<span style="color:${c}">${t}</span>`).join(' · '); // (a colour key)
 // key: what the colours mean (shown under the buttons).
 const RANK_M = {
-  score: { label: 'SCORE', key: () => `SCORE 0–100 · ${kc([GOOD, `GOOD ${Q_GOOD * 100}+`], [OKC, `FAIR ${Q_FAIR * 100}–${Q_GOOD * 100 - 1}`], [BAD, `POOR UNDER ${Q_FAIR * 100}`])} · STAY HOME UNDER ${SK.stayScore ?? STAY_Q * 100}`, f: (s) => ({ v: s.q, t: Math.round(s.q * 100), c: qCol(s.q) }) },
+  score: { label: 'SCORE', key: () => `SCORE 0–100 · ${kc([GOOD, `GOOD ${Q_GOOD * 100}+`], [SCORE_FAIR, `FAIR ${Q_FAIR * 100}–${Q_GOOD * 100 - 1}`], [BAD, `POOR UNDER ${Q_FAIR * 100}`])} · STAY HOME UNDER ${SK.stayScore ?? STAY_Q * 100}`, f: (s) => ({ v: s.q, t: Math.round(s.q * 100), c: qCol(s.q) }) },
   snow: { label: 'SNOW', title: 'The snow grade alone (before light, danger, depth and the trip)', key: () => `SNOW GRADE 0–100 · ${kc([GOOD, 'GOOD 38+'], [OKC, 'FAIR 22–37'], [BAD, 'POOR UNDER 22'])}`, f: (s) => ({ v: s.snow, t: Math.round(s.snow * 100), c: snowQCol(s.snow) }) },
   type: { label: 'TYPE', title: 'Snow type on its aspect: PW powder, MD medium, HV heavy, WD wind-affected, ST settled, CN corn, CR crust, RN rain, FM firm', key: () => `SNOW TYPE · ${kc([GOOD, 'PW POWDER · CN CORN'], [OKC, 'MD MEDIUM · HV HEAVY · ST SETTLED · WD WIND'], [BAD, 'CR CRUST · RN RAIN · FM FIRM'])}`, f: (s, R, iso) => { const c = runCond(R, iso); return c ? { v: COL_RANK[c.col] + s.q, t: TYPE_TAG[c.ty.key] ?? '?', c: c.col, title: c.ty.label } : null; } },
   slr: { label: 'SLR', title: 'Surface snow-to-liquid ratio: the top snow on its aspect as it has aged by midday (1000 / density)', key: () => `SURFACE SLR (X:1) · ${kc([GOOD, '12+ LIGHT'], [OKC, '9–11'], [BAD, 'UNDER 9 DENSE'])}`, f: (s, R, iso) => { const c = runCond(R, iso); return c?.slr ? { v: c.slr, t: c.slr, c: c.slr >= 12 ? GOOD : c.slr >= 9 ? OKC : BAD } : null; } },
@@ -3840,7 +3841,7 @@ async function rankAll() {
 // that score (Circus Couloir 74 in the grid, 0 and bare on its card).
 let COV_VER = 0;
 const rankStale = () => RANK && (RANK.gen !== GEN || RANK.cv !== COV_VER);
-const qCol = (q) => (q >= Q_GOOD ? GOOD : q >= Q_FAIR ? OKC : BAD); // (a shown score: calQ)
+const qCol = (q) => (q >= Q_GOOD ? GOOD : q >= Q_FAIR ? SCORE_FAIR : BAD); // (a shown score: calQ)
 const snowQCol = (q) => (q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD); // (the snow grade alone, the model's own scale)
 function drawRank() {
   if (!rankEl.classList.contains('on')) return;
@@ -4860,8 +4861,6 @@ const LAYERS = [ // key, label, on, set
   ['scenic', 'SCENIC: SNOW AND ROCK', false, (v) => { SCENIC = v; photoOrder(); refreshTiles(); }],
   ['cloudsea', 'CLOUD SEA (3D, THE DAY\'S DECK)', false, (v) => setCloudSea(v)],
   ['naip', 'AERIAL IMAGERY (NAIP)', false, (v) => { SHOW_NAIP = v; visible(['naip'], v); photoOrder(); if (SCENIC) refreshTiles(); }],
-  // (Off: the photo's steep faces as the photo has them - smeared down the face - not painted as rock.)
-  ['cliffs', 'CLIFFS ON THE IMAGERY (PAINTED ROCK)', true, (v) => { SHOW_CLIFFS = v; map.getSource('naip')?.setTiles([`naip://{z}/{x}/{y}?s=${++NAIP_GEN}`]); if (SCENIC) refreshTiles(); map.triggerRepaint(); }],
   ['lidar', 'LIDAR RELIEF CLOSE IN', true, (v) => { LIDAR_ON = v; visible(['shade'], v); refreshTiles(); }],
   ['3d', '3D TERRAIN', true, (v) => { if (v) { map.setTerrain(terrainNow()); if (map.getPitch() < 20) map.easeTo({ pitch: 50 }); } else { map.setTerrain(null); map.easeTo({ pitch: 0, bearing: 0 }); } }],
 ];
@@ -4915,7 +4914,7 @@ map.on('load', photoOrder);
 const stripBtns = {};
 // The layer strip's buttons (short tags; the name and the shortcut key in the tooltip).
 const STRIP = { grades: ['Q', 'q'], snow: ['SN', 's'], cloud: ['CL', 'c'], avy: ['AV', 'a'], slope: ['∠', 'd'], windload: ['WL', 'l'], wind: ['W', 'w'],
-  routes: ['RT', 'r'], peaks: ['▲', 'p'], stations: ['ST', 't'], roads: ['RD', 'o'], water: ['≈', 'h'], lidar: ['LI', 'x'], naip: ['IM', 'n'], cliffs: ['CF', 'j'], '3d': ['3D', '3'],
+  routes: ['RT', 'r'], peaks: ['▲', 'p'], stations: ['ST', 't'], roads: ['RD', 'o'], water: ['≈', 'h'], lidar: ['LI', 'x'], naip: ['IM', 'n'], '3d': ['3D', '3'],
   sample: ['', 'm'], lights: ['', 'i'], borders: ['', 'b'] }; // (no tag: no strip button, but a key; the menu shows every key)
 // Keys for the main layers (single letters; not while typing, nor with Ctrl / Alt / Cmd).
 addEventListener('keydown', (e) => {
