@@ -3312,7 +3312,7 @@ function runScoreRaw(r, iso) {
   const lat = (r.pts[1] + r.pts[r.pts.length - 1]) / 2, lon = (r.pts[0] + r.pts[r.pts.length - 2]) / 2, W = gridW(lat, lon);
   const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
   const band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, off = DAYS.indexOf(iso), danger = avyDanger(lat, lon, band, off);
-  const s = { q: gradeAt(W, ft, r.aspect), n24, nst, danger, lat, lon, zmid }; s.snow = s.q; // (snow: the snow grade alone)
+  const s = { q: gradeAt(W, ft, r.aspect), n24, nst, danger, lat, lon, zmid, slope: r.slope }; s.snow = s.q; // (snow: the snow grade alone)
   // A slope facing into a wind of 20 km/h+ has its snow graded down by 45% (stripped, packed: gradeBand). Among
   // trees the wind near the ground is slowed and the new snow mostly stays: a fully treed run gets most of that back
   // (it loses ~12%), in proportion to its tree cover. (The day's wind at the run's height, WINDU/WINDV, toward.)
@@ -3336,7 +3336,7 @@ function runScoreRaw(r, iso) {
     const lo = Math.min(31, 20 + Math.max(0, depth - 6) / 3), dg = danger ?? 0;
     const hi = (dg <= 1 && !loading ? 90 : [35, 40, 35, 31, 27, 22][dg]) - (loading ? 2 : 0);
     const stuck = r.sa.reduce((a, x) => a + clamp((lo - x) / 8, 0, 1), 0) / r.sa.length;
-    s.q *= 1 - sstep(3, 8, depth) * 0.8 * stuck;
+    s.q *= (s.terr = 1 - sstep(3, 8, depth) * 0.8 * stuck);
     const mag = Math.min(0.95, [0.3, 0.3, 0.35, 0.75, 0.9, 0.95][dg] + (loading ? 0.15 : 0));
     s.q *= 1 - mag * clamp((r.steep - hi) / 8, 0, 1);
     if (r.slope > 33) { const load = Math.max((n24 - 10) / 14, (nst - 24) / 24); if (load > 0) s.q *= 1 - Math.min(0.7, load * 0.7); } // storm slab on steep ground
@@ -3363,7 +3363,8 @@ function runScoreRaw(r, iso) {
     const ftT = r.zt / FT, fl = clamp((ftT - L0) / LD, 0, NL - 1.001), l = Math.floor(fl), wl = fl - l; let wu = 0, wv = 0, ww = 0;
     if (WINDU) for (const [p, w] of W) { if (!w) continue; const o = p * NL + l; wu += w * (WINDU[o] * (1 - wl) + WINDU[o + 1] * wl); wv += w * (WINDV[o] * (1 - wl) + WINDV[o + 1] * wl); ww += w; }
     const wx = Math.max(inT, inC, clamp((1.5 - vk) / 1.2, 0, 1), ww > 0 ? sstep(15, 40, Math.hypot(wu, wv) / ww) : 1);
-    s.q *= 1 - 0.5 * sstep(4, 12, depth) * (1 - tr) * sstep(5500, 8000, ftT) * (0.3 + 0.7 * wx);
+    const alp = 1 - 0.5 * sstep(4, 12, depth) * (1 - tr) * sstep(5500, 8000, ftT) * (0.3 + 0.7 * wx);
+    s.q *= alp; s.terr = (s.terr ?? 1) * alp;
   }
   s.visKm = vk; s.trees = r.trees; s.shadow = Math.min(shd, shT); s.inC = Math.max(inC, inT);
   if (r.slope > 30 && runProblems(r, s, iso).length) s.q *= 0.75; // a forecast avalanche problem on its very aspect and band
@@ -3536,7 +3537,14 @@ function qCeil(s) {
   // ...and its approach: a skin track that's bare is walked in and walked back out (skis on the pack, both ways), so
   // a fully bare one caps the run at about half (Barometer Bowl, 25 Nov: 3.8 of 3.9 mi bare, the day's pick at 44).
   const A = s.app, ac = A && A.km > 0 ? 1 - 0.5 * Math.min(1, A.bareKm / A.km) : 1;
-  return sc * vc * cc * lc * ac;
+  // ...and the ground for the day's snow (s.terr, runScoreRaw): too gentle for the new snow you sink into, and open
+  // alpine ground on a storm day (wind, cloud, loading), at half strength. Without it the high, gentle snowfields won
+  // most days on their snow alone (Muir Snowfield the pick on 5 of 12 days, 24 Nov 2026: 90% of it under the 25° the
+  // storm snow needed, 36 km/h at the top in the cloud).
+  // ...and the pitch itself: a gentle run is less skiing whatever the snow (under ~8° average a quarter off, full
+  // from ~20°; Cutthroat Pass Alternative, 5°, was a day's pick).
+  const tc = (0.5 + 0.5 * clamp(s.terr ?? 1, 0, 1)) * (0.75 + 0.25 * sstep(8, 20, s.slope ?? 25));
+  return sc * vc * cc * lc * ac * tc;
 }
 const showQ = (s, q) => Math.min(calQ(q), qCeil(s));
 // Bands on that scale (last December, every run-day: 26% good, 21% fair, 53% poor, a quarter of them bare).
