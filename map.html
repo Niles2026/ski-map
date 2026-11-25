@@ -2374,17 +2374,17 @@ function cliffHook() {
 }
 // The view comes back where it was left (place, zoom, tilt, turn), e.g. after an update reopens the map.
 const CAM0 =(() => { try { const c = JSON.parse(localStorage.getItem('ski-map-cam') || 'null'); return c && Array.isArray(c.center) ? c : null; } catch { return null; } })();
-// Panning stays on the tours: their box with ~10 km round it, never past the forecast's reach (the grid, and the quarter
-// degree its edge fades over: gridFade) - nothing out there is scored (the user's call). No routes: the forecast grid.
+// Panning stays on the tours: the map's centre is kept inside their box (~5 km round it), never past the forecast's reach
+// (the grid, and the quarter degree its edge fades over: gridFade) - nothing out there is scored (the user's call). The
+// centre, not the view's edges: any run can be put mid-screen at any zoom, fully zoomed out too. No routes: the grid.
 const PAN_BOUNDS = (() => {
   const gw = G.lon0 - 0.25, gs = G.lat0 - 0.25, ge = G.lon0 + (G.nlon - 1) * G.d + 0.25, gn = G.lat0 + (G.nlat - 1) * G.d + 0.25;
   let w = 180, e = -180, so = 90, n = -90;
   for (const r of window.ROUTES ?? []) for (let i = 0; i < r.pts.length; i += 2) { const x = r.pts[i], y = r.pts[i + 1]; if (x < w) w = x; if (x > e) e = x; if (y < so) so = y; if (y > n) n = y; }
   if (w > e) return [[gw, gs], [ge, gn]];
-  return [[Math.max(gw, w - 0.13), Math.max(gs, so - 0.09)], [Math.min(ge, e + 0.13), Math.min(gn, n + 0.09)]];
+  return [[Math.max(gw, w - 0.07), Math.max(gs, so - 0.045)], [Math.min(ge, e + 0.07), Math.min(gn, n + 0.045)]];
 })();
 const map = new maplibregl.Map({
-  maxBounds: PAN_BOUNDS,
   container: 'map', attributionControl: false, center: CAM0?.center ?? [-120.85, 47.3], zoom: CAM0?.zoom ?? startZoom, pitch: CAM0?.pitch ?? 40, bearing: CAM0?.bearing ?? 0,
   maxPitch: 70, // (back from MapLibre's most, 85: flatter views put the horizon on screen, with far more to load)
   // (more tiles kept in memory per source, from more zooms around the one shown: panning or zooming back to where you
@@ -2521,6 +2521,15 @@ setInterval(() => {
 }, 2000);
 const saveCam = () => { if (!Number.isFinite(map.transform._zoom)) return; try { const c = map.getCenter(); localStorage.setItem('ski-map-cam', JSON.stringify({ center: [+c.lng.toFixed(5), +c.lat.toFixed(5)], zoom: +map.getZoom().toFixed(2), pitch: +map.getPitch().toFixed(1), bearing: +map.getBearing().toFixed(1), run: SEL?.name ?? null })); } catch { /* fine */ } };
 onSettled(() => { if (!tour) saveCam(); });
+{ // (the centre held in PAN_BOUNDS: MapLibre's own constraint first - zoom, world edges - then the centre clamped)
+  const TP = Object.getPrototypeOf(map.transform), gc = TP.getConstrained, [[bw, bs], [be, bn]] = PAN_BOUNDS;
+  TP.getConstrained = function (c, z) {
+    const r = gc.call(this, c, z), lng = clamp(r.center.lng, bw, be), lat = clamp(r.center.lat, bs, bn);
+    if (lng !== r.center.lng || lat !== r.center.lat) r.center = new maplibregl.LngLat(lng, lat);
+    return r;
+  };
+  map.transform._constrain(); // (a saved view from outside: brought in at start)
+}
 // (cliffHook unhooked: cliffs dropped) // (once MapLibre has its first shader programs)
 // The run that was selected comes back too, without its fly-by: the view stays where it was.
 map.on('load', () => {
