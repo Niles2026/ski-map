@@ -230,7 +230,7 @@
 <div id="keybtn">KEY</div>
 <div id="legend">
   <div data-k="grades"><i style="background:#4deb85"></i>GOOD <i style="background:#ffb048"></i>FAIR</div>
-  <div data-k="snow"><i style="background:#dfe6f2"></i>SNOW ≥20″</div>
+  <div data-k="snow"><i style="background:#4fc3f7"></i>SNOW ≥20″</div>
   <div data-k="cloud"><i style="background:#8f99a8"></i>LOW CLOUD <i style="background:#3a4a78"></i>SHADE (FLAT LIGHT)</div>
   <div data-k="avy" id="avyleg"></div>
   <div data-k="slope" id="slopeleg"><i style="background:#f5dc28"></i>27° <i style="background:#fa8c1e"></i>30° <i style="background:#eb322d"></i>35° <i style="background:#aa5ae6"></i>45°+</div>
@@ -1388,9 +1388,10 @@ function paintCore(job) {
         px[o] = R * 255; px[o + 1] = Gc * 255; px[o + 2] = B * 255; px[o + 3] = 255; continue;
       }
       if (snow) {
-        // Skiable snow reads as white peaks: strong, and brighter the deeper it is (still shaded by the relief).
+        // Skiable snow (20"+) in ice cyan, not white (white is the snow in a photo): strong, and brighter the deeper it
+        // is (still shaded by the relief). (Legend: #4fc3f7.)
         const dp = depthAt(r, k, e), a = sstep(16, 30, dp) * (0.62 + 0.25 * sstep(30, 80, dp));
-        if (a > 0) { const w = 0.42 + 0.75 * lit; R += (0.86 * w - R) * a; Gc += (0.91 * w - Gc) * a; B += (0.99 * w - B) * a; }
+        if (a > 0) { const w = 0.42 + 0.75 * lit; R += (0.31 * w - R) * a; Gc += (0.76 * w - Gc) * a; B += (0.97 * w - B) * a; }
       }
       const sl = Math.atan(Math.hypot(gx, gy)) / D2R;
       if (showGrades && sl > s1 && sl < 49 && e > 150) {
@@ -1727,19 +1728,14 @@ maplibregl.addProtocol('naip', track('IMAGERY', (p, ac) => { const c = tileOf(p.
 // (The cliff's colour only, with NOAA's snow - the same every day, so these aren't repainted for each day; again when
 // more of it arrives, NAIP_GEN. The face's detail is the terrain shader's, CLIFF_FS.)
 let NAIP_GEN = 0;
-// In winter, as Scenic has it, in every view: the summer photo in the latest clear Sentinel-2 view's colours
-// (winterPixels: snow where it really lay), then Scenic's painting on it - NOAA's snow where it lies now, snowy pines in
-// the timber, the cliffs (paintCore, photoOnly: pixels with no photo left clear, so the map shows through). With no
-// satellite view, the summer photo with the snow painted on it.
+// The photo as it is - no winter recolouring (the user's call) - with only its cliffs painted over (photoCore: the
+// cliff's colour, and the snow on it by NOAA's depth; the face's detail is the terrain shader's). Cliffs off: the photo.
 async function naipTile(c, ac) {
   const N = 256;
-  const [P0, el, s] = await Promise.all([photoPixels(c, N, c.z, ac), naipElev(c, N).catch(() => null), SHOW_SNOW ? Promise.race([snowFor(c), sleep(1500).then(() => null)]).catch(() => null) : null]); gone(ac);
-  if (!P0) return naipNone();
-  if (!el) return (await naipData(c, ac)).data;
-  // (the satellite's winter colours only zoomed out, to tile zoom 12 - ~10 m pixels there, about the view's own; closer
-  // in its 10 m blotched the 0.6 m photo, so it's the photo with today's snow painted on it)
-  const P = (c.z <= 12 ? await busy('WINTER', winterPixels(c, N, P0, ac)).catch((e) => { if (e.name === 'AbortError') throw e; return null; }) : null) ?? P0; gone(ac);
-  return runJob({ kind: 'grade', sk: null, c, E: el.E, N, z: el.z, snow: snowJob(s), showWater: false, showCloud: false, liveShade: false, showGrades: false, scenic: true, photoPx: P, cliffs: SHOW_CLIFFS, photoOnly: true }, ac?.signal, false, !!el.own);
+  const [P, el, s] = await Promise.all([photoPixels(c, N, c.z, ac), naipElev(c, N).catch(() => null), SHOW_SNOW ? Promise.race([snowFor(c), sleep(1500).then(() => null)]).catch(() => null) : null]); gone(ac);
+  if (!P) return naipNone();
+  if (!el || !SHOW_CLIFFS) return (await naipData(c, ac)).data;
+  return runJob({ kind: 'photo', c, E: el.E, N, z: el.z, photoPx: P, snow: snowJob(s) }, ac?.signal, false, !!el.own);
 }
 // The elevation under an imagery tile, N×N: the terrain tile itself (256) or its four next-zoom tiles (512) to zoom
 // 15; past that (the terrain tiles stop at 15) its part of the zoom-15 tile, bilinear.
@@ -2656,7 +2652,8 @@ function updateKey(changed = []) {
   const wl = document.getElementById('windleg'); if (wl && !wl.childNodes.length) wl.innerHTML = `WIND ${sw} <i style="background:#fff;height:3px;width:12px;margin-left:8px"></i>DRIFTING SNOW <i style="background:#ce96ff;width:5px;height:5px;border-radius:50%"></i>SETTLING`;
   const sl = document.getElementById('stleg'); if (sl && !sl.childNodes.length) sl.innerHTML = `STATIONS ${sw}`;
   const wd = SCENIC && SHOW_NAIP ? winterDate() : null; // (and the winter imagery's date)
-  const sn = leg.querySelector('div[data-k="snow"]'); if (sn) sn.lastChild.textContent = SCENIC ? `SNOW${wd ? ` · SATELLITE ${new Date(wd + 'T12:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }).toUpperCase()}` : ''}` : 'SNOW ≥20″'; // (Scenic shows snow at any depth)
+  const sn = leg.querySelector('div[data-k="snow"]'); if (sn) sn.firstElementChild.style.background = SCENIC ? '#dfe6f2' : '#4fc3f7'; // (Scenic's snow is white; the skiable-snow layer ice cyan)
+  if (sn) sn.lastChild.textContent = SCENIC ? `SNOW${wd ? ` · SATELLITE ${new Date(wd + 'T12:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric' }).toUpperCase()}` : ''}` : 'SNOW ≥20″'; // (Scenic shows snow at any depth)
   const on = (k) => layerState[k] !== false && (k !== 'avy' || layerState.avy || layerState.sample) && (k !== 'stations' || layerState.wind === false);
   for (const row of leg.querySelectorAll('div[data-k]')) {
     const k = row.dataset.k; row.classList.toggle('off', !on(k));
