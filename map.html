@@ -3486,7 +3486,7 @@ function dayRuns(iso) {
     const plan = dayFits(r, iso); if (!plan) continue;
     n++;
     const s = runScore(r, iso); if (!s) continue; // (a copy: scaled here for the trip)
-    s.app = approachOn(r, iso); s.q = showQ(s, s.q * tripFactor(r, plan, s) * approachFactor(r, iso)); holdHazards(r, s);
+    s.app = approachOn(r, iso); s.q = showQ(s, s.q * approachFactor(r, iso), tripFactor(r, plan, s)); holdHazards(r, s);
     all.push({ r, plan, s });
   }
   return { n, all };
@@ -3546,7 +3546,8 @@ function qCeil(s) {
   const tc = (0.5 + 0.5 * clamp(s.terr ?? 1, 0, 1)) * (0.75 + 0.25 * sstep(8, 20, s.slope ?? 25));
   return sc * vc * cc * lc * ac * tc;
 }
-const showQ = (s, q) => Math.min(calQ(q), qCeil(s));
+// (trip: the day trip's own factor, tripFactor - in the ceiling too, or a long tour cost the top runs nothing)
+const showQ = (s, q, trip = 1) => Math.min(calQ(q * trip), qCeil(s) * trip);
 // Bands on that scale (last December, every run-day: 26% good, 21% fair, 53% poor, a quarter of them bare).
 const Q_GOOD = 0.8, Q_FAIR = 0.6;
 const qBand = (q) => (q >= Q_GOOD ? 'GOOD' : q >= Q_FAIR ? 'FAIR' : 'POOR');
@@ -4085,7 +4086,7 @@ function showCard() {
   }
   if (SEL) {
     const r = SEL, plan = r.acc != null ? dayPlan(r, day) : null, s = runScore(r, day), fit = r.acc != null && s ? dayFits(r, day) : null;
-    if (s) { s.app = approachOn(r, day); s.q = showQ(s, s.q * (fit ? tripFactor(r, fit, s) : 1) * approachFactor(r, day)); holdHazards(r, s); } // (as the grid and the day's best: a run that fits a day trip)
+    if (s) { s.app = approachOn(r, day); s.q = showQ(s, s.q * approachFactor(r, day), fit ? tripFactor(r, fit, s) : 1); holdHazards(r, s); } // (as the grid and the day's best: a run that fits a day trip)
     const foot = [plan ? `PARK: ${plan.via.toUpperCase()} · SUNRISE ${fmtT(plan.sun.rise)}, SUNSET ${fmtT(plan.sun.set)}` : '', 'CLICK TO FLY IT AGAIN'].filter(Boolean).join(' · ');
     const others = bestShown ? [bestShown, ...(bestShown.alts ?? [])].filter((x) => x.r !== r) : [];
     panel.innerHTML = card(r, plan, s, `SELECTED RUN · ${dayTag()}`, foot) + altRows(others, bestShown && bestShown.r !== r ? ["DAY'S BEST", '2ND', '3RD'] : ['2ND', '3RD']);
