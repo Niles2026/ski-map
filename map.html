@@ -119,9 +119,9 @@
   #best .alt em { font: 500 9px Inter, sans-serif; font-style: normal; letter-spacing: 1.3px; color: #6f7d90; }
   #days button { position: relative; overflow: hidden; }
   #days button .cf { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: currentColor; opacity: 0.85; transition: width .6s ease, color .6s; }
-  #conf { position: absolute; left: 28px; z-index: 6; width: 380px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 10px; padding: 11px 14px 10px; color: #e8eef8; font-family: Inter, sans-serif; box-shadow: 0 8px 30px #000a; opacity: 0; transform: translateY(-6px); transition: opacity .35s ease, transform .35s ease; pointer-events: none; }
+  #conf { position: absolute; left: 28px; z-index: 6; width: 252px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 8px; padding: 7px 8px 5px; color: #e8eef8; font-family: Inter, sans-serif; box-shadow: 0 6px 20px #0009; opacity: 0; transform: translateY(-6px); transition: opacity .35s ease, transform .35s ease; pointer-events: none; }
   #conf.on { opacity: 1; transform: none; pointer-events: auto; }
-  #conf .ch { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font: 600 10px Inter, sans-serif; letter-spacing: 2.5px; color: #8e9db2; }
+  #conf .ch { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font: 600 9px Inter, sans-serif; letter-spacing: 2px; color: #8e9db2; }
   #conf .ch > span:first-child { min-width: 0; }
   #conf .ch em { display: block; font-style: normal; color: #e8eef8; letter-spacing: 1.5px; margin-top: 2px; }
   #conf .ck { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; font: 600 8.5px Inter, sans-serif; letter-spacing: 1.2px; color: #6f7d90; }
@@ -129,10 +129,10 @@
   #conf .ck i.kg { border-top: 1.2px dashed #ffb048; }
   #conf .ck i.kb { height: 7px; border: 0; border-radius: 2px; background: #7fc8ff66; }
   #conf .cv { white-space: nowrap; }
-  #conf .cv { font: 600 26px Inter, sans-serif; letter-spacing: 1px; }
-  #conf .cv small { font: 600 11px Inter, sans-serif; letter-spacing: 2px; margin-left: 6px; }
-  #conf .chips { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; font: 500 9.5px Inter, sans-serif; letter-spacing: 1.3px; }
-  #conf svg { display: block; margin-top: 4px; overflow: visible; }
+  #conf .cv { font: 600 16px Inter, sans-serif; letter-spacing: 0.5px; }
+  #conf .cv small { font: 600 9px Inter, sans-serif; letter-spacing: 1.5px; margin-left: 5px; }
+  #conf .chips { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 2px; font: 600 8.5px Inter, sans-serif; letter-spacing: 1px; }
+  #conf svg { display: block; margin-top: 2px; overflow: visible; }
   #legend { position: absolute; left: 28px; bottom: 26px; z-index: 5; color: #cfd8e6; font: 500 11px Inter, sans-serif; letter-spacing: 2px; pointer-events: none; text-shadow: 0 1px 8px #000; }
   #legend i { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin: 0 8px -2px 0; }
   #legend div { margin-top: 6px; }
@@ -1872,7 +1872,11 @@ function s2Picks(c) {
   return p;
 }
 // The summer photo P (N×N RGBA) in the winter colours of the latest clear view at each pixel; null where there's none.
+// Off (25 Nov 2026, dropped at the user's ask): Scenic's imagery is the summer photo with the day's snow painted on it;
+// nothing is fetched from Sentinel-2. (WINTER_S2 = true brings it back.)
+const WINTER_S2 = false;
 async function winterPixels(c, N, P, ac) {
+  if (!WINTER_S2) return null;
   const scs = await s2Picks(c); gone(ac); if (!scs.length) return null;
   const out = new Uint8ClampedArray(N * N * 4), L = new Float32Array(N * N), M = N + 1, SA = new Float64Array(M * M), done = new Uint8Array(N * N), acc = new Float32Array(N * N * 3), rem = new Float32Array(N * N).fill(1);
   for (let r = 0; r < N; r++) { let a = 0; for (let k = 0; k < N; k++) { const o = (r * N + k) * 4; a += L[r * N + k] = 0.3 * P[o] + 0.59 * P[o + 1] + 0.11 * P[o + 2]; SA[(r + 1) * M + k + 1] = SA[r * M + k + 1] + a; } }
@@ -3962,7 +3966,7 @@ confEl.addEventListener('click', () => confEl.classList.remove('on'));
 // Under the HUD on the left, unless the best-run panel (or the rank grid) has been put there: then beside it on the
 // right if there's room, else under it, else over it, else on the right side of the screen.
 function placeConf() {
-  const top0 = document.getElementById('hud').getBoundingClientRect().bottom + 10, W = 410, H = confEl.offsetHeight || 190;
+  const top0 = document.getElementById('hud').getBoundingClientRect().bottom + 10, W = 270, H = confEl.offsetHeight || 110;
   const boxes = ['best', 'rank'].map((id) => document.getElementById(id)).filter((el) => el && getComputedStyle(el).display !== 'none').map((el) => el.getBoundingClientRect()).filter((r) => r.width);
   const hits = (x, y) => boxes.some((r) => x < r.right + 8 && x + W > r.left - 8 && y < r.bottom + 8 && y + H > r.top - 8);
   const tries = [[28, top0]];
@@ -3973,7 +3977,7 @@ function placeConf() {
 }
 function showConfidence() {
   const k = CONF?.[DAYS.indexOf(day)]; if (!k) return;
-  const W = 352, H = 92, top = 10, bot = 16, N = DAYS.length, X = (i) => 8 + i * (W - 16) / (N - 1);
+  const W = 236, H = 56, top = 8, bot = 13, N = DAYS.length, X = (i) => 8 + i * (W - 16) / (N - 1);
   const pts = CONF.map((q, i) => {
     if (!q) return null;
     // The likely range: where the day's total fell 8 times in 10 last winter (14 NWAC gauges, Dec-Mar, each day against
@@ -3998,21 +4002,22 @@ function showConfidence() {
   const stops = ok.map((p) => `<stop offset="${(X(p.i) / W * 100).toFixed(1)}%" stop-color="#7fc8ff" stop-opacity="${(0.1 + 0.45 * p.c).toFixed(2)}"/>`).join('');
   const lbl = DAYS.map((iso, i) => `<text x="${X(i).toFixed(1)}" y="${H - 3}" text-anchor="middle" fill="${i === sel ? '#fff' : '#6f7d90'}" font-size="8.5" font-weight="600" letter-spacing="1">${new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'narrow', timeZone: 'UTC' })}</text>`).join('');
   const dots = ok.map((p) => `<circle cx="${X(p.i).toFixed(1)}" cy="${Y(p.a).toFixed(1)}" r="${p.i === sel ? 3.2 : 2}" fill="${p.i === sel ? col : '#fff'}" opacity="${p.i === sel ? 1 : (0.25 + 0.6 * p.c).toFixed(2)}"/>`).join('');
-  const lead = k.n === 0 ? 'TODAY' : k.n === 1 ? 'TOMORROW' : `${k.n} DAYS OUT`;
+  // (compact: the figure, what moves it most in a line of short tags, and the fan; the run's name and the key in the tooltip)
+  const lead = k.n === 0 ? 'TODAY' : k.n === 1 ? 'TMRW' : `${k.n}D OUT`;
   const chips = [[lead, k.n <= 2 ? GOOD : k.n <= 5 ? OKC : BAD]];
-  if (k.agree != null) chips.push([`NBM ${fmtIn(k.nIn)} · GFS ${fmtIn(k.gIn ?? k.nIn)} · ${k.agree >= 0.75 ? 'MODELS AGREE' : k.agree >= 0.5 ? 'MODELS DIFFER' : 'MODELS SPLIT'}`, k.agree >= 0.75 ? GOOD : k.agree >= 0.5 ? OKC : BAD]);
-  if (k.mbAgree != null) chips.push([`METEOBLUE ${fmtIn(k.mbIn)} · ${k.mbAgree >= 0.75 ? 'AGREES WITH NBM' : k.mbAgree >= 0.5 ? 'DIFFERS FROM NBM' : 'SPLITS FROM NBM'}`, k.mbAgree >= 0.75 ? GOOD : k.mbAgree >= 0.5 ? OKC : BAD]);
-  if (k.pop != null) chips.push([`PRECIP CHANCE ${Math.round(k.pop * 100)}%`, Math.abs(2 * k.pop - 1) >= 0.6 ? GOOD : OKC]);
-  if (k.near >= 0.4) chips.push([`SNOW LINE ${(Math.round(k.line / FT / 100) * 100).toLocaleString('en-US')} FT: AT THE RUN`, BAD]);
-  confEl.innerHTML = `<div class="ch"><span>FORECAST CONFIDENCE${CONF.where ? `<em>${CONF.where.toUpperCase()}</em>` : ''}</span><span class="cv" style="color:${col}"><b>0</b>%<small>${confTxt(k.c)}</small></span></div>
+  if (k.agree != null) chips.push([`NBM ${fmtIn(k.nIn)}/GFS ${fmtIn(k.gIn ?? k.nIn)}`, k.agree >= 0.75 ? GOOD : k.agree >= 0.5 ? OKC : BAD]);
+  if (k.mbAgree != null) chips.push([`MB ${fmtIn(k.mbIn)}`, k.mbAgree >= 0.75 ? GOOD : k.mbAgree >= 0.5 ? OKC : BAD]);
+  if (k.pop != null) chips.push([`POP ${Math.round(k.pop * 100)}%`, Math.abs(2 * k.pop - 1) >= 0.6 ? GOOD : OKC]);
+  if (k.near >= 0.4) chips.push([`SNOW LINE AT RUN`, BAD]);
+  confEl.title = `Forecast confidence${CONF.where ? ` at ${CONF.where}` : ''}. New snow per day at the run: NBM (white), GFS (dashed), likely range (band). MB: meteoblue. POP: chance of precipitation.`;
+  confEl.innerHTML = `<div class="ch"><span>CONFIDENCE</span><span class="cv" style="color:${col}"><b>0</b>%<small>${confTxt(k.c)}</small></span></div>
     <div class="chips">${chips.map(([t, c]) => `<span style="color:${c}">${t}</span>`).join('')}</div>
-    <div class="ck"><span>NEW SNOW PER DAY AT THE RUN</span><span><i class="kn"></i>NBM${gfs ? '<i class="kg"></i>GFS' : ''}<i class="kb"></i>LIKELY RANGE</span></div>
     <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
       <defs><linearGradient id="cfb" x1="0" x2="1" y1="0" y2="0">${stops}</linearGradient>
         <linearGradient id="cfs" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity="0"/><stop offset="1" stop-color="${col}" stop-opacity="0.35"/></linearGradient></defs>
       <rect x="${(sx - 11).toFixed(1)}" y="${top - 6}" width="22" height="${H - top - bot + 6}" rx="5" fill="url(#cfs)"/>
       <line x1="8" x2="${W - 8}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}" stroke="#222d3d"/>
-      <text x="${W - 8}" y="${top - 1}" text-anchor="end" fill="#6f7d90" font-size="8.5" letter-spacing="1">${Math.round(max)}″</text>
+      <text x="${W - 2}" y="${top + 6}" text-anchor="end" fill="#6f7d90" font-size="7.5" letter-spacing="0.5">${Math.round(max)}″</text>
       <path d="${band}" fill="url(#cfb)" class="cfband"/>
       ${gfs ? `<path d="${gfs}" fill="none" stroke="#ffb048" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.8"/>` : ''}
       <path d="${nbm}" fill="none" stroke="#fff" stroke-width="1.7" class="cfline"/>
@@ -5268,12 +5273,12 @@ map.addControl({
     head.onclick = () => { open(!el.classList.contains('open')); drawPeaks(); };
     try { if (localStorage.getItem('ski-map-layers')) el.classList.add('open'); } catch { /* closed */ }
     const strip = document.createElement('div'); strip.className = 'strip'; el.append(strip);
+    { const b = document.createElement('button'); b.textContent = 'RANK'; b.title = 'Every run on every day (K)'; b.onclick = () => openRank(); b.dataset.k = 'rank'; stripBtns.rank = b; strip.append(b); } // (first: at the top)
     for (const [k, [tag, key]] of Object.entries(STRIP)) {
       const L = LAYERS.find((x) => x && x[0] === k); if (!L || !tag) continue;
       const b = document.createElement('button'); b.textContent = tag; b.title = `${L[1]}${key ? ` (${key.toUpperCase()})` : ''}`;
       b.classList.toggle('on', !!layerState[k]); b.onclick = () => toggleLayer(k); b.dataset.k = k; stripBtns[k] = b; strip.append(b);
     }
-    { const b = document.createElement('button'); b.textContent = 'RANK'; b.title = 'Every run on every day (K)'; b.onclick = () => openRank(); b.dataset.k = 'rank'; stripBtns.rank = b; strip.append(b); }
     { const b = document.createElement('button'); b.textContent = RC_TAG[RUN_COL]; b.title = 'Colour the runs: off, by snow quality, by score, by visibility, by avalanche danger (U)'; b.classList.toggle('on', RUN_COL !== 'off'); b.onclick = () => setRunCol(RC_MODES[(RC_MODES.indexOf(RUN_COL) + 1) % RC_MODES.length]); rcBtn = b; b.dataset.k = 'rc'; strip.append(b); }
     { const b = document.createElement('button'); b.textContent = 'UH'; b.title = 'Under the hood: how the forecast is worked out, step by step'; b.onclick = () => underTheHood(); b.dataset.k = 'uh'; strip.append(b); }
     { const b = document.createElement('button'); b.textContent = 'MB'; b.title = 'meteoblue cloud for the main ski zones (G): opens their meteograms one by one'; b.onclick = () => loadMbZones(); mbBtn = b; b.dataset.k = 'mb'; strip.append(b); }
