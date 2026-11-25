@@ -4966,21 +4966,27 @@ const SEA_N = 96, SEA_KX = 111.32 * Math.cos(47.5 * Math.PI / 180); // (SEA_KX: 
 // sheet hundreds of km across, out over the Pacific.)
 const SEA_Z0 = 8.6, SEA_Z1 = 9.6;
 const seaZoomFade = () => clamp((map.getZoom() - SEA_Z0) / (SEA_Z1 - SEA_Z0), 0, 1);
+// (Round the camera, not the view's middle: low and tilted the middle is far ahead, and the clouds beside and over
+// you were cut off - a cone. The reach: the view's own size plus the camera's distance to its middle, to 180 km.)
+function seaCamLL() { try { return map.transform.getCameraPosition().lngLat ?? map.getCenter(); } catch { return map.getCenter(); } }
 function seaReach() { // km
-  const kmPx = 78271.5 * Math.cos(map.getCenter().lat * D2R) / 2 ** map.getZoom() / 1000, c = map.getCanvas();
-  return Math.max(60, 1.1 * Math.hypot(c.clientWidth, c.clientHeight) / 2 * kmPx);
+  const c0 = map.getCenter(), cam = seaCamLL(), kmPx = 78271.5 * Math.cos(c0.lat * D2R) / 2 ** map.getZoom() / 1000, c = map.getCanvas();
+  const toMid = Math.hypot((c0.lng - cam.lng) * 111.32 * Math.cos(c0.lat * D2R), (c0.lat - cam.lat) * 111.32);
+  return Math.min(180, Math.max(60, 1.1 * Math.hypot(c.clientWidth, c.clientHeight) / 2 * kmPx) + toMid);
 }
 const seaLoc = (ll) => [(ll.lng + 124) * SEA_KX, (ll.lat - 45) * 111.32]; // (the noise's km, as the mesh's a_loc)
 function seaBuild() {
   if (!seaOn || !FORCING || !ready) return;
-  if (!seaZoomFade()) { seaMesh = null; return; } // (zoomed out: the flat cloud layer instead)
+  // (zoomed out: the flat cloud layer instead - but built from a little before its fade-in, so zooming in it's there)
+  if (map.getZoom() < SEA_Z0 - 0.8) { seaMesh = null; return; }
+  seaBuiltAt = performance.now();
   // (the mesh: a square 1.5x the reach out each way from the view's middle - the clouds fade out from the reach to 1.4x
   // it; rebuilt once a pan settles)
-  const c0 = map.getCenter(), rk = seaReach() * 1.5, dLon = rk / (111.32 * Math.cos(c0.lat * D2R)), dLat = rk / 111.32;
+  const c0 = seaCamLL(), rk = seaReach() * 1.5, dLon = rk / (111.32 * Math.cos(c0.lat * D2R)), dLat = rk / 111.32;
   const W0 = c0.lng - dLon, E0 = c0.lng + dLon, S0 = c0.lat - dLat, N0 = c0.lat + dLat;
   const deck = new Map(); // point -> top (m) or null, for the day
-  const topAt = (p) => { if (deck.has(p)) return deck.get(p); const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1; const L = i0 >= 0 ? lightDay(F, i0, 1500) : null; const t = L?.top ?? null; deck.set(p, t); return t; };
-  const pos = new Float32Array(SEA_N * SEA_N * 2), loc = new Float32Array(SEA_N * SEA_N * 2), dat = new Float32Array(SEA_N * SEA_N * 3);
+  const deckAt = (p) => { if (deck.has(p)) return deck.get(p); const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1; const L = i0 >= 0 ? lightDay(F, i0, 1500) : null; const t = L?.top != null ? { top: L.top, base: L.base } : null; deck.set(p, t); return t; };
+  const pos = new Float32Array(SEA_N * SEA_N * 2), loc = new Float32Array(SEA_N * SEA_N * 2), dat = new Float32Array(SEA_N * SEA_N * 3), bas = new Float32Array(SEA_N * SEA_N); // (bas: the deck's base, m - for the whiteout inside it)
   const exg = map.getTerrain()?.exaggeration || 1, lat0 = (S0 + N0) / 2, kx = 111.32 * Math.cos(lat0 * D2R);
   let any = false;
   for (let j = 0; j < SEA_N; j++) for (let i = 0; i < SEA_N; i++) {
@@ -4989,7 +4995,8 @@ function seaBuild() {
     // km from a fixed corner, for the noise (so the clouds stay put when the mesh is rebuilt - at a fixed km a degree
     // of longitude: the view's own latitude shifted the whole pattern ~400 m each time a pan settled)
     loc[2 * o] = (lon + 124) * SEA_KX; loc[2 * o + 1] = (lat - 45) * 111.32;
-    let tw = 0, tt = 0, cw = 0; for (const [p, wt] of gridW(lat, lon)) { if (!wt) continue; const t = topAt(p); cw += wt; if (t != null) { tt += wt * t; tw += wt; } }
+    let tw = 0, tt = 0, cw = 0, tb = 0, bw = 0; for (const [p, wt] of gridW(lat, lon)) { if (!wt) continue; const t = deckAt(p); cw += wt; if (t) { tt += wt * t.top; tw += wt; if (t.base != null) { tb += wt * t.base; bw += wt; } } }
+    bas[o] = bw > 0 ? tb / bw : NaN;
     const ed = Math.min(i, j, SEA_N - 1 - i, SEA_N - 1 - j) / (SEA_N - 1), edge = Math.min(1, ed / 0.18); // (fades out toward the mesh's edge, no hard square)
     const top = tw > 0 ? tt / tw : 0, cover = cw > 0 ? (tw / cw) * edge * edge * (3 - 2 * edge) : 0, g = map.terrain ? (map.terrain.getElevationForLngLatZoom(new maplibregl.LngLat(lon, lat), map.transform.tileZoom) ?? 0) / exg : 0;
     dat[3 * o] = top; dat[3 * o + 1] = cover; dat[3 * o + 2] = g; if (cover > 0.05) any = true;
@@ -5015,7 +5022,7 @@ function seaBuild() {
     let s = 0; for (let d = stepK; d < 45; d += stepK) { const zr = z0 + d * rise, gh = hAt(i + sdx * d, j + sdy * d); if (gh === -1e4) break; if (gh > zr - 80) { s = Math.max(s, Math.min(1, (gh - zr + 80) / 80)); if (s >= 1) break; } }
     shd[j * SH + i] = Math.round(s * 255);
   }
-  seaMesh = { pos, loc, dat, idx, uv, shd, any, dirty: true, W0, E0, S0, N0 }; map.triggerRepaint();
+  seaMesh = { pos, loc, dat, bas, idx, uv, shd, any, dirty: true, W0, E0, S0, N0 }; map.triggerRepaint();
 }
 const SH_N = 192, SEA_SUN = [0.751, -0.661], SEA_SUN_EL = 5; // (x east, y north: from the south-east; low)
 // Is the ground here hidden under the deck (the cloud sea on)? For the wind streaks in the scenic view: only where you
@@ -5091,7 +5098,7 @@ float hd(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx +
 // corners and sizes in km (y north); u_hs: the stored scale (1, or 1.6 in bytes). By place q in km (v_loc).
 uniform sampler2D u_hm, u_hn; uniform vec4 u_span, u_spn; uniform float u_hs;
 // level of detail and draw distance (SEA_Z0): u_lod the zoom fade, u_ctr the view's middle (km), u_rad its reach (km)
-uniform float u_lod, u_rad; uniform vec2 u_ctr;
+uniform float u_lod, u_rad, u_soft2; uniform vec2 u_ctr; // (u_soft2: 0 close in to 1 at mid zoom - softer slice edges)
 float wN(vec2 q) { vec2 u = (q - u_spn.xy) / u_spn.zw, e = min(u, 1.0 - u); return smoothstep(0.0, 0.08, min(e.x, e.y)); }
 vec2 hAt(vec2 q) {
   float w = wN(q); vec2 f = w < 1.0 ? texture2D(u_hm, (q - u_span.xy) / u_span.zw).rg : vec2(0.0);
@@ -5103,7 +5110,7 @@ void main() {
   vec2 hh = hAt(v_loc); float S = hh.x, pb = hh.y, dep = S - u_h; // how far under the surface this slice is (slab units)
   vec2 pw = v_loc * 2.3 + vec2(u_h * 7.0, -u_t * 0.03);
   float wisp = 0.06 * (nz(pw) - 0.5) + 0.04 * (nz(pw * 2.7 + 5.0) - 0.5);
-  float a = smoothstep(-0.11, 0.13, dep + wisp + (hd(gl_FragCoord.xy + u_h * 91.0) - 0.5) * 0.09); // (each slice ramping in over ~4 slices' spacing: their edges don't line the domes) // (dithered a slice's spacing, so the slices don't band)
+  float a = smoothstep(-0.11 - 0.12 * u_soft2, 0.13 + 0.14 * u_soft2, dep + wisp + (hd(gl_FragCoord.xy + u_h * 91.0) - 0.5) * 0.09); // (each slice ramping in over ~4 slices' spacing: their edges don't line the domes) // (dithered a slice's spacing, so the slices don't band)
   if (u_hasdep > 0.5) {
     vec4 tx = texture2D(u_dep, gl_FragCoord.xy / u_vp);
     float dt = dot(tx, vec4(255.0 / 16777216.0, 255.0 / 65536.0, 255.0 / 256.0, 255.0)) / 256.0 + 1.0 / 255.0;
@@ -5138,7 +5145,7 @@ const seaLayer = {
   onAdd(m, gl) {
     const sh = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error('cloud sea shader', gl.getShaderInfoLog(s)); return s; };
     const pr = gl.createProgram(); gl.attachShader(pr, sh(gl.VERTEX_SHADER, SEA_VS)); gl.attachShader(pr, sh(gl.FRAGMENT_SHADER, SEA_FS)); gl.linkProgram(pr);
-    seaGL = { pr, bp: gl.createBuffer(), bl: gl.createBuffer(), bd: gl.createBuffer(), bu: gl.createBuffer(), bi: gl.createBuffer(), tex: gl.createTexture(), n: 0, loc: Object.fromEntries(['a_pos', 'a_loc', 'a_dat', 'a_uv'].map((k) => [k, gl.getAttribLocation(pr, k)])), u: Object.fromEntries(['u_m', 'u_elev', 'u_mpm', 'u_h', 'u_exg', 'u_t', 'u_base', 'u_dz', 'u_dh', 'u_sh', 'u_dep', 'u_vp', 'u_nf', 'u_ppm', 'u_hasdep', 'u_soft', 'u_hm', 'u_span', 'u_hs', 'u_hn', 'u_spn', 'u_lod', 'u_rad', 'u_ctr'].map((k) => [k, gl.getUniformLocation(pr, k)])) };
+    seaGL = { pr, bp: gl.createBuffer(), bl: gl.createBuffer(), bd: gl.createBuffer(), bu: gl.createBuffer(), bi: gl.createBuffer(), tex: gl.createTexture(), n: 0, loc: Object.fromEntries(['a_pos', 'a_loc', 'a_dat', 'a_uv'].map((k) => [k, gl.getAttribLocation(pr, k)])), u: Object.fromEntries(['u_m', 'u_elev', 'u_mpm', 'u_h', 'u_exg', 'u_t', 'u_base', 'u_dz', 'u_dh', 'u_sh', 'u_dep', 'u_vp', 'u_nf', 'u_ppm', 'u_hasdep', 'u_soft', 'u_hm', 'u_span', 'u_hs', 'u_hn', 'u_spn', 'u_lod', 'u_rad', 'u_ctr', 'u_soft2'].map((k) => [k, gl.getUniformLocation(pr, k)])) };
     // The height map: a half-float texture where it can be drawn into (filtered smoothly), else bytes (the surface /1.6).
     const hpr = gl.createProgram(); gl.attachShader(hpr, sh(gl.VERTEX_SHADER, SEA_HVS)); gl.attachShader(hpr, sh(gl.FRAGMENT_SHADER, SEA_HFS)); gl.linkProgram(hpr);
     const fl = !!gl.getExtension('EXT_color_buffer_float');
@@ -5160,7 +5167,9 @@ const seaLayer = {
     const S = seaGL, ctx = map.painter.context, L = seaMesh.loc, n = L.length;
     S.span = [L[0], L[1], L[n - 2] - L[0], L[n - 1] - L[1]];
     // (the near map: 30 km square round the view's middle, in the mesh's km - its corner and the km a degree of longitude)
-    const c = map.getCenter(), kx = (L[n - 2] - L[0]) / (seaMesh.E0 - seaMesh.W0), cx = (c.lng + 124) * kx, cy = (c.lat - 45) * 111.32;
+    // (between the camera and the view's middle: low and tilted, the clouds nearest you are the ones seen up close)
+    const m0 = map.getCenter(), cm = seaCamLL(), c = { lng: (m0.lng + cm.lng) / 2, lat: (m0.lat + cm.lat) / 2 };
+    const kx = (L[n - 2] - L[0]) / (seaMesh.E0 - seaMesh.W0), cx = (c.lng + 124) * kx, cy = (c.lat - 45) * 111.32;
     // (its grid pinned to the ground - the middle snapped to whole pixels: re-centred freely each frame, its pixels slid
     // under the clouds as the map moved and the fine texture, resampled anew every frame, strobed)
     const px = 30 / SEA_HM, sx = Math.round(cx / px) * px, sy = Math.round(cy / px) * px;
@@ -5205,7 +5214,7 @@ const seaLayer = {
     const t = map.transform;
     gl.uniformMatrix4fv(S.u.u_m, false, M); gl.uniform1f(S.u.u_elev, t.elevation ?? 0); gl.uniform1f(S.u.u_mpm, maplibregl.MercatorCoordinate.fromLngLat(t.center, 1).z);
     gl.uniform1f(S.u.u_exg, map.getTerrain()?.exaggeration || 1); gl.uniform1f(S.u.u_t, performance.now() / 1000);
-    gl.uniform1f(S.u.u_lod, seaZoomFade()); gl.uniform1f(S.u.u_rad, seaReach()); gl.uniform2f(S.u.u_ctr, ...seaLoc(map.getCenter()));
+    gl.uniform1f(S.u.u_lod, seaZoomFade()); gl.uniform1f(S.u.u_soft2, clamp((12 - map.getZoom()) / 2.4, 0, 1)); // (zoomed out a pixel covers more cloud: the slices' edges soften to ~2x by zoom 9.6, not crisp and grainy) gl.uniform1f(S.u.u_rad, seaReach()); gl.uniform2f(S.u.u_ctr, ...seaLoc(seaCamLL()));
     // (the terrain's depth image on unit 1, read texel by texel - packed values can't be blended)
     const dtex = S.dtex; // (fetched in prerender: see there)
     if (dtex) {
@@ -5221,12 +5230,34 @@ const seaLayer = {
     for (const l of Object.values(S.loc)) gl.disableVertexAttribArray(l);
   },
 };
+// Inside the cloud: with the camera in the deck (under its top, over its base, where it covers - following a run in
+// Scenic, flying low), the view whites out with it - the slices seen edge-on from inside were thin sheets, not cloud.
+// A cloud-grey veil over the map, as thick as the camera is deep in it (to 80%: the ground and the run still faintly
+// there); under the selected run's line and the wind streaks, which stay on top. Each frame while the sea is on.
+const seaFogEl = document.createElement('div');
+seaFogEl.style.cssText = 'position:absolute;inset:0;pointer-events:none;opacity:0;background:radial-gradient(ellipse at 50% 45%, #dfe5ec 0%, #c4cdd8 100%);';
+map.getCanvas().after(seaFogEl);
+function seaFog() {
+  const M = seaMesh; if (!seaOn || !M?.bas) return 0;
+  const zf = seaZoomFade(); if (!zf) return 0;
+  // (the camera's place and height above the sea - MapLibre's, its height in the terrain's exaggerated metres)
+  let cp; try { cp = map.transform.getCameraPosition(); } catch { return 0; } if (!cp?.lngLat) return 0;
+  const ll = cp.lngLat, alt = cp.altitude / (map.getTerrain()?.exaggeration || 1);
+  const fi = (ll.lng - M.W0) / (M.E0 - M.W0) * (SEA_N - 1), fj = (M.N0 - ll.lat) / (M.N0 - M.S0) * (SEA_N - 1);
+  if (!(fi >= 0 && fj >= 0 && fi <= SEA_N - 1 && fj <= SEA_N - 1)) return 0;
+  const o = Math.round(fj) * SEA_N + Math.round(fi), top = M.dat[3 * o], cover = M.dat[3 * o + 1], base = M.bas[o];
+  if (!(top > 0) || cover < 0.05) return 0;
+  const below = sstep(-40, 160, top - alt), above = Number.isFinite(base) ? sstep(base - 120, base + 60, alt) : 1;
+  return 0.8 * zf * Math.min(1, cover * 1.2) * below * above;
+}
+let seaBuiltAt = 0;
 function setCloudSea(v) {
   seaOn = v; if (!ready) { map.once('load', () => setCloudSea(seaOn)); return; }
+  if (!v) seaFogEl.style.opacity = '0';
   if (v && !map.getLayer('cloudsea')) map.addLayer(seaLayer);
   if (map.getLayer('cloudsea')) map.setLayoutProperty('cloudsea', 'visibility', v ? 'visible' : 'none');
   cancelAnimationFrame(seaRaf);
-  if (v) { seaBuild(); const loop = () => { if (!seaOn) return; if (seaZoomFade()) map.triggerRepaint(); seaRaf = requestAnimationFrame(loop); }; seaRaf = requestAnimationFrame(loop); } // (the drift needs a frame now and then - not when zoomed out, where it isn't drawn)
+  if (v) { seaBuild(); const loop = () => { if (!seaOn) { seaFogEl.style.opacity = '0'; return; } if (!seaMesh && map.getZoom() >= SEA_Z0 - 0.8 && performance.now() - seaBuiltAt > 500) { seaBuiltAt = performance.now(); seaBuild(); } /* (zooming in: there before it fades in, not when the camera settles) */ if (seaZoomFade()) map.triggerRepaint(); const f = seaFog().toFixed(2); if (seaFogEl.style.opacity !== f) seaFogEl.style.opacity = f; seaRaf = requestAnimationFrame(loop); }; seaRaf = requestAnimationFrame(loop); } // (the drift needs a frame now and then - not when zoomed out, where it isn't drawn)
   cloudLook();
 }
 onSettled(() => { if (seaOn) seaBuild(); });
@@ -5488,7 +5519,14 @@ function kbStep(t) {
   kv = [kv[0] + (tp[0] - kv[0]) * ev, kv[1] + (tp[1] - kv[1]) * ev]; kr = [kr[0] + (tr[0] - kr[0]) * er, kr[1] + (tr[1] - kr[1]) * er]; kz += (tz - kz) * ez;
   const moving = Math.hypot(...kv) > 3 || Math.hypot(...kr) > 0.2 || Math.abs(kz) > 3;
   if (moving) { camBusy = performance.now(); if (!kbFrozen && map.terrain) { map._elevationFreeze = true; kbFrozen = true; } }
-  if (Math.hypot(...kv) > 0.5) map.panBy([kv[0] * dt, kv[1] * dt], { duration: 0 });
+  // (over the ground at a speed by the camera's height above it - ~0.6x the height a second at the full key speed, as
+  // flight games do: slow down low, fast up high. Not by screen pixels: tilted near the ground a pixel at the screen's
+  // middle is far off, so the lower you flew the faster you went.)
+  if (Math.hypot(...kv) > 0.5) {
+    const sp = Math.max(40, h) * 0.6 / 450, b = map.getBearing() * D2R, rt = kv[0] * sp * dt, fw = -kv[1] * sp * dt, c = map.getCenter();
+    const de = rt * Math.cos(b) + fw * Math.sin(b), dn = -rt * Math.sin(b) + fw * Math.cos(b);
+    map.jumpTo({ center: [c.lng + de / (111320 * Math.cos(c.lat * D2R)), c.lat + dn / 110540] });
+  }
   if (Math.hypot(...kr) > 0.05) map.jumpTo({ bearing: map.getBearing() + kr[0] * dt, pitch: clamp(map.getPitch() + kr[1] * dt, 0, map.getMaxPitch()) });
   if (Math.abs(kz) > 1) { // straight up or down: further from the ground point, which moves ahead so the camera stays over the same spot
     const h2 = Math.max(120, h + kz * dt), c = map.getCenter(), fwd = (h2 - h) * Math.tan(map.getPitch() * D2R), b = map.getBearing() * D2R;
