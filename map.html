@@ -4954,7 +4954,7 @@ const LAYERS = [ // key, label, on, set
   ['peaks', 'PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
   ['roads', 'ROADS TO TRAILHEADS', true, (v) => visible(['roads', 'closed', 'gates', 'spots', 'drive', 'drive-closed'], v)],
   ['stations', 'WEATHER STATIONS (NWAC)', true, (v) => { visible(['st-dot', 'st-arrow'], v); layerState.stations = v; drawRoses(); }],
-  ['cams', 'LIVE CAMS (WSDOT, NPS) AND THEIR VIEWS', true, (v) => { if (map.getLayer('cam-dot')) visible(['cam-fov', 'cam-fov-line', 'cam-sel', 'cam-dot'], v); if (!v) camPop.remove(); }],
+  ['cams', 'LIVE ALPINE CAMS (WSDOT, NPS) AND THEIR VIEWS', true, (v) => { if (map.getLayer('cam-dot')) visible(['cam-fov', 'cam-fov-line', 'cam-sel', 'cam-dot'], v); if (!v) camPop.remove(); }],
   ['water', 'WATER', true, (v) => { SHOW_WATER = v; visible(['water', 'lake', 'lake-ice', 'lake-shade', 'river'], v); refreshTiles(); }],
   ['lights', 'CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['borders', 'STATE LINES', true, (v) => visible(['borders'], v)],
@@ -5528,9 +5528,9 @@ const pvLegend = () => `<div style="display:flex;gap:10px;font-size:9px;letter-s
 
 // ---------- Click: a run selects it; anywhere else, the model at that exact spot (nearest forecast point, that
 // elevation and aspect) and the avalanche danger there.
-// ---------- Live cams: WSDOT's highway cameras within ~12 km of a run (their public Travel Center feed: the picture,
-// the title and the way each faces - N, E, S, W, or B for both ways along the road; kept 3 days) and the park's own at
-// Paradise and Longmire, each with its view drawn as a cone (a road cam ~60° wide and ~1 km out; one looking both
+// ---------- Live cams: every alpine WSDOT highway camera - 2,500 ft up or within ~12 km of a run (their public Travel
+// Center feed: the picture, the title and the way each faces - N, E, S, W, or B for both ways along the road; kept 3
+// days) - and the park's own at Paradise, Longmire and Hurricane Ridge, each with its view drawn as a cone (a road cam ~60° wide and ~1 km out; one looking both
 // ways, a cone each way; the Paradise Mountain cam up to the summit). Click one for its picture, every minute anew.
 const NPS_CAMS = [ // (headings from the park's own notes: "looking east from the Jackson Visitor Center" etc.)
   { t: 'Paradise · Mountain (NPS)', lat: 46.7860, lon: -121.7356, ft: 5420, dirs: [346], fov: 40, km: 7.5, url: 'https://www.nps.gov/webcams-mora/mountain.jpg' },
@@ -5538,6 +5538,8 @@ const NPS_CAMS = [ // (headings from the park's own notes: "looking east from th
   { t: 'Paradise · West (NPS)', lat: 46.7860, lon: -121.7358, ft: 5420, dirs: [270], fov: 60, km: 4, url: 'https://www.nps.gov/webcams-mora/west.jpg' },
   { t: 'Paradise · Tatoosh (NPS)', lat: 46.7858, lon: -121.7356, ft: 5420, dirs: [180], fov: 60, km: 4, url: 'https://www.nps.gov/webcams-mora/tatoosh.jpg' },
   { t: 'Longmire (NPS)', lat: 46.7505, lon: -121.8131, ft: 2760, dirs: [225], fov: 60, km: 1.5, url: 'https://www.nps.gov/webcams-mora/longmire.jpg' },
+  { t: 'Paradise · Nisqually valley, air quality (NPS)', lat: 46.7857, lon: -121.7362, ft: 5400, dirs: [225], fov: 50, km: 8, url: 'https://www.nps.gov/featurecontent/ard/webcams/images/moralarge.jpg' },
+  { t: 'Hurricane Ridge · south (NPS)', lat: 47.9696, lon: -123.4983, ft: 5240, dirs: [180], fov: 70, km: 10, url: 'https://www.nps.gov/webcams-olym/southcam.jpg' },
 ];
 let CAMS = [];
 const camPop = new maplibregl.Popup({ maxWidth: '440px', className: 'campop' });
@@ -5562,14 +5564,26 @@ function camsDraw() {
 }
 async function loadCams() {
   let W = null;
-  try { const s = JSON.parse(localStorage.getItem('ski-cams') || 'null'); if (s && Date.now() - s.t < 3 * 864e5) W = s.c; } catch { /* fetch */ }
+  try { const s = JSON.parse(localStorage.getItem('ski-cams2') || 'null'); if (s && Date.now() - s.t < 3 * 864e5) W = s.c; } catch { /* fetch */ }
   if (!W) {
     try {
       const j = await (await fetch('https://data.wsdot.wa.gov/arcgis/rest/services/TravelInformation/TravelInfoCamerasWeather/FeatureServer/0/query?where=1%3D1&outFields=*&outSR=4326&f=json&resultRecordCount=2000')).json();
       const ends = ROUTES.flatMap((r) => [[r.pts[1], r.pts[0]], [r.pts[r.pts.length - 1], r.pts[r.pts.length - 2]]]);
-      W = (j.features ?? []).filter((f) => f.geometry && f.attributes?.ImageURL && ends.some(([la, lo]) => kmBetween(la, lo, f.geometry.y, f.geometry.x) < 12))
-        .map((f) => ({ t: f.attributes.CameraTitle.trim(), lat: +f.geometry.y.toFixed(5), lon: +f.geometry.x.toFixed(5), d: (f.attributes.CompassDirection || '').trim(), url: f.attributes.ImageURL }));
-      try { localStorage.setItem('ski-cams', JSON.stringify({ t: Date.now(), c: W })); } catch { /* fine */ }
+      // Every alpine cam: at 2,500 ft or higher (the ground under it, zoom-11 terrain - kept on this computer), or within
+      // ~12 km of a run - the passes, the mountain highways, the ski roads.
+      const all = (j.features ?? []).filter((f) => f.geometry && f.attributes?.ImageURL).map((f) => ({ t: f.attributes.CameraTitle.trim(), lat: +f.geometry.y.toFixed(5), lon: +f.geometry.x.toFixed(5), d: (f.attributes.CompassDirection || '').trim(), url: f.attributes.ImageURL }));
+      const z = 11, n = 2 ** z * 256;
+      const byTile = new Map(); // (each tile read once, for all its cams)
+      for (const c of all) {
+        const X = (c.lon + 180) / 360 * n, s = Math.sin(c.lat * D2R), Y = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n, k = `${Math.floor(X / 256)}/${Math.floor(Y / 256)}`;
+        if (!byTile.has(k)) byTile.set(k, []); byTile.get(k).push([c, X, Y]);
+      }
+      for (const [k, L] of byTile) {
+        const [tx, ty] = k.split('/').map(Number); let E = null; try { E = await terrarium(z, tx, ty); } catch { /* none */ }
+        for (const [c, X, Y] of L) c.ft = E ? Math.round(E[Math.floor(Y % 256) * 256 + Math.floor(X % 256)] / FT) : null;
+      }
+      W = all.filter((c) => c.ft >= 2500 || ends.some(([la, lo]) => kmBetween(la, lo, c.lat, c.lon) < 12));
+      try { localStorage.setItem('ski-cams2', JSON.stringify({ t: Date.now(), c: W })); } catch { /* fine */ }
     } catch { W = []; }
   }
   // (a cam looking both ways: a cone each way along the road under it - the bearing of the nearest stretch of the
@@ -5587,7 +5601,8 @@ async function loadCams() {
     return brg;
   };
   const H = { N: 0, E: 90, S: 180, W: 270 };
-  CAMS = [...NPS_CAMS, ...W.map((c) => {
+  const npsU = new Set(NPS_CAMS.map((c) => c.url.split('?')[0].toLowerCase()));
+  CAMS = [...NPS_CAMS, ...W.filter((c) => !npsU.has(c.url.split('?')[0].toLowerCase())).map((c) => { // (WSDOT relays a park cam or two: shown once)
     const rb = roadAt(c.lat, c.lon), want = H[c.d];
     let dirs = [];
     if (want != null) dirs = [rb == null ? want : [rb, (rb + 180) % 360].sort((a, b) => Math.abs(((a - want + 540) % 360) - 180) - Math.abs(((b - want + 540) % 360) - 180))[0]];
