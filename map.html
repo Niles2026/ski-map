@@ -3312,7 +3312,13 @@ function runScoreRaw(r, iso) {
   const lat = (r.pts[1] + r.pts[r.pts.length - 1]) / 2, lon = (r.pts[0] + r.pts[r.pts.length - 2]) / 2, W = gridW(lat, lon);
   const zmid = r.zt * 0.6 + r.zb * 0.4, ft = zmid / FT, [n24, nst] = loadAt(W, ft);
   const band = ft < 4500 ? 0 : ft < 6000 ? 1 : 2, off = DAYS.indexOf(iso), danger = avyDanger(lat, lon, band, off);
-  const s = { q: gradeAt(W, ft, r.aspect), n24, nst, danger, lat, lon, zmid, slope: r.slope }; s.snow = s.q; // (snow: the snow grade alone)
+  // A day NWAC hasn't rated (theirs cover today and tomorrow): the danger estimated from the storm snow at the run -
+  // HIGH for 24" in a day, or 48" of storm with 6" more that day; CONSIDERABLE for 12" in a day or 24" of storm;
+  // MODERATE for 6" or 12"; else LOW - scored with it (the angles, the load) and shown as an estimate. (Unrated days
+  // were scored as LOW and every steep run held as unrated: half of Mt Baker's runs dashed on a Friday 3 days out.)
+  const dEst = danger != null ? null : n24 >= 24 || (nst >= 48 && n24 >= 6) ? 4 : n24 >= 12 || nst >= 24 ? 3 : n24 >= 6 || nst >= 12 ? 2 : 1;
+  const s = { q: gradeAt(W, ft, r.aspect), n24, nst, danger, dEst, off, lat, lon, zmid, slope: r.slope }; s.snow = s.q; // (snow: the snow grade alone)
+  const dgu = danger ?? dEst;
   // A slope facing into a wind of 20 km/h+ has its snow graded down by 45% (stripped, packed: gradeBand). Among
   // trees the wind near the ground is slowed and the new snow mostly stays: a fully treed run gets most of that back
   // (it loses ~12%), in proportion to its tree cover. (The day's wind at the run's height, WINDU/WINDV, toward.)
@@ -3333,7 +3339,7 @@ function runScoreRaw(r, iso) {
   //  - when the bottom meets the top (too deep for what's safe), the run loses 40% more.
   const tr = r.trees ?? 0, depth = n24 + 0.5 * Math.max(0, nst - n24), loading = n24 >= 6 || nst >= 12;
   if (r.sa) {
-    const lo = Math.min(31, 20 + Math.max(0, depth - 6) / 3), dg = danger ?? 0;
+    const lo = Math.min(31, 20 + Math.max(0, depth - 6) / 3), dg = dgu ?? 0;
     const hi = (dg <= 1 && !loading ? 90 : [35, 40, 35, 31, 27, 22][dg]) - (loading ? 2 : 0);
     const stuck = r.sa.reduce((a, x) => a + clamp((lo - x) / 8, 0, 1), 0) / r.sa.length;
     s.q *= (s.terr = 1 - sstep(3, 8, depth) * 0.8 * stuck);
@@ -3342,7 +3348,7 @@ function runScoreRaw(r, iso) {
     if (r.slope > 33) { const load = Math.max((n24 - 10) / 14, (nst - 24) / 24); if (load > 0) s.q *= 1 - Math.min(0.7, load * 0.7); } // storm slab on steep ground
     s.win = { lo: Math.round(lo), hi: hi > 60 ? null : Math.round(hi), stuck, shut: depth >= 8 && lo > hi - 1 };
     if (s.win.shut) s.q *= 0.6;
-  } else s.q *= loadFactor(r.slope, n24, nst, danger ?? 0);
+  } else s.q *= loadFactor(r.slope, n24, nst, dgu ?? 0);
   // Flat light and cloud: less fun, and on steep or glaciated lines dangerous (you can't read the slope, the
   // couloir walls or the crevasses). The worst of the run's top and middle counts: a summit in the cloud spoils it.
   // Trees are the storm day's contrast: among them you can still read the slope in a whiteout, so a run in the trees
@@ -3454,7 +3460,7 @@ function card(r, plan, s, head, foot) {
       ${stat('SLR', b ? `${b.slr}:1` : '–', b ? (b.slr >= 12 ? GOOD : b.slr >= 9 ? OKC : BAD) : DIM)}
       ${stat('WIND', b ? `${mph} MPH` : '–', b ? (mph < 12 ? GOOD : mph < 25 ? OKC : BAD) : DIM)}
       ${stat('SNOW LINE BY DAY', snowLineFt != null ? `${snowLineFt.toLocaleString('en-US')} FT` : '–', b ? (b.daySnowLine < r.zb ? GOOD : b.daySnowLine < r.zt ? OKC : BAD) : DIM)}
-      ${stat(avyLbl, dangerTxt, s.danger == null ? DIM : DANGER_COL[s.danger])}
+      ${s.danger == null && s.dEst ? stat('AVALANCHE (EST. FROM STORM SNOW)', DANGER[s.dEst], DANGER_COL[s.dEst]) : stat(avyLbl, dangerTxt, s.danger == null ? DIM : DANGER_COL[s.danger])}
       ${Lt ? stat('LIGHT', Lt.label.replace('SHADOWS, GOOD DEFINITION', 'GOOD DEFINITION').replace('SOME SUN, SOME FLAT LIGHT', 'PART FLAT'), LIGHT_COL(Lt)) : ''}
       ${Lt ? stat('VISIBILITY', visTxt(Lt.visKm), Lt.visKm >= 5 ? GOOD : Lt.visKm >= 1.5 ? OKC : BAD) : ''}
       ${stat('SLOPE · ASPECT', `${r.slope}° ${comp(r.aspect)}`, r.slope >= 25 && r.slope <= 38 ? GOOD : OKC)}
@@ -3504,7 +3510,7 @@ function hazardsOf(r, s) {
   const c = s.cover, n = c?.D?.length ?? 0; let thin = Infinity;
   if (r.gnd?.includes('C') && n) for (let k = 0; k < n; k++) if (gndAt(r, k, n) === 'C') thin = Math.min(thin, c.D[k]);
   if (thin < 60 && lowVis) H.push('OPEN CREVASSES YOU CAN\'T SEE');
-  if (st >= 35 && s.danger == null && ((s.n24 ?? 0) >= 12 || (s.nst ?? 0) >= 24)) H.push(`${Math.round(s.nst ?? s.n24)}″ STORM SNOW ON ${st}°, NO AVALANCHE RATING`);
+  if (st >= 35 && s.danger == null && (s.off ?? 0) <= 1 && ((s.n24 ?? 0) >= 12 || (s.nst ?? 0) >= 24)) H.push(`${Math.round(s.nst ?? s.n24)}″ STORM SNOW ON ${st}°, NO AVALANCHE RATING`);
   if (st >= 38 && c && c.cov < 0.6) H.push(`THIN COVER ON ${st}°`);
   return H;
 }
@@ -3553,7 +3559,7 @@ const Q_GOOD = 0.8, Q_FAIR = 0.6;
 const qBand = (q) => (q >= Q_GOOD ? 'GOOD' : q >= Q_FAIR ? 'FAIR' : 'POOR');
 // A day trip: sustained steeps need a known (rated) snowpack, and a long tour has to be worth it. (The run card for a
 // selected run takes the same, so its score is the grid's.)
-const tripFactor = (r, plan, s) => (s.danger == null && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - (SK.preferTour ?? 4))) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
+const tripFactor = (r, plan, s) => (s.danger == null && (s.off ?? 0) <= 1 && r.slope > 38 ? 0.85 : 1) * (1 - 0.04 * Math.max(0, plan.tour - (SK.preferTour ?? 4))) * (r.name.startsWith('Unnamed') ? 0.9 : 1);
 // Another day's state as the page's own while fn runs, then the shown day's put back (scoring only: no worker post).
 function withDay(S, fn) {
   const keep = [QDAY, NEW24, STORM, INC, SHD, MOV, WDIR, MSPD, WINDU, WINDV, SURFU, SURFV, SURF, HAS];
