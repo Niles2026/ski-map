@@ -21,12 +21,16 @@ for (let i = 0; !els; i++) { // Overpass is often busy: retry
 const metres = (s) => { s = String(s); const v = parseFloat(s.replace(/,(?=\d{3}\b)/g, '').replace(',', '.')); return /ft|feet|'/i.test(s) || v > 4400 ? v * FT : v; };
 const P = els.map((e) => ({ n: e.tags.name, lat: e.lat, lon: e.lon, ele: metres(e.tags.ele), v: e.tags.natural === 'volcano' }))
   .filter((p) => Number.isFinite(p.ele) && p.ele > 300 && p.ele < 4395 && p.lat < 49.002 && p.lat > 45.54); // nothing here tops Rainier (4,392 m)
+// Peaks skiers name that OSM doesn't (no USGS name), always kept: Blue Lake Peak (Beckey's name; also "Wamihaspi",
+// and John Roper's "Cornice Peak"), the 7,800 ft summit by White Whale and the Early Winters Spires (SummitPost).
+const EXTRA = [{ n: 'Blue Lake Peak', lat: 48.50665, lon: -120.65718, ele: 7800 * FT, keep: true }];
+for (const x of EXTRA) if (!P.some((p) => p.n === x.n)) P.push(x);
 const km = (a, b) => Math.hypot((a.lat - b.lat) * 111.32, (a.lon - b.lon) * 111.32 * Math.cos(a.lat * Math.PI / 180));
-for (const p of P) { let iso = 400; for (const o of P) if (o.ele > p.ele) { const d = km(p, o); if (d < iso) iso = d; } p.iso = iso; }
+for (const p of P) { let iso = 400; for (const o of P) if (o.ele > p.ele) { const d = km(p, o); if (d < iso) iso = d; } p.iso = p.keep ? Math.max(iso, 1.5) : iso; } // (a kept peak shows from zoom ~13, as the least isolated do: Blue Lake Peak is 0.6 km from the Spires, 8 ft higher)
 // The same summit twice (e.g. "Mount Rainier" the volcano and "Columbia Crest" its top): keep the volcano's name,
 // otherwise the more isolated.
 const better = (o, p) => (o.v !== p.v ? o.v : o.iso !== p.iso ? o.iso > p.iso : o.n < p.n);
 for (const p of P) for (const o of P) if (o !== p && !o.dup && !p.dup && km(p, o) < 1 && Math.abs(p.ele - o.ele) < 40 && better(o, p)) { p.dup = true; o.iso = Math.max(o.iso, p.iso); }
-const peaks = P.filter((p) => p.iso >= 1.5 && !p.dup).sort((a, b) => b.iso - a.iso).map((p) => [p.n, +p.lat.toFixed(5), +p.lon.toFixed(5), Math.round(p.ele / FT), +p.iso.toFixed(1)]);
+const peaks = P.filter((p) => (p.iso >= 1.5 || p.keep) && !p.dup).sort((a, b) => b.iso - a.iso).map((p) => [p.n, +p.lat.toFixed(5), +p.lon.toFixed(5), Math.round(p.ele / FT), +p.iso.toFixed(1)]);
 writeFileSync(join(here, 'peaks.js'), `// Named peaks in Washington, by isolation (km). © OpenStreetMap contributors (ODbL). Made by peaks.mjs.\nwindow.PEAKS=${JSON.stringify(peaks)};\n`);
 console.log(`${P.length} named peaks, ${peaks.length} kept (isolation ≥ 1.5 km); top: ${peaks.slice(0, 12).map((p) => p[0]).join(', ')}`);
