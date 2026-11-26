@@ -95,6 +95,9 @@
   #rank .rkey b { color: #c9a2ff; font-weight: 600; }
   #rank .bg { font: 400 15px Inter, sans-serif; line-height: 10px; color: #aab9cd; padding: 0 4px 4px 12px; cursor: pointer; }
   #rank .bg:hover { color: #fff; }
+  #rank .zt { font: 600 9px Inter, sans-serif; letter-spacing: 1.6px; color: #8e9db2; padding: 1px 6px; margin-right: 4px; border: 1px solid #1c2533; border-radius: 4px; cursor: pointer; }
+  #rank .zt.on { color: #fff; box-shadow: inset 0 0 0 1px #8e9db2; } #rank .zt:hover { color: #fff; }
+  #rank td.zn { color: #6f7d90; font-size: 0.85em; padding-left: 6px; }
   #rank td.two { min-width: 44px; white-space: nowrap; }
   #rank td.two em { font-style: normal; font-size: 0.85em; margin-left: 4px; opacity: 0.95; }
   /* Large: fills the window (the map stays behind), bigger type, every run */
@@ -3917,6 +3920,27 @@ const RANK_M = {
 };
 // rankM: the measure shown; rankM2: a second one beside it in each cell (Shift+click or right-click a button), or none.
 let rankM = 'score', rankM2 = null, rankBig = false;
+// Zones (the ZONES toggle, remembered): a row per NWAC zone instead of per run - each day's cell the run at the zone's
+// 80th percentile in what's shown (better than four in five of its runs: a zone's good skiing, not its one best line
+// or its average); its best day by that 80th-percentile score. A cell: that day, that run selected.
+let rankZones = (() => { try { return localStorage.getItem('ski-rank-zones') === '1'; } catch { return false; } })();
+function zonePick(Rs, iso, m) { // the 80th-percentile run's cell, and the run
+  const xs = []; for (const R of Rs) { const x = cellOf(R, iso, m); if (x && x.v != null) xs.push([x, R]); }
+  if (!xs.length) return null; xs.sort((a, b) => a[0].v - b[0].v);
+  const [x, R] = xs[Math.max(0, Math.ceil(0.8 * xs.length) - 1)]; return { x, R };
+}
+function zoneRows() {
+  const by = new Map();
+  for (const R of RANK.rows) { const s0 = R.s[R.bestDay] ?? Object.values(R.s)[0]; const z = s0 && AVY.zones ? zoneAt(s0.lat, s0.lon) : null; const k = z?.name ?? 'Outside NWAC zones'; if (!by.has(k)) by.set(k, []); by.get(k).push(R); }
+  const rows = [...by].map(([name, Rs]) => {
+    let best = -1e9, bestDay = null;
+    for (const iso of DAYS) { const p = zonePick(Rs, iso, 'score'); if (p && p.x.v > best) { best = p.x.v; bestDay = iso; } }
+    return { name, Rs, best, bestDay };
+  });
+  const key = (Z) => (rankSort ? zonePick(Z.Rs, rankSort, rankM)?.x.v ?? -1e9 : Z.best);
+  rows.sort((a, b) => key(b) - key(a)); rows.forEach((Z, i) => { Z.rank = i + 1; });
+  return rows;
+}
 const cellOf = (R, iso, m = rankM) => { const s = R.s[iso]; return s ? RANK_M[m].f(s, R, iso) : null; };
 // The rows shown, each with its place (rank). The selected run is always among them: under the top 40, after them at
 // its own place (so it stays in view whatever the grid shows or is sorted by).
@@ -3950,11 +3974,17 @@ const snowQCol = (q) => (q >= 0.38 ? GOOD : q >= 0.22 ? OKC : BAD); // (the snow
 function drawRank() {
   if (!rankEl.classList.contains('on')) return;
   rankEl.classList.toggle('big', rankBig);
-  const head = `<div class="rh"><span>EVERY RUN · EVERY DAY</span><span><span class="bg" title="${rankBig ? 'Smaller' : 'Fill the screen'}">${rankBig ? '⤡' : '⤢'}</span><span class="x" title="Close (K)">×</span></span></div>`;
+  const head = `<div class="rh"><span>${rankZones ? 'EVERY ZONE' : 'EVERY RUN'} · EVERY DAY</span><span><span class="zt${rankZones ? ' on' : ''}" title="${rankZones ? 'Back to runs' : 'A row per NWAC zone: each day the 80th-percentile run'}">ZONES</span><span class="bg" title="${rankBig ? 'Smaller' : 'Fill the screen'}">${rankBig ? '⤡' : '⤢'}</span><span class="x" title="Close (K)">×</span></span></div>`;
   if (!RANK) { rankEl.innerHTML = `${head}<div class="rb">${FORCING ? 'SCORING…' : 'FORECAST LOADING'}</div>`; return; }
-  const list = rankRows();
+  const list = rankZones ? (drawRank.zones = zoneRows()) : rankRows();
   const dh = DAYS.map((iso) => { const d = new Date(iso + 'T12:00:00Z'); return `<th class="${iso === day ? 'on' : ''}${iso === rankSort ? ' srt' : ''}" data-s="${iso}" title="Sort by this day">${d.toLocaleDateString('en-US', { weekday: 'narrow', timeZone: 'UTC' })}<br>${d.getUTCDate()}${iso === rankSort ? '<br>▾' : ''}</th>`; }).join('');
-  const body = list.map((R, k) => `<tr${R.r === SEL ? ' class="sel"' : ''}><td class="n">${R.rank ?? k + 1}</td><td class="nm" data-k="${k}" title="${R.r.name} · best ${new Date(R.bestDay + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}">${R.r.name.toUpperCase()}</td>${DAYS.map((iso) => {
+  const dayName = (iso) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const body = rankZones ? list.map((Z, k) => `<tr><td class="n">${Z.rank}</td><td class="nm" data-z="${k}" title="${Z.name} · ${Z.Rs.length} runs${Z.bestDay ? ` · best ${dayName(Z.bestDay)}` : ''}">${Z.name.toUpperCase()}<span class="zn">${Z.Rs.length}</span></td>${DAYS.map((iso) => {
+    const p = zonePick(Z.Rs, iso, rankM), p2 = rankM2 ? zonePick(Z.Rs, iso, rankM2) : null, x = p?.x, y = p2?.x;
+    if (x == null && y == null) return `<td class="${iso === day ? 'on' : ''}">·</td>`;
+    const t1 = x == null ? '·' : `<span style="color:${x.c}">${x.t}</span>`, t2 = rankM2 ? `<em style="color:${y?.c ?? DIM}">${y?.t ?? '·'}</em>` : '';
+    return `<td class="c${iso === day ? ' on' : ''}${iso === Z.bestDay ? ' b' : ''}${rankM2 ? ' two' : ''}" data-z="${k}" data-d="${iso}" title="80th percentile: ${p?.R.r.name ?? '–'}${x?.title ? ` · ${x.title}` : ''}">${t1}${t2}</td>`;
+  }).join('')}</tr>`).join('') : list.map((R, k) => `<tr${R.r === SEL ? ' class="sel"' : ''}><td class="n">${R.rank ?? k + 1}</td><td class="nm" data-k="${k}" title="${R.r.name} · best ${new Date(R.bestDay + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' })}">${R.r.name.toUpperCase()}</td>${DAYS.map((iso) => {
     const x = cellOf(R, iso), y = rankM2 ? cellOf(R, iso, rankM2) : null;
     if (x == null && y == null) return `<td class="${iso === day ? 'on' : ''}">·</td>`;
     const t1 = x == null ? '·' : `<span style="color:${x.c}">${x.t}</span>`, t2 = rankM2 ? `<em style="color:${y?.c ?? DIM}">${y?.t ?? '·'}</em>` : '';
@@ -3964,7 +3994,7 @@ function drawRank() {
   const key = `<div class="rkey">${RANK_M[rankM].key()}${rankM2 ? `<br><b>2ND</b> ${RANK_M[rankM2].key()}` : ''}</div>`;
   const st = rankEl.querySelector('.rt')?.scrollTop ?? 0; // (redrawn: kept where you'd scrolled to)
   rankEl.innerHTML = `${head}${ms}${key}<div class="rt"><table><thead><tr><th></th><th class="bst${rankSort ? '' : ' srt'}" data-s="" title="Sort by each run's best day">BEST DAY${rankSort ? '' : ' ▾'}</th>${dh}</tr></thead><tbody>${body}</tbody></table></div>
-    ${RANK.rows.length > 40 ? `<div class="rm">${rankAllRows ? 'TOP 40' : `ALL ${RANK.rows.length} RUNS`}</div>` : ''}`;
+    ${!rankZones && RANK.rows.length > 40 ? `<div class="rm">${rankAllRows ? 'TOP 40' : `ALL ${RANK.rows.length} RUNS`}</div>` : ''}`;
   const rt = rankEl.querySelector('.rt'); if (rt) rt.scrollTop = st;
   // A newly selected run (or the view changed under it): its row brought into view.
   const vkey = `${SEL ? ROUTES.indexOf(SEL) : -1}|${rankM}|${rankSort}|${rankAllRows}`;
@@ -3979,6 +4009,9 @@ async function openRank(v = !rankEl.classList.contains('on')) {
 rankEl.addEventListener('click', (e) => {
   if (e.target.closest('.x')) { openRank(false); return; }
   if (e.target.closest('.bg')) { rankBig = !rankBig; if (rankBig) rankAllRows = true; drawRank(); return; }
+  if (e.target.closest('.zt')) { rankZones = !rankZones; try { localStorage.setItem('ski-rank-zones', rankZones ? '1' : ''); } catch { /* fine */ } drawRank(); return; }
+  const zc = e.target.closest('[data-z]');
+  if (zc && rankZones) { const Z = drawRank.zones?.[+zc.dataset.z]; if (!Z) return; const iso = zc.dataset.d ?? Z.bestDay; const p = iso && zonePick(Z.Rs, iso, zc.dataset.d ? rankM : 'score'); if (iso) setDay(iso, true); if (p) selectRun(p.R.r); drawRank(); return; }
   if (e.target.closest('.rm')) { rankAllRows = !rankAllRows; drawRank(); return; }
   const th = e.target.closest('th[data-s]'); if (th) { rankSort = th.dataset.s; drawRank(); return; }
   const mb = e.target.closest('button[data-m]');
