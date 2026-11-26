@@ -121,6 +121,10 @@
   #days button .cf { position: absolute; left: 0; bottom: 0; height: 2px; width: 0; background: currentColor; opacity: 0.85; transition: width .6s ease, color .6s; }
   #conf { position: absolute; left: 28px; z-index: 6; width: 252px; background: #0b1018ee; border: 1px solid #222d3d; border-radius: 8px; padding: 7px 8px 5px; color: #e8eef8; font-family: Inter, sans-serif; box-shadow: 0 6px 20px #0009; opacity: 0; transform: translateY(-6px); transition: opacity .35s ease, transform .35s ease; pointer-events: none; }
   #conf.on { opacity: 1; transform: none; pointer-events: auto; }
+  .camthumb { width: 128px; background: #0b1018e6; border: 1px solid #9fd3ff55; border-radius: 6px; padding: 2px; cursor: pointer; box-shadow: 0 4px 14px #0008; }
+  .camthumb:hover { border-color: #9fd3ff; }
+  .camthumb img { display: block; width: 124px; height: 70px; object-fit: cover; border-radius: 4px; background: #141c27; }
+  .camthumb span { display: block; font: 600 7.5px Inter, sans-serif; letter-spacing: 1px; color: #cfd8e6; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 2px 2px 0; }
   #conf .ch { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font: 600 9px Inter, sans-serif; letter-spacing: 2px; color: #8e9db2; }
   #conf .ch > span:first-child { min-width: 0; }
   #conf .ch em { display: block; font-style: normal; color: #e8eef8; letter-spacing: 1.5px; margin-top: 2px; }
@@ -4954,7 +4958,7 @@ const LAYERS = [ // key, label, on, set
   ['peaks', 'PEAKS', true, (v) => { SHOW_PEAKS = v; drawPeaks(); }],
   ['roads', 'ROADS TO TRAILHEADS', true, (v) => visible(['roads', 'closed', 'gates', 'spots', 'drive', 'drive-closed'], v)],
   ['stations', 'WEATHER STATIONS (NWAC)', true, (v) => { visible(['st-dot', 'st-arrow'], v); layerState.stations = v; drawRoses(); }],
-  ['cams', 'LIVE ALPINE CAMS (WSDOT, NPS) AND THEIR VIEWS', true, (v) => { if (map.getLayer('cam-dot')) visible(['cam-fov', 'cam-fov-line', 'cam-sel', 'cam-dot'], v); if (!v) camPop.remove(); }],
+  ['cams', 'LIVE ALPINE CAMS WITH SNOW (WSDOT, NPS)', true, (v) => { if (map.getLayer('cam-dot')) visible(['cam-fov', 'cam-fov-line', 'cam-sel', 'cam-dot'], v); if (!v) camPop.remove(); camPreviews(); }],
   ['water', 'WATER', true, (v) => { SHOW_WATER = v; visible(['water', 'lake', 'lake-ice', 'lake-shade', 'river'], v); refreshTiles(); }],
   ['lights', 'CITY LIGHTS', true, (v) => visible(['lights'], v)],
   ['borders', 'STATE LINES', true, (v) => visible(['borders'], v)],
@@ -5550,18 +5554,68 @@ function camCone(c, dir) { // a fan of the view: from the cam out to its reach, 
   for (let k = 0; k <= 12; k++) { const a = (dir - c.fov / 2 + c.fov * k / 12) * D2R; ring.push([c.lon + Math.sin(a) * c.km / kx, c.lat + Math.cos(a) * c.km / 111.32]); }
   ring.push([c.lon, c.lat]); return ring;
 }
+// Only the cams that show snow: today's snow map (NOAA's depth with the stations' and NWAC's corrections, at the
+// ground's own height) 2" or more where the cam stands or out in its view - the middle and both edges of each cone at a
+// third, two thirds and its full reach. (The pictures themselves can't be read here: their hosts don't allow it.)
+const CAM_SNOW_IN = 2;
+const camShown = (c) => (c.snow ?? 0) >= CAM_SNOW_IN;
+async function camSnow() {
+  const kx = (lat) => 111.32 * Math.cos(lat * D2R);
+  for (const c of CAMS) {
+    const P = [[c.lat, c.lon]];
+    for (const d of c.dirs) for (const f of [1 / 3, 2 / 3, 1]) for (const da of [-c.fov / 2, 0, c.fov / 2]) { const a = (d + da) * D2R; P.push([c.lat + Math.cos(a) * c.km * f / 111.32, c.lon + Math.sin(a) * c.km * f / kx(c.lat)]); }
+    let best = 0;
+    for (const [la, lo] of P) { try { const z = await groundZ(la, lo), s = z == null ? null : await snowDepthLL(la, lo, z); if (s > best) best = s; } catch { /* none here */ } }
+    c.snow = best;
+  }
+  camsDraw(); camPreviews();
+}
 function camsDraw() {
   if (!ready || !CAMS.length) return;
-  const pts = { type: 'FeatureCollection', features: CAMS.map((c, i) => ({ type: 'Feature', properties: { i }, geometry: { type: 'Point', coordinates: [c.lon, c.lat] } })) };
-  const fov = { type: 'FeatureCollection', features: CAMS.flatMap((c, i) => c.dirs.map((d) => ({ type: 'Feature', properties: { i }, geometry: { type: 'Polygon', coordinates: [camCone(c, d)] } }))) };
+  const pts = { type: 'FeatureCollection', features: CAMS.map((c, i) => [c, i]).filter(([c]) => camShown(c)).map(([c, i]) => ({ type: 'Feature', properties: { i }, geometry: { type: 'Point', coordinates: [c.lon, c.lat] } })) };
+  const fov = { type: 'FeatureCollection', features: CAMS.flatMap((c, i) => (camShown(c) ? c.dirs : []).map((d) => ({ type: 'Feature', properties: { i }, geometry: { type: 'Polygon', coordinates: [camCone(c, d)] } }))) };
   if (map.getSource('cams')) { map.getSource('cams').setData(pts); map.getSource('camfov').setData(fov); return; }
   const vis = layerState.cams ? 'visible' : 'none';
   map.addSource('cams', { type: 'geojson', data: pts }); map.addSource('camfov', { type: 'geojson', data: fov });
-  map.addLayer({ id: 'cam-fov', type: 'fill', source: 'camfov', layout: { visibility: vis }, paint: { 'fill-color': '#9fd3ff', 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 9, 0.04, 13, 0.12] }, minzoom: 9 });
+  map.addLayer({ id: 'cam-fov', type: 'fill', source: 'camfov', layout: { visibility: vis }, paint: { 'fill-color': '#9fd3ff', 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 10, 0, 11, 0.06, 13, 0.12] }, minzoom: 10 });
   map.addLayer({ id: 'cam-fov-line', type: 'line', source: 'camfov', layout: { visibility: vis }, paint: { 'line-color': '#9fd3ff', 'line-width': 0.8, 'line-opacity': 0.45 }, minzoom: 10 });
   map.addLayer({ id: 'cam-sel', type: 'fill', source: 'camfov', filter: ['==', ['get', 'i'], -1], layout: { visibility: vis }, paint: { 'fill-color': '#ffe08a', 'fill-opacity': 0.35 } });
-  map.addLayer({ id: 'cam-dot', type: 'circle', source: 'cams', layout: { visibility: vis }, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 2.5, 12, 5], 'circle-color': '#9fd3ff', 'circle-stroke-color': '#0b1018', 'circle-stroke-width': 1.5 } });
+  map.addLayer({ id: 'cam-dot', type: 'circle', source: 'cams', layout: { visibility: vis }, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 7, 2, 10, 3, 12, 5], 'circle-color': '#9fd3ff', 'circle-opacity': ['interpolate', ['linear'], ['zoom'], 7, 0.6, 10, 1], 'circle-stroke-color': '#0b1018', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 7, 0.5, 10, 1.5] } });
 }
+// Close in (zoom 11+), the cams in view show their picture small above them: at most 8, the park's and the snowiest
+// first, none overlapping another or the panels; further out only the dots. Pictures anew every 5 minutes; click one
+// for the big picture.
+const CAM_THUMB_Z = 11, CAM_THUMBS = 8, camThumbs = new Map(); // i -> marker
+function camPreviews() {
+  const on = ready && layerState.cams && map.getZoom() >= CAM_THUMB_Z;
+  const want = new Set();
+  if (on) {
+    const W = innerWidth, H = innerHeight, rect = (el) => { if (!el || el.offsetParent === null) return null; const r = el.getBoundingClientRect(); return [r.left - 6, r.top - 6, r.right + 6, r.bottom + 6]; };
+    const boxes = ['hud', 'legend', 'keybtn', 'best', 'layers', 'rank'].map((id) => rect(document.getElementById(id))).filter(Boolean);
+    const order = CAMS.map((c, i) => [c, i]).filter(([c]) => camShown(c)).sort((a, b) => (a[0].wsdot ? 1 : 0) - (b[0].wsdot ? 1 : 0) || (b[0].snow ?? 0) - (a[0].snow ?? 0));
+    for (const [c, i] of order) {
+      if (want.size >= CAM_THUMBS) break;
+      const p = map.project([c.lon, c.lat]); if (p.x < 70 || p.x > W - 70 || p.y < 100 || p.y > H - 10) continue;
+      const box = [p.x - 68, p.y - 96, p.x + 68, p.y - 4];
+      if (boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1])) continue;
+      boxes.push(box); want.add(i);
+    }
+  }
+  for (const [i, m] of camThumbs) if (!want.has(i)) { m.remove(); camThumbs.delete(i); }
+  const bucket = Math.floor(Date.now() / 300000);
+  for (const i of want) {
+    const c = CAMS[i], src = `${c.url}${c.url.includes('?') ? '&' : '?'}t=${bucket}`;
+    let m = camThumbs.get(i);
+    if (!m) {
+      const el = document.createElement('div'); el.className = 'camthumb';
+      el.innerHTML = `<img alt=""><span>${c.t.replace(/^(SR|US|I)[- ]\d+\s+at\s+MP\s+[\d.]+:?\s*/i, '').replace(/\s*\(NPS\)$/, '')}</span>`;
+      el.addEventListener('click', (e) => { e.stopPropagation(); camPopup(i); });
+      m = new maplibregl.Marker({ element: el, anchor: 'bottom', offset: [0, -8] }).setLngLat([c.lon, c.lat]).addTo(map); camThumbs.set(i, m);
+    }
+    const im = m.getElement().querySelector('img'); if (im.dataset.src !== src) { im.dataset.src = src; im.src = src; }
+  }
+}
+onSettled(camPreviews); map.on('zoomend', camPreviews); setInterval(camPreviews, 300000);
 async function loadCams() {
   let W = null;
   try { const s = JSON.parse(localStorage.getItem('ski-cams2') || 'null'); if (s && Date.now() - s.t < 3 * 864e5) W = s.c; } catch { /* fetch */ }
@@ -5609,7 +5663,7 @@ async function loadCams() {
     else if (c.d === 'B' && rb != null) dirs = [rb, (rb + 180) % 360];
     return { ...c, dirs, fov: 60, km: 1, wsdot: true };
   })];
-  camsDraw();
+  camSnow();
 }
 map.on('load', () => setTimeout(loadCams, 2500));
 function camPopup(i) {
