@@ -527,6 +527,7 @@ function nwacShift(F, lat, lon) {
     if (!has[i] && i > last) d = tail * Math.max(0, 1 - (i - last) / 48); // (after their forecast: fading over two days)
     if (!d) continue; let sm = d; // (eased over the 6-hour steps' edges)
     if (has[i]) { let s = 0, c = 0; for (let j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 2); j++) if (has[j]) { s += shift[j]; c++; } sm = s / c; }
+    sm *= 1 - (F.obsW?.[i] ?? 0); // (the hours gone: the stations' own readings win, obsAdjust)
     const dt = sm * 0.0065;
     F.fl[i] = Math.max(0, F.fl[i] + sm); if (F.t850[i] != null) F.t850[i] += dt; if (F.t700[i] != null) F.t700[i] += dt; if (F.t500[i] != null) F.t500[i] += 0.5 * dt;
   }
@@ -549,7 +550,7 @@ function mbTemp(F) {
   }
   for (let i = 0; i < n; i++) {
     if (!has[i]) continue; let s = 0, k = 0; for (let j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 2); j++) if (has[j]) { s += d[j]; k++; }
-    const dt = F.mb.w * s / k;
+    const dt = F.mb.w * s / k * (1 - (F.obsW?.[i] ?? 0)); // (the hours gone: the stations' own readings win, obsAdjust)
     if (F.t850[i] != null) F.t850[i] = F.t850o[i] + dt; if (F.t700[i] != null) F.t700[i] = F.t700o[i] + dt; if (F.t500[i] != null) F.t500[i] = F.t500o[i] + 0.5 * dt;
     if (F.fl && F.flo[i] != null) F.fl[i] = Math.max(0, F.flo[i] + dt / 0.0065); // (the freezing level, which the rain / snow split reads: ~150 m a degree)
   }
@@ -2840,7 +2841,8 @@ async function loadStations0() {
     const sv = JSON.parse(localStorage.getItem(ST_KEY) || 'null');
     if (sv && sv.at >= lastStationUpdate() && sv.list?.length) { // (saved since the last hourly update: still current)
       STATIONS.list = sv.list; STATIONS.at = sv.at; drawStations(); stationFix();
-      if (STATIONS.list.some((s) => s.h24) && sv.k) { STATION_K = sv.k; drawRoses(); if (FORCING_RAW) { FORCING = adjustForcing(FORCING_RAW); setDay(day); } } else loadRoses();
+      if (STATIONS.list.some((s) => s.h24) && sv.k) { STATION_K = sv.k; drawRoses(); if (FORCING_RAW) { FORCING = adjustForcing(FORCING_RAW); setDay(day); } }
+      if (!H48.size) loadRoses(); // (the stations' hours aren't saved: fetched once per opening)
       return;
     }
   } catch { /* fetch them */ }
@@ -3042,10 +3044,11 @@ let roseFlip = false, roseLoading = false;
 async function loadRoses() {
   if (roseLoading) return; roseLoading = true;
   try {
-    // One 48-hour fetch serves both the roses (its last 24 h) and the station wind correction (below).
-    const W = STATIONS.list.filter((s) => s.o.wind_speed != null), t = (d) => d.toISOString().slice(0, 16).replace(/[-T:]/g, ''), now = new Date();
+    // One 5-day fetch serves the roses (its last 24 h), the station wind correction and the stations' own past hours
+    // (temperature, humidity) in place of the forecast's (below).
+    const W = STATIONS.list.filter((s) => s.o.wind_speed != null || s.o.air_temp != null || s.o.relative_humidity != null), t = (d) => d.toISOString().slice(0, 16).replace(/[-T:]/g, ''), now = new Date();
     for (let b = 0; b < W.length; b += 15) {
-      const B = W.slice(b, b + 15), j = await (await fetch(`${SNOWOBS}/timeseries/?token=${SNOWOBS_KEY}&stid=${B.map((s) => s.id).join(',')}&source=nwac&start_date=${t(new Date(now - 48 * 3600e3))}&end_date=${t(now)}&units=default`)).json();
+      const B = W.slice(b, b + 15), j = await (await fetch(`${SNOWOBS}/timeseries/?token=${SNOWOBS_KEY}&stid=${B.map((s) => s.id).join(',')}&source=nwac&start_date=${t(new Date(now - 120 * 3600e3))}&end_date=${t(now)}&units=default`)).json();
       for (const r of j.STATION ?? []) {
         const s = W.find((x) => String(x.id) === String(r.stid)); if (!s) continue;
         const o = r.observations ?? {}, keep = (o.date_time ?? []).map((d) => now - Date.parse(d) <= 24 * 3600e3);
@@ -3088,15 +3091,66 @@ function computeStationK() { // from the stations' last 48 h (H48) and the forec
     const kLast = ratio(iNow - 47, iNow), kNow = ratio(iNow - 2, iNow) ?? kLast; if (kLast == null) continue;
     K.push({ lat: s.lat, lon: s.lon, kLast: +kLast.toFixed(3), kNow: +kNow.toFixed(3), name: s.name });
   }
-  STATION_K = { now: nowIso, list: K };
+  // The stations' own temperature and humidity, hour by hour on the forecast's hours, for the past 5 days (null where
+  // a station has no reading): adjustForcing puts them in place of the forecast's for the hours already gone.
+  const n0 = Math.max(0, iNow - 119), OB = [];
+  for (const s of STATIONS.list) {
+    const o = H48.get(s.id); if (!o?.date_time) continue;
+    const hourly = (key, conv, lo, hi) => {
+      const a = o[key]; if (!a) return null; const H = new Map();
+      o.date_time.forEach((dt, i) => { const v = a[i]; if (v == null || !Number.isFinite(+v)) return; const x = conv(+v); if (x < lo || x > hi) return; const k = localHour(new Date(dt)), h = H.get(k) ?? [0, 0]; h[0] += x; h[1]++; H.set(k, h); });
+      const out = []; let n = 0; for (let i = n0; i <= iNow; i++) { const h = H.get(F0.time[i]); out.push(h ? +(h[0] / h[1]).toFixed(1) : null); if (h) n++; }
+      return n >= 12 ? out : null;
+    };
+    const T = hourly('air_temp', (f) => (f - 32) / 1.8, -40, 30), RH = hourly('relative_humidity', (x) => x, 3, 100);
+    if (T || RH) OB.push({ lat: s.lat, lon: s.lon, z: s.ft * 0.3048, T, RH, name: s.name });
+  }
+  STATION_K = { now: nowIso, list: K, obsFrom: F0.time[n0], obs: OB };
   FORCING = adjustForcing(FORCING_RAW); setDay(day);
 }
+// The stations' temperature and humidity in place of the forecast's for the hours already gone (within OBS_KM of a
+// station, fading out with distance): the gap at the station's height (measured − forecast) shifts the forecast's
+// profile there - 850 hPa by all of it, 700 hPa by half, the freezing level by it over the lapse rate (±800 m at most),
+// the humidity below 700 hPa by its gap (700 hPa by half). The last 3 hours' gap carries into the forecast, fading over
+// OBS_TAU hours. So the snow surface ages on what the air really did (Baker, night of 28-29 Nov 2026: the forecast had
+// the freezing level near 900-1,200 m; Heather Meadows and Pan Dome read +3 to +4 °C all night).
+const OBS_KM = 20, OBS_TAU = 6;
+function obsAdjust(F, lat, lon, iNow) {
+  const K = STATION_K, i0 = K?.obsFrom ? F.time.indexOf(K.obsFrom) : -1; if (i0 < 0 || !K.obs?.length) return F;
+  const near = [];
+  for (const s of K.obs) { const d = kmBetween(lat, lon, s.lat, s.lon); if (d < OBS_KM) near.push([s, (1 - d / OBS_KM) ** 2, 1 - d / OBS_KM]); }
+  if (!near.length) return F;
+  // (Against the forecast as fetched: meteoblue's and NWAC's temperature shifts (mbTemp, nwacShift) restore from the
+  // *o arrays and go on top, scaled down by obsW - the stations' weight - so for the hours gone the stations win.)
+  const F0 = F; if (F.t850o) F = { ...F, t850: F.t850o, t700: F.t700o, t500: F.t500o, fl: F.flo };
+  const n = iNow - i0 + 1, dT = new Float32Array(n), dR = new Float32Array(n), obsW = new Float32Array(F.time.length);
+  for (let k = 0; k < n; k++) {
+    const i = i0 + k; let sT = 0, wT = 0, mT = 0, sR = 0, wR = 0, mR = 0;
+    for (const [s, w, wm] of near) {
+      if (s.T?.[k] != null) { const L = SkiModel.levels(F, i); if (L) { const d = s.T[k] - SkiModel.tempAt(L, s.z); if (Math.abs(d) < 10) { sT += w * d; wT += w; mT = Math.max(mT, wm); } } }
+      if (s.RH?.[k] != null) { const r = SkiModel.rhAt(F, i, s.z); if (r != null) { sR += w * (s.RH[k] - r); wR += w; mR = Math.max(mR, wm); } }
+    }
+    dT[k] = wT ? clamp(sT / wT, -6, 6) * mT : 0; dR[k] = wR ? clamp(sR / wR, -40, 40) * mR : 0; obsW[i] = wT ? mT : 0;
+  }
+  for (let i = iNow + 1; i < obsW.length; i++) obsW[i] = obsW[iNow] * Math.exp(-(i - iNow) / OBS_TAU);
+  const last = (A) => (A[n - 1] + A[Math.max(0, n - 2)] + A[Math.max(0, n - 3)]) / 3, tNow = last(dT), rNow = last(dR);
+  const at = (A, now, i) => (i < i0 ? 0 : i <= iNow ? A[i - i0] : now * Math.exp(-(i - iNow) / OBS_TAU));
+  const add = (A, f, gap, lo, hi) => A && A.map((v, i) => { if (v == null) return v; const g = at(gap === 'T' ? dT : dR, gap === 'T' ? tNow : rNow, i); return g ? clamp(v + f * g, lo, hi) : v; });
+  const t850 = add(F.t850, 1, 'T', -60, 40), t700 = add(F.t700, 0.5, 'T', -60, 40), t500 = F.t500 && F.t500.slice();
+  // The freezing level: shifted with the temperatures, then - where the stations weigh in - drawn toward where the
+  // corrected profile itself crosses 0 °C (the forecast's freezing level and its temperatures don't always agree).
+  const zeroAt = (i) => { const L = SkiModel.levels({ ...F, t850, t700, t500 }, i); if (!L) return null; let zp = 0, tp = SkiModel.tempAt(L, 0); if (tp <= 0) return 0; for (let z = 100; z <= 5000; z += 100) { const t = SkiModel.tempAt(L, z); if (t <= 0) return zp + (z - zp) * tp / (tp - t); zp = z; tp = t; } return 5000; };
+  const fl = F.fl && F.fl.map((v, i) => { if (v == null) return v; const g = at(dT, tNow, i); let x = g ? v + clamp(g / 0.0065, -800, 800) : v; const w = obsW[i]; if (w > 0.05) { const z0 = zeroAt(i); if (z0 != null) x = x * (1 - w) + z0 * w; } return x; });
+  return { ...F0, t850, t700, t500, fl, ...(F0.t850o ? { t850o: t850.slice(), t700o: t700.slice(), t500o: t500.slice(), flo: fl.slice() } : {}), obsW,
+    rh925: add(F.rh925, 1, 'R', 1, 100), rh900: add(F.rh900, 1, 'R', 1, 100), rh850: add(F.rh850, 1, 'R', 1, 100), rh800: add(F.rh800, 1, 'R', 1, 100), rh700: add(F.rh700, 0.5, 'R', 1, 100) };
+}
 function adjustForcing(RAW) {
-  if (!STATION_K?.list.length || REPLAY) return RAW;
-  const iNow = RAW.find(Boolean)?.time.indexOf(STATION_K.now) ?? -1, list = STATION_K.list; if (iNow < 0) return RAW;
+  if (!STATION_K || REPLAY) return RAW;
+  const iNow = RAW.find(Boolean)?.time.indexOf(STATION_K.now) ?? -1, list = STATION_K.list ?? []; if (iNow < 0) return RAW;
   return RAW.map((F, p) => {
     if (!F) return F;
     const [lat, lon] = PTS[p]; let lk = 0, lkNow = 0, ws = 0, wmax = 0;
+    F = obsAdjust(F, lat, lon, iNow);
     for (const s of list) { const d = kmBetween(lat, lon, s.lat, s.lon); if (d >= NUDGE_KM) continue; const w = (1 - d / NUDGE_KM) ** 2; lk += w * Math.log(s.kLast); lkNow += w * Math.log(s.kNow); ws += w; wmax = Math.max(wmax, 1 - d / NUDGE_KM); }
     if (!ws) return F;
     const kLast = Math.exp(lk / ws * wmax), kNow = Math.exp(lkNow / ws * wmax); // (fades to no change toward 15 km)
@@ -3430,7 +3484,7 @@ function runScoreRaw(r, iso) {
   const dgu = danger;
   // The surface on this run's aspect, aged (the snow you ski: how much is soft on top, and whether a crust is under it).
   const pv0 = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F0 = FORCING[pv0], i00 = F0 ? F0.time.indexOf(`${iso}T00:00`) : -1;
-  const st0 = i00 >= 0 ? SkiModel.ageSnow(F0, i00 + 11, zmid, { az: r.aspect, slope: r.slope, lat, lon, dayStart: i00, ridgeDrop: r.ridge }) : null;
+  const st0 = i00 >= 0 ? SkiModel.ageSnow(F0, i00 + 11, zmid, { az: r.aspect, slope: r.slope, lat, lon, dayStart: i00, ridgeDrop: r.ridge, wn: wnOf(r) }) : null;
   // A slope facing into a wind of 20 km/h+ has its snow graded down by 45% (stripped, packed: gradeBand). Among
   // trees the wind near the ground is slowed and the new snow mostly stays: a fully treed run gets most of that back
   // (it loses ~12%), in proportion to its tree cover. (The day's wind at the run's height, WINDU/WINDV, toward.)
@@ -3485,6 +3539,12 @@ function runScoreRaw(r, iso) {
     const st = st0;
     const steep = r.steep ?? r.slope, crustBelow = !st.crust && ((st.rainOn ?? 0) >= 1 || (st.cycles ?? 0) > 0 || st.warmSeen === true);
     if (crustBelow && steep > 28) { const need = 3 + Math.max(0, steep - 30) * 0.8, soft = st.recentIn ?? 0; s.q *= 1 - 0.6 * clamp((need - soft) / need, 0, 1) * sstep(28, 38, steep); s.dustCrust = soft < need; }
+    // A crust on top of the run's own aspect (under ~2" of anything soft): the snow you ski is the crust. Corn (melted
+    // and refrozen twice or more, softening by day) keeps most; a first melt-freeze ~half; a breakable one less. (The
+    // grid's grade is by band and aspect without the run's own aging: Mission Impossible 29 Nov 2026 graded 77 on a
+    // melt-freeze crust.)
+    // (and its snow grade with it, which sets the shown score's ceiling, qCeil: a crust grades as firm old snow or less)
+    if (st.crust && (st.recentIn ?? 0) < 2) { const corn = st.softens && st.cycles >= 2; s.q *= corn ? 0.85 : st.breakable ? 0.4 : 0.55; s.snow = Math.min(s.snow ?? 1, corn ? 0.7 : st.breakable ? 0.12 : 0.25); s.crustTop = true; }
   }
   const poor = Math.max(inC, inT, clamp((1.0 - vk) / 0.7, 0, 1)) * (1 - 0.75 * tr), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
   s.q *= (0.8 + 0.2 * Math.max(Math.min(shd, shT), 0.7 * tr)) * (1 - poor * (0.4 + 0.55 * steep));
@@ -3554,7 +3614,7 @@ function card(r, plan, s, head, foot) {
     const Wr = gridW(s.lat, s.lon), p = Wr.length ? Wr.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : 0; // the point that counts most there
     const F = FORCING[p], i0 = F ? F.time.indexOf(`${day}T00:00`) : -1, sun = sunOf(day, s.lat);
     const b = F && i0 >= 0 ? { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s } : null;
-    const st = b ? SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }) : null; // the surface on this run's aspect, aged
+    const st = b ? SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge, wn: wnOf(r) }) : null; // the surface on this run's aspect, aged
     const ty = b ? snowType(b, s.zmid, st) : { key: 'firm', label: 'UNKNOWN' };
     const Lt = F && i0 >= 0 ? lightDay(F, i0, s.zmid, { az: r.aspect, slope: r.slope, hz: r.hz }) : null;
     const qcol = qCol(s.q), qtxt = qBand(s.q); // the run overall: snow, light, avalanche danger (s.q on the shown scale: calQ)
@@ -3755,7 +3815,7 @@ function runSnowCol(r, s) {
   const key = `${p}|${Math.round(s.zmid / 100)}|${Math.round(r.aspect / 45) % 8}|${Math.round(r.slope / 10)}`; if (rcSnow.has(key)) return rcSnow.get(key);
   const i0 = F.time.indexOf(`${day}T00:00`); if (i0 < 0) return null;
   const sun = sunOf(day, s.lat), b = { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s };
-  const st = SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge });
+  const st = SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge, wn: wnOf(r) });
   const c = snowCol(snowType(b, s.zmid, st)); rcSnow.set(key, c); return c;
 }
 function runAvyCol(r, s) { // the highest NWAC danger over the bands from the run's bottom to its top (< 4,500 ft, < 6,000, above)
@@ -3944,7 +4004,7 @@ function runCond(R, iso) {
   const s = R.s[iso], W = gridW(s.lat, s.lon), p = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F = FORCING?.[p], i0 = F ? F.time.indexOf(`${iso}T00:00`) : -1;
   if (i0 < 0) return (R.cond[k] = null);
   const r = R.r, sun = sunOf(iso, s.lat), b = { ...scoreDay(F, i0, s.zmid, s.zmid, sun.s), sunS: sun.s };
-  const st = SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge }), ty = snowType(b, s.zmid, st);
+  const st = SkiModel.ageSnow(F, i0 + 11, s.zmid, { az: r.aspect, slope: r.slope, lat: s.lat, lon: s.lon, dayStart: i0, ridgeDrop: r.ridge, wn: wnOf(r) }), ty = snowType(b, s.zmid, st);
   // slr: the surface snow's snow-to-liquid ratio as it has aged on that aspect by midday (1000 / its density): fresh
   // light snow 15-20, settled or wind-packed 6-9.
   return (R.cond[k] = { ty, col: coverCap(snowCol(ty), s.cover?.cov), mph: Math.round(b.windKmh * 0.621), slr: st?.rho ? Math.round(1000 / Math.max(50, st.rho)) : null });
@@ -4692,7 +4752,39 @@ window.windLab = { // for checking the wind by eye: windLab.set(270, 40) forces 
 const WN = { index: null, grids: new Map() }; // grids: 'date/id' -> { bbox, nx, ny, u, v } (or a pending promise)
 const WN_BASE = window.__TAURI__ ? 'http://lidar.localhost/wind' : '/wind';
 fetch(`${WN_BASE}/index.json`).then((r) => (r.ok ? r.json() : null)).then((j) => { WN.index = j; if (windOn) solveWind(); }).catch(() => {});
+// WindNinja's direction table (tools/windtable.mjs): ~40 areas covering ~97% of the run miles, each solved once per
+// incoming direction (12) on a domain 3 km wider than its box. Any day's (or hour's) wind is read off it: the
+// forecast's direction picks the two nearest solves, its surface speed scales them. Where it's there it replaces the
+// daily grids above; its per-run summary (runs.json) drives the drifting on the runs (model.js ageSnow, opt.wn).
+const WT = { index: null, runs: null, bins: new Map() };
+fetch(`${WN_BASE}/table/index.json`).then((r) => (r.ok ? r.json() : null)).then((j) => { if (j?.areas?.length) { WT.index = j; if (windOn) solveWind(); } }).catch(() => {});
+fetch(`${WN_BASE}/table/runs.json`).then((r) => (r.ok ? r.json() : null)).then((j) => { if (!j?.runs) return; WT.runs = new Map(Object.entries(j.runs)); SC_VER++; if (FORCING) setDay(day); }).catch(() => {});
+const wnOf = (r) => { if (!WT.runs || !r?.pts) return null; const a = WT.runs.get(`${r.name}|${r.pts[0].toFixed(4)},${r.pts[1].toFixed(4)}`); return a ? (r._wn ??= { r: a }) : null; };
+function wtInput(a) { // an area's wind for the shown day, 9 am-3 pm: [from (deg), surface km/h] (as ageSnow reads it)
+  const lat = (a.bbox[1] + a.bbox[3]) / 2, lon = (a.bbox[0] + a.bbox[2]) / 2, W = gridW(lat, lon).filter(([p]) => FORCING?.[p]); if (!W.length) return null;
+  const F = FORCING[W.reduce((x, y) => (y[1] > x[1] ? y : x))[0]], i0 = F.time.indexOf(`${day}T00:00`); if (i0 < 0) return null;
+  let u = 0, v = 0, s = 0, n = 0;
+  for (let i = i0 + 9; i <= i0 + 15; i++) { const w = SkiModel.windAt(F, i, 1500); if (!w) continue; const f = Math.hypot(w[0], w[1]), s10 = F.ws10?.[i]; u += w[0]; v += w[1]; s += s10 == null ? 0.7 * f : (s10 + f) / 2; n++; }
+  return n ? [(Math.atan2(u, v) / D2R + 360) % 360, s / n] : null;
+}
+async function wtGrid(a) { // a table area's wind for the shown day, as a grid like the daily ones (km/h toward × 10)
+  let B = WT.bins.get(a.id); if (!B) { B = fetch(`${WN_BASE}/table/${a.id}.bin`).then((r) => r.arrayBuffer()).then((b) => new Int8Array(b)); WT.bins.set(a.id, B); }
+  B = await B; WT.bins.set(a.id, B);
+  const inp = wtInput(a); if (!inp) return null;
+  const nd = WT.index.dirs, x = inp[0] / 360 * nd, k0 = Math.floor(x) % nd, k1 = (k0 + 1) % nd, f = x - Math.floor(x), m = a.nx * a.ny, sc = inp[1] / WT.index.scale * 10;
+  const u = new Array(m), v = new Array(m);
+  for (let o = 0; o < m; o++) { u[o] = Math.round((B[k0 * 2 * m + o] * (1 - f) + B[k1 * 2 * m + o] * f) * sc); v[o] = Math.round((B[k0 * 2 * m + m + o] * (1 - f) + B[k1 * 2 * m + m + o] * f) * sc); }
+  return { bbox: a.bbox, nx: a.nx, ny: a.ny, u, v };
+}
 async function loadNinja() { // the grids for this day that overlap the view
+  if (WT.index) {
+    const b = map.getBounds();
+    await Promise.all(WT.index.areas.filter((a) => a.bbox[0] < b.getEast() && a.bbox[2] > b.getWest() && a.bbox[1] < b.getNorth() && a.bbox[3] > b.getSouth()).map((a) => {
+      const k = `${day}/${a.id}`; if (!WN.grids.has(k)) WN.grids.set(k, wtGrid(a).then((g) => { if (g) WN.grids.set(k, g); else WN.grids.delete(k); return g; }, () => { WN.grids.delete(k); }));
+      return WN.grids.get(k);
+    }));
+    return;
+  }
   const list = WN.index?.days?.[day]; if (!list) return;
   const b = map.getBounds();
   await Promise.all(list.filter((g) => g.bbox[0] < b.getEast() && g.bbox[2] > b.getWest() && g.bbox[1] < b.getNorth() && g.bbox[3] > b.getSouth()).map((g) => {

@@ -59,7 +59,15 @@
   // How much of the precipitation falls as snow at height z: all of it from 50 m below the freezing level up, none 550 m
   // below it, wet snow in between, half at the snow level (~300 m below freezing). A gradual change rather than the
   // old ±150 m switch: benchmarking against OpenSnow showed the switch called borderline storms all rain.
-  const snowFrac = (F, i, L, z) => { const fl = F.fl[i] ?? (L ? L[0][0] + L[0][1] / 0.0065 : null); return fl == null ? 0 : clamp((z - (fl - 550)) / 500, 0, 1); };
+  // In dry air the snow level sits lower: falling snow cools the air it falls through by evaporating, toward its wet-bulb
+  // temperature. The freezing level is lowered by 70% of the air's wet-bulb depression over the lapse rate, at most 400 m
+  // (3 °C air at 60% humidity: ~270 m lower). In near-saturated air (the usual storm) nothing changes, so the rule
+  // benchmarked against OpenSnow above stands.
+  const snowFrac = (F, i, L, z) => {
+    let fl = F.fl[i] ?? (L ? L[0][0] + L[0][1] / 0.0065 : null); if (fl == null) return 0;
+    if (L) { const T = tempAt(L, z); if (T > 0) { const rh = rhAt(F, i, z); if (rh != null && rh < 97) fl -= Math.min(400, 0.7 * Math.max(0, T - wetBulb(T, rh)) / 0.0065); } }
+    return clamp((z - (fl - 550)) / 500, 0, 1);
+  };
 
   // ---------- The snow surface, aged. Hour by hour over the 5 days before iEnd, at height z (m), optionally on a slope
   // facing az (degrees: the way it faces) of `slope` degrees at lat/lon (for the sun on it):
@@ -107,7 +115,11 @@
     return T * Math.atan(0.151977 * Math.sqrt(R + 8.313659)) + Math.atan(T + R) - Math.atan(R - 1.676331) + 0.00391838 * R ** 1.5 * Math.atan(0.023101 * R) - 4.686035;
   };
   function ageSnow(F, iEnd, z, opt = {}) {
-    const { az = null, slope = 30, lat = 47.5, lon = -121.5, dayStart = iEnd - 11, ridgeDrop = null } = opt;
+    // wn: WindNinja's response on this run, by incoming direction (wn.r[k]: the run's mean wind / the area's input
+    // wind, the wind from k × 360 / wn.r.length degrees), from tools/windtable.mjs - where there is one, the drifting on
+    // the slope follows it (below) instead of the facing-and-ridge rule.
+    const { az = null, slope = 30, lat = 47.5, lon = -121.5, dayStart = iEnd - 11, ridgeDrop = null, wn = null } = opt;
+    let wnLoad = 0, wnScour = 0;
     const sl = slope * D2R, n = az == null ? null : [Math.sin(sl) * Math.sin(az * D2R), Math.sin(sl) * Math.cos(az * D2R), Math.cos(sl)];
     let water = 0, rho = 100, ageH = 999, crust = false, moist = 0, windH = 0, wu = 0, wv = 0, softens = false, moved = 0, movedSp = 0, warmSeen = false;
     // cycles: melt-freezes the crust on top has been through; meltDH / crustDH: how much melt went into it (°C-hours above
@@ -148,6 +160,16 @@
         if (sp > ut) {
           const loose = water / Math.max(rho, 50) * 100, cm = Math.min(loose * 0.25, 1e-5 * (sp ** 3 - ut ** 3)); // cm of snow moved this hour
           moved += cm; movedSp += sp * cm; windH++; wu += w[0] * cm; wv += w[1] * cm; rho = Math.min(350, rho + 3 + cm * 4); // (drifted snow packs denser)
+          // WindNinja on this run: how exposed it is to a wind from this direction (its mean wind over the area's, for
+          // that direction). WindNinja's mass-conserving solve has no flow separation, so its speeds are the same with the
+          // wind reversed (the table repeats every 180°): it says how exposed a slope is, not whether it's lee or
+          // windward. So it scales the stripping on windward slopes (a run at 1.3x the area's wind as the rule assumes,
+          // half to 1.5 times that); lee loading stays with the facing-and-ridge rule.
+          if (wn) {
+            const n = wn.r.length, x = ((Math.atan2(w[0], w[1]) / D2R + 360) % 360) / 360 * n, k0 = Math.floor(x) % n, f = x - Math.floor(x);
+            const r = wn.r[k0] * (1 - f) + wn.r[(k0 + 1) % n] * f;
+            wnScour += cm * clamp(r / 1.3, 0.5, 1.5); wnLoad += cm;
+          }
         }
       }
       if (r > 0.3) moist = 6;                                                       // rain on it
@@ -159,7 +181,10 @@
     const windKmh = moved > 0 ? movedSp / moved : 0, exposure = exposureOf(z, ridgeDrop, windKmh), windFrom = moved > 0.05 ? (Math.atan2(wu, wv) / D2R + 360) % 360 : null;
     const facing = windFrom == null || az == null ? 90 : angDiff(az, windFrom); // <60 windward, >120 lee
     const lee = facing > 120 ? 1 : facing > 60 ? (facing - 60) / 60 * 0.6 : 0, windward = facing < 60 ? 1 : 0;
-    const loadIn = moved * exposure * lee / 2.54, scourIn = moved * scourOf(z, ridgeDrop) * windward / 2.54;
+    // (With WindNinja: the stripping scaled by the run's exposure, moved-weighted over the hours that blew - wnLoad is
+    // the moved total it was counted over.)
+    const wnK = wn && wnLoad > 0 ? wnScour / wnLoad : 1;
+    const loadIn = moved * exposure * lee / 2.54, scourIn = moved * scourOf(z, ridgeDrop) * windward * wnK / 2.54;
     const recentIn = Math.max(0, water / Math.max(rho, 50) * 100 / 2.54 - scourIn * 0.8);
     // unseenSoft: the snow under what we can see is older than the forecast reaches, and nothing we can see would have
     // crusted it (no rain, no thaw on this slope, no crust): it's likely still settled snow, not firm.
@@ -486,5 +511,5 @@
     return r;
   }
   // (levels returns a shared scratch array: read it before the next levels() call, never keep it.)
-  globalThis.SkiModel = { CLOUD, mbCover, slrAt, snowFrac, D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor, cloudAt, lightHour, lightDay, ageSnow, sunPos, windAt, exposureOf };
+  globalThis.SkiModel = { CLOUD, mbCover, slrAt, snowFrac, rhAt, wetBulb, D2R, clamp, angDiff, sunOf, scoreDay, gradeBand, grade, kuchera, tempAt, levels, snowType, loadFactor, cloudAt, lightHour, lightDay, ageSnow, sunPos, windAt, exposureOf };
 })();
