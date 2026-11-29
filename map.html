@@ -3669,7 +3669,9 @@ function qCeil(s) {
   const cc = Math.sqrt(coverFactor(s.cover)), lc = 0.82 + 0.18 * Math.min(1, Math.max(1.5 * (s.shadow ?? 1), tr));
   // ...and its approach: a skin track that's bare is walked in and walked back out (skis on the pack, both ways), so
   // a fully bare one caps the run at about half (Barometer Bowl, 25 Nov: 3.8 of 3.9 mi bare, the day's pick at 44).
-  const A = s.app, ac = A && A.km > 0 ? 1 - 0.5 * Math.min(1, A.bareKm / A.km) : 1;
+  // (a fully bare approach now caps it at about a quarter - was half: a hike in with skis on the pack when the season
+  // usually lets you skin from the trailhead is a poor day, the user on Snoqualmie, 28 Nov 2026)
+  const A = s.app, ac = A && A.km > 0 ? 1 - 0.75 * Math.min(1, A.bareKm / A.km) : 1;
   // ...and the ground for the day's snow (s.terr, runScoreRaw): too gentle for the new snow you sink into, and open
   // alpine ground on a storm day (wind, cloud, loading), at half strength. Without it the high, gentle snowfields won
   // most days on their snow alone (Muir Snowfield the pick on 5 of 12 days, 24 Nov 2026: 90% of it under the 25° the
@@ -3798,9 +3800,22 @@ if (!REPLAY && window.__TAURI__) fetch('http://lidar.localhost/heat/skintracks.j
   const draw = () => map.getSource('skin')?.setData({ type: 'FeatureCollection', features: feats });
   if (map.getSource('skin')) draw(); else map.once('load', draw);
 }).catch(() => {});
+// A run without a skin track (none traced for it): the way up estimated as the straight line from its parking to its
+// top, 30% longer for the zigzags, every ~100 m - so a walk-in still counts (Snoqualmie South Face scored 42 on a
+// bare approach, having none; the user: "it is a hike in, in a season we can usually start at the trailhead").
+const SYN_SKIN = new WeakMap();
+function synthSkin(r) {
+  if (SYN_SKIN.has(r)) return SYN_SKIN.get(r);
+  const a = r.acc != null ? ACC[r.acc] : null; let t = null;
+  if (a) {
+    const lat0 = a[1], lon0 = a[2], lat1 = r.pts[1], lon1 = r.pts[0], d = kmBetween(lat0, lon0, lat1, lon1);
+    if (d >= 0.3) { const n = Math.max(2, Math.ceil(d / 0.1)), pts = []; for (let k = 0; k <= n; k++) pts.push(lon0 + (lon1 - lon0) * k / n, lat0 + (lat1 - lat0) * k / n); t = { pts, km: d * 1.3, est: true }; }
+  }
+  SYN_SKIN.set(r, t); return t;
+}
 function approachOf(r) {
   skinRi ??= new Map(ROUTES.map((x, i) => [x, i]));
-  const t = SKIN.get(skinRi.get(r)); if (!t) return null;
+  const t = SKIN.get(skinRi.get(r)) ?? synthSkin(r); if (!t) return null;
   const a = APPROACH.get(t); if (a === 'pending') return null; if (a) return a;
   APPROACH.set(t, 'pending');
   const P = Array.from({ length: t.pts.length / 2 }, (_, k) => [t.pts[2 * k], t.pts[2 * k + 1]]), S = [P[0]], Ls = [0];
@@ -3808,7 +3823,10 @@ function approachOf(r) {
   // trees, 30" in brush, 36" on rock as a run - a skin track packed in needs three quarters of that, never under 14"
   // (18" in the trees, 22" brush, 27" rock: Baker 27 Nov 2026 skinned in fine from Heather Meadows on 13-20" where the
   // run's own depths called Barometer Bowl's approach 70% bare).
-  const needOfG = (g) => Math.max(14, 0.75 * (NEED_IN[g] ?? SKIABLE_IN)), Nd = [needOfG(t.gnd?.[0])];
+  // (and never over 20": a packed track over rock or brush skins on 20" of settled snow - Baker 28 Nov had its Artist
+  // Point tracks part bare at 19-22" over rock (27" asked) where NWAC's forecaster measured ~26" of dense snow and the
+  // user skinned in on it)
+  const needOfG = (g) => clamp(0.75 * (NEED_IN[g] ?? SKIABLE_IN), 14, 20), Nd = [needOfG(t.gnd?.[0])];
   for (let k = 1, acc = 0, k0 = 1; k < P.length; k++) {
     acc += kmBetween(P[k - 1][1], P[k - 1][0], P[k][1], P[k][0]);
     if (acc >= 0.25 || k === P.length - 1) {
@@ -3851,7 +3869,7 @@ function approachOn(r, iso) {
   });
   const out = approachSum(A, dep); A.days.set(key, out); return out;
 }
-const approachFactor = (r, iso = day) => { const A = approachOn(r, iso); return A && A.km > 0 ? 1 - 0.35 * Math.min(1, A.bareKm / A.km) : 1; };
+const approachFactor = (r, iso = day) => { const A = approachOn(r, iso); return A && A.km > 0 ? 1 - 0.6 * Math.min(1, A.bareKm / A.km) : 1; }; // (was 0.35: a walk-in is a poor day)
 // The day's hazard runs (hazardsOf) drawn dashed in red, whatever the runs are coloured by: cut into real 80 m dashes
 // with 60 m gaps (the map's own dash pattern crawls on the 3D terrain), their whole line hidden under them.
 let hzLast = new Set(), hzKey = '';

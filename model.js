@@ -230,7 +230,9 @@
     // top) - the skis ride the top few cm on a cushion, soft and fast, so a thin layer skis like a few inches more and its
     // own density matters less (NWAC's forecaster at Artist Point, 27 Nov 2026: "5cm of 4F moist new snow over 60cm of
     // 1F melt forms ... ski pen 5cm ... the dense, wet snow provided a nice cushion"; the user found it soft and fast).
-    const support = depth >= 2 && !ag.crust && (ag.warmSeen || ag.rho >= 250);
+    // (soft snow on top: today's or what's still loose from the days before - the day after kept its 2" soft under high
+    // cloud, Baker 28 Nov)
+    const support = fresh >= 3 && !ag.crust && (ag.warmSeen || ag.rho >= 250);
     const score = (1 - Math.exp(-(fresh + (support ? 10 : 0)) / 12)) * Math.max(clamp((slr - 4) / 7, 0.35, 1), support ? 0.75 : 0) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
       // (rain still on top: eased in from 1.5 mm, a third off by 4, three quarters by 8 - was a step at 1.5 mm: Ptarmigan
       // Bowl 27 Nov, 1.6 mm mixed into the last snow, skied soft and fast)
