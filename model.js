@@ -101,6 +101,11 @@
   // Scouring on windward slopes: strongest near the crest, any speed.
   const scourOf = (z, ridgeDrop) => { const ft = z / FT_M; return (ft < 4500 ? 0.35 : ft < 5500 ? 0.35 + 0.65 * (ft - 4500) / 1000 : 1) * (ridgeDrop == null ? 0.6 : clamp(1 - ridgeDrop / 400, 0.3, 1)); };
   const FT_M = 0.3048;
+  // Wet-bulb temperature (°C) from the air (°C) and relative humidity (%): Stull 2011. Without the humidity, the air.
+  const wetBulb = (T, rh) => {
+    if (rh == null) return T; const R = clamp(rh, 5, 100);
+    return T * Math.atan(0.151977 * Math.sqrt(R + 8.313659)) + Math.atan(T + R) - Math.atan(R - 1.676331) + 0.00391838 * R ** 1.5 * Math.atan(0.023101 * R) - 4.686035;
+  };
   function ageSnow(F, iEnd, z, opt = {}) {
     const { az = null, slope = 30, lat = 47.5, lon = -121.5, dayStart = iEnd - 11, ridgeDrop = null } = opt;
     const sl = slope * D2R, n = az == null ? null : [Math.sin(sl) * Math.sin(az * D2R), Math.sin(sl) * Math.cos(az * D2R), Math.cos(sl)];
@@ -108,13 +113,17 @@
     // cycles: melt-freezes the crust on top has been through; meltDH / crustDH: how much melt went into it (°C-hours above
     // freezing, rain 4 a mm: rain soaks deeper), for how thick it froze; buryCm: snow on the crust since; rainOn: mm of
     // rain into the top since the last 10 cm of snow, snowAfter: cm of snow since that rain.
-    let cycles = 0, meltDH = 0, crustDH = 0, buryCm = 0, rainOn = 0, snowAfter = 99;
+    let cycles = 0, meltDH = 0, crustDH = 0, buryCm = 0, rainOn = 0, snowAfter = 99, lastRain = -1;
     const short = iEnd - 120 < 0; // (the forecast doesn't reach 5 days back: older snow is there unseen)
     for (let i = Math.max(0, iEnd - 120); i <= Math.max(iEnd, dayStart + 15); i++) {
       if (F.P[i] === undefined) break;
       const L = levels(F, i); if (!L) continue;
       const P = F.P[i] ?? 0, T = tempAt(L, z), f = P > 0.05 ? snowFrac(F, i, L, z) : 0, s = P * f, r = P - s;
-      let heat = T; // warmth on the surface, °C-like: the air, plus the sun on this slope through the cloud
+      // warmth on the surface, °C-like: the air, plus the sun on this slope through the cloud. Above freezing the air
+      // counts at its wet-bulb temperature: in dry air the snow loses heat evaporating, so it stays frozen at a few
+      // degrees above (Baker, night of 28-29 Nov 2026: +3 to +4 °C at Heather Meadows and Pan Dome but 37-44% humidity,
+      // a wet bulb near −1 °C).
+      let heat = T > 0 ? Math.min(T, wetBulb(T, rhAt(F, i, z))) : T;
       // (A clear night: the snow radiates its heat to the sky and freezes below the air's temperature, up to ~6 °C under
       // a clear sky - so it refreezes at +2 to +4 °C air.)
       const sp = n ? sunPos(F.time[i], lat, lon) : sunFixed(F.time[i]);
@@ -129,7 +138,7 @@
         if ((snowAfter += cm) >= 10) rainOn = 0; // (10 cm on it: the rained-on snow is below what you ski)
       } else ageH++;
       // Rain soaks into the snow: the same depth, heavier (5 mm into 10 cm of 14:1 snow takes it from ~70 to ~105 kg/m³).
-      if (r > 0.05) { if (water > 0) { rho = Math.min(550, rho * (water + r) / water); water += r; } rainOn += r; snowAfter = 0; }
+      if (r > 0.05) { if (water > 0) { rho = Math.min(550, rho * (water + r) / water); water += r; } rainOn += r; snowAfter = 0; lastRain = i; }
       if (r > 0.3 || heat > 0.5) warmSeen = true; // (rain or a thaw anywhere in what we can see: whatever was there before may have crusted)
       if (water <= 0) continue;
       rho += (350 - rho) * 0.006 * Math.exp(0.12 * Math.min(T, 0));               // settling
@@ -158,7 +167,7 @@
     // Breakable: a thin crust (under ~12 °C-hours of melt went into it: an overcast +2 °C afternoon, not a sunny day or
     // real rain) over 2"+ of softer snow that won't hold you when it breaks.
     const breakable = crust && crustDH < 12 && recentIn >= 2;
-    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, driftKmh: windKmh, exposure, facing, loadIn, scourIn, softens, unseenSoft, warmSeen, cycles, crustDH, breakable, rainOn, snowAfterCm: rainOn > 0 ? snowAfter : 99 };
+    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, driftKmh: windKmh, exposure, facing, loadIn, scourIn, softens, unseenSoft, warmSeen, cycles, crustDH, breakable, rainOn, snowAfterCm: rainOn > 0 ? snowAfter : 99, rainAgeH: lastRain >= 0 ? iEnd - lastRain : 999 };
   }
 
   // One location, one elevation band (lo–hi, m), one day (i0: that day's midnight in the hourly series).
@@ -293,7 +302,8 @@
     // Rain into the top of the snow with under 10 cm of snow on it since - whatever fell before it, powder included:
     // a crust once it refreezes, a few inches on a rain crust, or soaked (3 mm+) / dampened while it's still wet.
     if (st && st.rainOn >= 1 && st.snowAfterCm < 10) {
-      if (st.snowAfterCm >= 2.5) return { key: 'crust', label: `${Math.round(st.snowAfterCm / 2.54)}" ON RAIN CRUST` };
+      // (a rain crust from an earlier storm - the rain over a day before - is the old crust under that storm's snow)
+      if (st.snowAfterCm >= 2.5) return { key: 'crust', label: `${Math.round(st.snowAfterCm / 2.54)}" ON ${(st.rainAgeH ?? 0) > 24 ? 'OLD' : 'RAIN'} CRUST` };
       if (st.crust) return crustType(st, b);
       return st.rainOn >= 3 ? { key: 'rain', label: 'RAIN-SOAKED' } : { key: 'heavy', label: 'RAIN-DAMPENED' };
     }
