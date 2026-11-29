@@ -226,13 +226,20 @@
     // thing we care about is the snow we interact with", 4-7" of light snow on a buried crust skiing in the 70s): half
     // marks by ~3" of it, ~80% by 7" (was ~9" for half); 11:1 or lighter full, 8:1 about half (was 12:1 and 9:1).
     // (On steep runs a thin layer over a crust skis as the crust: the run's own steepness counts it, runScoreRaw.)
-    const score = (1 - Math.exp(-fresh / 12)) * clamp((slr - 4) / 7, 0.35, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
-      * (rainTop > 4 ? 0.25 : rainTop > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1)
+    // A supportive base: new snow on older snow that has been rained into or thawed and settled dense (not a crust on
+    // top) - the skis ride the top few cm on a cushion, soft and fast, so a thin layer skis like a few inches more and its
+    // own density matters less (NWAC's forecaster at Artist Point, 27 Nov 2026: "5cm of 4F moist new snow over 60cm of
+    // 1F melt forms ... ski pen 5cm ... the dense, wet snow provided a nice cushion"; the user found it soft and fast).
+    const support = depth >= 2 && !ag.crust && (ag.warmSeen || ag.rho >= 250);
+    const score = (1 - Math.exp(-(fresh + (support ? 10 : 0)) / 12)) * Math.max(clamp((slr - 4) / 7, 0.35, 1), support ? 0.75 : 0) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
+      // (rain still on top: eased in from 1.5 mm, a third off by 4, three quarters by 8 - was a step at 1.5 mm: Ptarmigan
+      // Bowl 27 Nov, 1.6 mm mixed into the last snow, skied soft and fast)
+      * (1 - 0.35 * sstep(1.5, 4, rainTop) - 0.4 * sstep(4, 8, rainTop)) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1)
       * (daySnowLine > mid && cloud < 50 ? 1 - 0.08 - 0.17 * sunS : 1); // above freezing and clear: warms the snow, more so with a high sun
     // Confidence: NBM's chance of precipitation while it snowed (when the snow is enough to matter).
     const pGood = score >= 0.45 && (depth >= 10 || stormCm >= 15) ? (popN ? popW / popN / 100 : 0.5) : 0;
     return {
-      score, depthIn: depth / 2.54, stormIn: stormCm / 2.54, slr: Math.round(slr), dens: Math.round(100 / slr), rsu, rain, rainTop, pGood,
+      score, depthIn: depth / 2.54, stormIn: stormCm / 2.54, slr: Math.round(slr), dens: Math.round(100 / slr), rsu, rain, rainTop, support, pGood,
       windFrom: (Math.atan2(wu, wv) / D2R + 360) % 360, // averaged as "from" vectors, so this is where it blew from
       windKmh, cloud, dayP, daySnowLine, anyWind: Math.hypot(wu, wv) > 0.05,
       aged: ag, // the surface layer, aged (flat: no sun)
@@ -248,7 +255,9 @@
       const az = s * 45; let m = 1;
       // (Lee slopes hold the better snow, but on a loading day - new or storm snow being blown in - that snow is the
       // slab building: no bonus then.)
-      if (b.anyWind && b.windKmh >= 20) { const d = angDiff(az, b.windFrom), loading = (b.depthIn ?? 0) >= 6 || (b.stormIn ?? 0) >= 12; m *= d < 50 ? 0.55 : d > 120 && !loading ? 1.15 : 1; }
+      // (windward: wind-stripped and packed in from ~25 km/h, 45% off by 50 - was 45% off from 20 km/h: Ptarmigan Bowl,
+      // facing a 36 km/h SW wind on 27 Nov, skied soft and fast)
+      if (b.anyWind && b.windKmh >= 20) { const d = angDiff(az, b.windFrom), loading = (b.depthIn ?? 0) >= 6 || (b.stormIn ?? 0) >= 12; m *= d < 50 ? 1 - 0.45 * sstep(25, 50, b.windKmh) : d > 120 && !loading ? 1.15 : 1; }
       if (b.cloud < 50) { const d = angDiff(az, 180), k = b.sunS ?? 1; m *= d < 60 ? 1 - 0.35 * k : d > 120 ? 1 + 0.1 * k : 1; }
       if ((b.rainTop ?? b.rain) > 3) m *= 0.5; // (rain still on top: buried rain is a crust under the new snow)
       q.push(clamp(b.score * m, 0, 1));

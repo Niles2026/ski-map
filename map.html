@@ -3426,6 +3426,9 @@ function runScoreRaw(r, iso) {
   const rated = danger != null;
   const s = { q: gradeAt(W, ft, r.aspect), n24, nst, danger, off, lat, lon, zmid, slope: r.slope }; s.snow = s.q; // (snow: the snow grade alone)
   const dgu = danger;
+  // The surface on this run's aspect, aged (the snow you ski: how much is soft on top, and whether a crust is under it).
+  const pv0 = W.length ? W.reduce((a, b) => (b[1] > a[1] ? b : a))[0] : -1, F0 = FORCING[pv0], i00 = F0 ? F0.time.indexOf(`${iso}T00:00`) : -1;
+  const st0 = i00 >= 0 ? SkiModel.ageSnow(F0, i00 + 11, zmid, { az: r.aspect, slope: r.slope, lat, lon, dayStart: i00, ridgeDrop: r.ridge }) : null;
   // A slope facing into a wind of 20 km/h+ has its snow graded down by 45% (stripped, packed: gradeBand). Among
   // trees the wind near the ground is slowed and the new snow mostly stays: a fully treed run gets most of that back
   // (it loses ~12%), in proportion to its tree cover. (The day's wind at the run's height, WINDU/WINDV, toward.)
@@ -3447,7 +3450,10 @@ function runScoreRaw(r, iso) {
   // (the depth you sink into: the day's new snow and a quarter of the older storm snow - settled, and often rained on and
   // crusted: was half, which had Baker's 45" storm on 27 Nov ask 26°+ of Coleman Pinnacle under 5-7" of new, where it
   // skied as "nice light pow" on its 17-27°)
-  const tr = r.trees ?? 0, depth = n24 + 0.25 * Math.max(0, nst - n24), loading = n24 >= 6 || nst >= 12;
+  // ...and now only the soft snow on top: the day's new or the loose layer the surface has, whichever is more - the
+  // older storm snow under it is the base (the user: only the snow you interact with; Ptarmigan Bowl, 18°, under 2-3"
+  // of new on 27 Nov skied "soft and fast" where a quarter of the 35" storm called it bogged and cut it 40%).
+  const tr = r.trees ?? 0, depth = Math.max(n24, st0?.recentIn ?? n24), loading = n24 >= 6 || nst >= 12;
   if (r.sa) {
     const lo = Math.min(31, 20 + Math.max(0, depth - 6) / 3), dg = dgu ?? 0;
     const hi = !rated || (dg <= 1 && !loading) ? 90 : [35, 40, 35, 31, 27, 22][dg] - (loading ? 2 : 0); // (unrated: no top)
@@ -3473,8 +3479,8 @@ function runScoreRaw(r, iso) {
   // as the crust on steep ground, where your edges reach it (the user, Baker 27 Nov 2026: "steep runs with dust on crust
   // should not perform well, but moderately sloped runs should"). The soft snow it takes: ~3" at 30°, 7" at 35°,
   // 11" at 40°, 15" at 45° (the run's steepest ~150 m); short of it, up to 60% off, in full from ~38°.
-  if (i0 >= 0) {
-    const st = SkiModel.ageSnow(F, i0 + 11, zmid, { az: r.aspect, slope: r.slope, lat, lon, dayStart: i0, ridgeDrop: r.ridge });
+  if (st0) {
+    const st = st0;
     const steep = r.steep ?? r.slope, crustBelow = !st.crust && ((st.rainOn ?? 0) >= 1 || (st.cycles ?? 0) > 0 || st.warmSeen === true);
     if (crustBelow && steep > 28) { const need = 3 + Math.max(0, steep - 30) * 0.8, soft = st.recentIn ?? 0; s.q *= 1 - 0.6 * clamp((need - soft) / need, 0, 1) * sstep(28, 38, steep); s.dustCrust = soft < need; }
   }
