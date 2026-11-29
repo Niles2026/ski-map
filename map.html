@@ -3469,6 +3469,15 @@ function runScoreRaw(r, iso) {
   const asp = { az: r.aspect, slope: r.slope }, Lm = i0 >= 0 ? lightDay(F, i0, zmid, { ...asp, hz: r.hz, noDeck: true }) : null, Lt = i0 >= 0 ? lightDay(F, i0, r.zt, { ...asp, noDeck: true }) : null; // (its skyline, horizon.mjs, at the middle: the top is clear of it; noDeck: only the means are read here, so lightDay skips the deck scan)
   if (Lm) { inC = Lm.inCloud; shd = Lm.shadow; } if (Lt) { inT = Lt.inCloud; shT = Lt.shadow; }
   const vk = Math.min(Lm?.visKm ?? 20, Lt?.visKm ?? 20);
+  // Dust on crust: a thin soft layer over a crust (rained on, or melted and refrozen) skis well on moderate ground but
+  // as the crust on steep ground, where your edges reach it (the user, Baker 27 Nov 2026: "steep runs with dust on crust
+  // should not perform well, but moderately sloped runs should"). The soft snow it takes: ~3" at 30°, 7" at 35°,
+  // 11" at 40°, 15" at 45° (the run's steepest ~150 m); short of it, up to 60% off, in full from ~38°.
+  if (i0 >= 0) {
+    const st = SkiModel.ageSnow(F, i0 + 11, zmid, { az: r.aspect, slope: r.slope, lat, lon, dayStart: i0, ridgeDrop: r.ridge });
+    const steep = r.steep ?? r.slope, crustBelow = !st.crust && ((st.rainOn ?? 0) >= 1 || (st.cycles ?? 0) > 0 || st.warmSeen === true);
+    if (crustBelow && steep > 28) { const need = 3 + Math.max(0, steep - 30) * 0.8, soft = st.recentIn ?? 0; s.q *= 1 - 0.6 * clamp((need - soft) / need, 0, 1) * sstep(28, 38, steep); s.dustCrust = soft < need; }
+  }
   const poor = Math.max(inC, inT, clamp((1.5 - vk) / 1.2, 0, 1)) * (1 - 0.75 * tr), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
   s.q *= (0.8 + 0.2 * Math.max(Math.min(shd, shT), 0.7 * tr)) * (1 - poor * (0.4 + 0.55 * steep));
   // On a storm day, open alpine ground (out of the trees, from ~5,500 ft; in full by ~8,000) is wind, cloud and

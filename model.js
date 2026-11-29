@@ -158,7 +158,7 @@
     // Breakable: a thin crust (under ~12 °C-hours of melt went into it: an overcast +2 °C afternoon, not a sunny day or
     // real rain) over 2"+ of softer snow that won't hold you when it breaks.
     const breakable = crust && crustDH < 12 && recentIn >= 2;
-    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, driftKmh: windKmh, exposure, facing, loadIn, scourIn, softens, unseenSoft, cycles, crustDH, breakable, rainOn, snowAfterCm: rainOn > 0 ? snowAfter : 99 };
+    return { az, recentIn, rho, ageH, crust, moist: moist > 0, windH, windFrom, movedIn: moved / 2.54, driftKmh: windKmh, exposure, facing, loadIn, scourIn, softens, unseenSoft, warmSeen, cycles, crustDH, breakable, rainOn, snowAfterCm: rainOn > 0 ? snowAfter : 99 };
   }
 
   // One location, one elevation band (lo–hi, m), one day (i0: that day's midnight in the hourly series).
@@ -222,7 +222,11 @@
     const older = Math.max(0, ag.recentIn * 2.54 - depth);
     // (Older snow we can't see, cold since: counted as ~12 cm of settled snow, ~200 kg/m³.)
     const fresh = depth + 0.7 * older * clamp((260 - ag.rho) / 150, 0.1, 1) * (ag.crust ? 0.25 : 1) + (ag.unseenSoft ? 0.7 * 12 * 0.4 : 0);
-    const score = (1 - Math.exp(-fresh / 22)) * clamp((slr - 5) / 7, 0.3, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
+    // Graded on the snow you ski - the soft layer on top - not what's under it (the user, Baker 27 Nov 2026: "the only
+    // thing we care about is the snow we interact with", 4-7" of light snow on a buried crust skiing in the 70s): half
+    // marks by ~3" of it, ~80% by 7" (was ~9" for half); 11:1 or lighter full, 8:1 about half (was 12:1 and 9:1).
+    // (On steep runs a thin layer over a crust skis as the crust: the run's own steepness counts it, runScoreRaw.)
+    const score = (1 - Math.exp(-fresh / 12)) * clamp((slr - 4) / 7, 0.35, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
       * (rainTop > 4 ? 0.25 : rainTop > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1)
       * (daySnowLine > mid && cloud < 50 ? 1 - 0.08 - 0.17 * sunS : 1); // above freezing and clear: warms the snow, more so with a high sun
     // Confidence: NBM's chance of precipitation while it snowed (when the snow is enough to matter).
@@ -412,7 +416,19 @@
     // Terrain shading: o.hz, the skyline's height (degrees) in 24 directions from north (horizon.mjs): the sun behind a
     // ridge leaves the slope in shade.
     if (o?.hz?.length === 24) { const a = ((spos.az % 360) + 360) % 360 / 15, k0 = Math.floor(a) % 24, fr = a - Math.floor(a), hh = o.hz[k0] * (1 - fr) + o.hz[(k0 + 1) % 24] * fr; onSlope *= sstep(hh - 0.5, hh + 1.5, sa); }
-    const shadow = sunUp * onSlope * (1 - inC) * (1 - above) * (1 - lowDim) * (1 - 0.3 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a shadow (was 0.45: Baker 27 Nov)
+    const direct = sunUp * onSlope * (1 - inC) * (1 - above) * (1 - lowDim) * (1 - 0.3 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a shadow (was 0.45: Baker 27 Nov)
+    // A shaded face still reads well when it sees open sky toward the sun's side: the bright sky there and the sunlit
+    // slopes and cloud light it from one side, so the snow keeps its texture. Boxed in on that side (a wall to the south
+    // and a ridge to the west), only the dull even sky overhead lights it: flat. (Baker 27 Nov 2026: Corner Pocket -
+    // skyline 22-26° south and 15-18° west and northwest - flat; Heli Run, Barometer, Safety Line, walled only to the
+    // south, fine. They were all "flat" here before.) open: how open that skyline is (a direction under ~5° fully, over
+    // ~20° not at all); unknown skyline: half.
+    let open = 0.5;
+    // (the sky from the sun's bearing round through the west to the north: the afternoon's bright sky and the sunlit
+    // slopes across the valley - Corner Pocket's ridge at 15-18° there, against 0-10° above the runs that read well)
+    if (o?.hz?.length === 24) { let s = 0, n = 0; for (let k = 0; k < 24; k++) { const d = ((k * 15 - spos.az) % 360 + 360) % 360; if (d > 150) continue; s += 1 - sstep(5, 20, o.hz[k]); n++; } open = n ? s / n : 0.5; }
+    const sky = sunUp * sstep(-2, 6, sa) * (1 - onSlope) * (1 - inC) * (1 - above) * (1 - lowDim) * (P > 0.3 ? 0.35 : 1) * Math.min(1, 1.6 * open) * SKY_DEF;
+    const shadow = Math.max(direct, sky);
     // In cloud: ~1 km, more toward its edge (Stampede Pass last winter mostly reported ½–3 mi inside the deck; the
     // whiteouts come from heavy snowfall and the model's own visibility, below).
     let vis = inC > 0.15 ? 1 + 2 * (1 - inC) ** 2 : 30;
@@ -423,16 +439,17 @@
     const dg = z - (F.elevation ?? 0);
     if (F.vis?.[i] != null && (Math.abs(dg) < 400 || (dg < 0 && inC > 0.15)) && (inC > 0.15 || P <= 0.1)) vis = Math.min(vis, F.vis[i] / 1000);
     if (wsp >= 40 && wf > -0.2) { let p24 = 0; for (let k = Math.max(0, i - 24); k <= i; k++) p24 += F.P?.[k] ?? 0; if (p24 >= 2) { const bs = clamp(5 * Math.exp(-(wsp - 50) / 17), 0.5, 15), exp = clamp(wf + 0.3, 0, 1); vis = Math.min(vis, bs + (30 - bs) * (1 - exp)); } } // blowing snow
-    return { inCloud: inC, shadow, visKm: vis };
+    return { inCloud: inC, shadow, visKm: vis, shade: sky > direct };
   }
+  const SKY_DEF = 0.75; // (how good the best-lit shade reads, against the sun's own shadows: 1)
   // The ski day (9 am–3 pm) at height z: means of the hours, the deck's base and top, and a plain verdict.
   // o.noDeck: only the means are wanted (runScore), so the deck scan - up to 48 cloudAt calls an hour, most of the cost -
   // is skipped. Such a result has base/top null, below false and a label that may be wrong: never show or keep it.
   function lightDay(F, i0, z, o = null) {
-    let n = 0, inC = 0, sh = 0, lv = 0; const bases = [], tops = [];
+    let n = 0, inC = 0, sh = 0, lv = 0, shade = 0; const bases = [], tops = [];
     for (let i = i0 + 9; i <= i0 + 15; i++) {
       const L = lightHour(F, i, z, 1, o); if (!L) continue;
-      n++; inC += L.inCloud; sh += L.shadow; lv += Math.log(L.visKm);
+      n++; inC += L.inCloud; sh += L.shadow; lv += Math.log(L.visKm); if (L.shade) shade++;
       if (o?.noDeck) continue;
       let base = null, top = null; for (let h = 300; h <= 5000; h += 100) { const c = cloudAt(F, i, h) ?? 0; if (c > 0.4) { base ??= h; top = h; } else if (base != null) break; }
       if (base != null) { bases.push(base); tops.push(top); }
@@ -441,8 +458,9 @@
     const med = (a) => (a.length >= Math.ceil(n / 2) ? a.sort((x, y) => x - y)[a.length >> 1] : null);
     const r = { inCloud: inC / n, shadow: sh / n, visKm: Math.exp(lv / n), base: med(bases), top: med(tops) };
     r.below = r.top != null && z > r.top + 50; // above the deck: a sea of clouds below
-    r.label = r.visKm < 0.3 ? 'WHITEOUT' : r.visKm < 1.5 ? 'POOR VISIBILITY' : r.shadow >= 0.55 ? (r.below ? 'ABOVE THE CLOUDS' : 'SHADOWS, GOOD DEFINITION')
-      : r.shadow >= 0.25 ? 'SOME SUN, SOME FLAT LIGHT' : 'FLAT LIGHT';
+    r.shade = shade > n / 2; // (lit mostly by the open sky, in shade)
+    r.label = r.visKm < 0.3 ? 'WHITEOUT' : r.visKm < 1.5 ? 'POOR VISIBILITY' : r.shadow >= 0.55 ? (r.below ? 'ABOVE THE CLOUDS' : r.shade ? 'SHADE, GOOD DEFINITION' : 'SHADOWS, GOOD DEFINITION')
+      : r.shadow >= 0.25 ? (r.shade ? 'SHADE, SOME DEFINITION' : 'SOME SUN, SOME FLAT LIGHT') : 'FLAT LIGHT';
     r.q = r.visKm < 0.3 ? 0 : r.visKm < 1.5 ? 1 : r.shadow >= 0.55 ? 3 : r.shadow >= 0.25 ? 2 : 1.5; // 0 worst … 3 best
     return r;
   }
