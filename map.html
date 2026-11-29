@@ -3484,7 +3484,7 @@ function runScoreRaw(r, iso) {
     const steep = r.steep ?? r.slope, crustBelow = !st.crust && ((st.rainOn ?? 0) >= 1 || (st.cycles ?? 0) > 0 || st.warmSeen === true);
     if (crustBelow && steep > 28) { const need = 3 + Math.max(0, steep - 30) * 0.8, soft = st.recentIn ?? 0; s.q *= 1 - 0.6 * clamp((need - soft) / need, 0, 1) * sstep(28, 38, steep); s.dustCrust = soft < need; }
   }
-  const poor = Math.max(inC, inT, clamp((1.5 - vk) / 1.2, 0, 1)) * (1 - 0.75 * tr), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
+  const poor = Math.max(inC, inT, clamp((1.0 - vk) / 0.7, 0, 1)) * (1 - 0.75 * tr), steep = r.glacier ? 1 : clamp((r.slope - 20) / 15, 0, 1);
   s.q *= (0.8 + 0.2 * Math.max(Math.min(shd, shT), 0.7 * tr)) * (1 - poor * (0.4 + 0.55 * steep));
   // On a storm day, open alpine ground (out of the trees, from ~5,500 ft; in full by ~8,000) is wind, cloud and
   // loading at once: up to half off, more the more new snow. How much of that the day still has goes by its own
@@ -3661,7 +3661,9 @@ function calQ(q) {
 // matters a quarter as much). So firm old snow in poor visibility is POOR (~50), and a GOOD needs good snow you can see.
 function qCeil(s) {
   const snow = clamp(s.snow ?? 1, 0, 1), vk = s.visKm ?? 20, tr = s.trees ?? 0;
-  const sc = 0.4 + 0.6 * Math.pow(snow, 0.6), vc = 1 - 0.3 * (1 - sstep(0.8, 5, vk)) * (1 - 0.75 * tr);
+  // (visibility: a kilometre is plenty to ski; the cut comes in under ~1 km, in full at 300 m and less - was in full
+  // under 0.8 km and still 20% at 1.5: Baker 27 Nov, 1.2-2 km modelled in light showers, "visibility was never an issue")
+  const sc = 0.4 + 0.6 * Math.pow(snow, 0.6), vc = 1 - 0.3 * (1 - sstep(0.3, 1.0, vk)) * (1 - 0.75 * tr);
   // ...and by how much of it has snow on it (coverFactor's cut, eased: 43% covered caps it near 57) and the light
   // (flat light all day takes 18% off; your shadow two thirds of the day, or the trees' contrast, none).
   const cc = Math.sqrt(coverFactor(s.cover)), lc = 0.82 + 0.18 * Math.min(1, Math.max(1.5 * (s.shadow ?? 1), tr));

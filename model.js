@@ -468,9 +468,9 @@
     const r = { inCloud: inC / n, shadow: sh / n, visKm: Math.exp(lv / n), base: med(bases), top: med(tops) };
     r.below = r.top != null && z > r.top + 50; // above the deck: a sea of clouds below
     r.shade = shade > n / 2; // (lit mostly by the open sky, in shade)
-    r.label = r.visKm < 0.3 ? 'WHITEOUT' : r.visKm < 1.5 ? 'POOR VISIBILITY' : r.shadow >= 0.55 ? (r.below ? 'ABOVE THE CLOUDS' : r.shade ? 'SHADE, GOOD DEFINITION' : 'SHADOWS, GOOD DEFINITION')
+    r.label = r.visKm < 0.3 ? 'WHITEOUT' : r.visKm < 0.8 ? 'POOR VISIBILITY' // (was 1.5 km: a kilometre or more skis fine - Baker 27 Nov) : r.shadow >= 0.55 ? (r.below ? 'ABOVE THE CLOUDS' : r.shade ? 'SHADE, GOOD DEFINITION' : 'SHADOWS, GOOD DEFINITION')
       : r.shadow >= 0.25 ? (r.shade ? 'SHADE, SOME DEFINITION' : 'SOME SUN, SOME FLAT LIGHT') : 'FLAT LIGHT';
-    r.q = r.visKm < 0.3 ? 0 : r.visKm < 1.5 ? 1 : r.shadow >= 0.55 ? 3 : r.shadow >= 0.25 ? 2 : 1.5; // 0 worst … 3 best
+    r.q = r.visKm < 0.3 ? 0 : r.visKm < 0.8 ? 1 : r.shadow >= 0.55 ? 3 : r.shadow >= 0.25 ? 2 : 1.5; // 0 worst … 3 best
     return r;
   }
   // (levels returns a shared scratch array: read it before the next levels() call, never keep it.)
