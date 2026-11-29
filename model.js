@@ -198,6 +198,14 @@
     for (let i = i0 + 9; i < i0 + 15; i++) { const c = F.cloud[i]; if (c != null) { cloud += c; cn++; } dayP += F.P[i] ?? 0; dayFl = Math.max(dayFl, F.fl[i] ?? -1e9); }
     cloud = cn ? cloud / cn : 60;
     const windKmh = water > 0 ? ws / water : 0, daySnowLine = dayFl - 300;
+    // Rain still on top: what fell after the last 5 cm (2") of snow - rain since buried under that much snow is a crust
+    // under the new snow, not wet snow you ski on (Baker 27 Nov 2026: rain then 4-7" of snow skied as "nice light pow",
+    // the crust felt only in the steep chutes; the whole day's rain had cut the grade by a third).
+    let rainTop = 0;
+    for (let i = i0 + 13, cm = 0; i >= i0 - 10 && cm < 5; i--) {
+      const P = F.P[i]; if (P == null || P <= 0.05) continue;
+      const L = levels(F, i), f = snowFrac(F, i, L, mid); rainTop += P * (1 - f); if (L) cm += P * f * slrAt(F, i, L, mid) / 10;
+    }
     // Storm total: fresh snow back to the last full dry day (24 h without precipitation), at most 5 days. No settlement.
     let stormCm = 0;
     for (let i = i0 + 13, dry = 0; i >= Math.max(0, i0 + 13 - 120) && dry < 24; i--) {
@@ -215,12 +223,12 @@
     // (Older snow we can't see, cold since: counted as ~12 cm of settled snow, ~200 kg/m³.)
     const fresh = depth + 0.7 * older * clamp((260 - ag.rho) / 150, 0.1, 1) * (ag.crust ? 0.25 : 1) + (ag.unseenSoft ? 0.7 * 12 * 0.4 : 0);
     const score = (1 - Math.exp(-fresh / 22)) * clamp((slr - 5) / 7, 0.3, 1) * (rsu < -1.5 ? 1.08 : rsu > 1.5 ? 0.85 : 1)
-      * (rain > 4 ? 0.25 : rain > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1)
+      * (rainTop > 4 ? 0.25 : rainTop > 1.5 ? 0.65 : 1) * (windKmh > 50 ? 0.7 : windKmh > 35 ? 0.85 : 1)
       * (daySnowLine > mid && cloud < 50 ? 1 - 0.08 - 0.17 * sunS : 1); // above freezing and clear: warms the snow, more so with a high sun
     // Confidence: NBM's chance of precipitation while it snowed (when the snow is enough to matter).
     const pGood = score >= 0.45 && (depth >= 10 || stormCm >= 15) ? (popN ? popW / popN / 100 : 0.5) : 0;
     return {
-      score, depthIn: depth / 2.54, stormIn: stormCm / 2.54, slr: Math.round(slr), dens: Math.round(100 / slr), rsu, rain, pGood,
+      score, depthIn: depth / 2.54, stormIn: stormCm / 2.54, slr: Math.round(slr), dens: Math.round(100 / slr), rsu, rain, rainTop, pGood,
       windFrom: (Math.atan2(wu, wv) / D2R + 360) % 360, // averaged as "from" vectors, so this is where it blew from
       windKmh, cloud, dayP, daySnowLine, anyWind: Math.hypot(wu, wv) > 0.05,
       aged: ag, // the surface layer, aged (flat: no sun)
@@ -238,7 +246,7 @@
       // slab building: no bonus then.)
       if (b.anyWind && b.windKmh >= 20) { const d = angDiff(az, b.windFrom), loading = (b.depthIn ?? 0) >= 6 || (b.stormIn ?? 0) >= 12; m *= d < 50 ? 0.55 : d > 120 && !loading ? 1.15 : 1; }
       if (b.cloud < 50) { const d = angDiff(az, 180), k = b.sunS ?? 1; m *= d < 60 ? 1 - 0.35 * k : d > 120 ? 1 + 0.1 * k : 1; }
-      if (b.rain > 3) m *= 0.5;
+      if ((b.rainTop ?? b.rain) > 3) m *= 0.5; // (rain still on top: buried rain is a crust under the new snow)
       q.push(clamp(b.score * m, 0, 1));
     }
     return q;
@@ -389,7 +397,10 @@
       if (w) { wsp = Math.hypot(w[0], w[1]); const from = (Math.atan2(w[0], w[1]) / D2R + 360) % 360; wf = Math.cos(angDiff(o.az, from) * D2R) * clamp(wsp / 40, 0, 1) * clamp((o.slope ?? 25) / 30, 0.3, 1); zc = z + 250 * wf; }
     }
     const inC = cloudAt(F, i, zc); if (inC == null) return null;
-    let above = 0; for (let h = zc + 150; h <= 5500; h += 250) above = Math.max(above, cloudAt(F, i, h) ?? 0);
+    // (cloud above you: a deck up at 3.5-5 km - cirrostratus, thin ice cloud - takes only part of the sun, down to 30%
+    // of a low deck's cut by 5 km: Baker 27 Nov 2026 had "wispy high clouds" and good light on most runs where a deck
+    // modelled at ~16,000 ft called them flat all day)
+    let above = 0; for (let h = zc + 150; h <= 5500; h += 250) above = Math.max(above, (cloudAt(F, i, h) ?? 0) * (1 - 0.7 * sstep(3500, 5000, h)));
     const P = F.P?.[i] ?? 0, hi = (F.ch?.[i] ?? 0) / 100;
     // The model's low cloud over you dims the sun along its slanted path: the lower the sun (winter), the longer the
     // way through the layer (1 / sin of its height). Tested on 284 webcam noons (Aug–Nov 2026, sun 22–54° up): sun vs
@@ -401,7 +412,7 @@
     // Terrain shading: o.hz, the skyline's height (degrees) in 24 directions from north (horizon.mjs): the sun behind a
     // ridge leaves the slope in shade.
     if (o?.hz?.length === 24) { const a = ((spos.az % 360) + 360) % 360 / 15, k0 = Math.floor(a) % 24, fr = a - Math.floor(a), hh = o.hz[k0] * (1 - fr) + o.hz[(k0 + 1) % 24] * fr; onSlope *= sstep(hh - 0.5, hh + 1.5, sa); }
-    const shadow = sunUp * onSlope * (1 - inC) * (1 - above) * (1 - lowDim) * (1 - 0.45 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a faint shadow
+    const shadow = sunUp * onSlope * (1 - inC) * (1 - above) * (1 - lowDim) * (1 - 0.3 * hi) * (P > 0.3 ? 0.35 : 1); // thin cirrus still casts a shadow (was 0.45: Baker 27 Nov)
     // In cloud: ~1 km, more toward its edge (Stampede Pass last winter mostly reported ½–3 mi inside the deck; the
     // whiteouts come from heavy snowfall and the model's own visibility, below).
     let vis = inC > 0.15 ? 1 + 2 * (1 - inC) ** 2 : 30;

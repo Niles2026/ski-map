@@ -3444,7 +3444,10 @@ function runScoreRaw(r, iso) {
   //  - its top falls with the avalanche danger, 2° more on a loading day; the run's steepest ~150 m is what counts.
   //    Over the top costs more the higher the danger. (Low danger and nothing loading: no top.)
   //  - when the bottom meets the top (too deep for what's safe), the run loses 40% more.
-  const tr = r.trees ?? 0, depth = n24 + 0.5 * Math.max(0, nst - n24), loading = n24 >= 6 || nst >= 12;
+  // (the depth you sink into: the day's new snow and a quarter of the older storm snow - settled, and often rained on and
+  // crusted: was half, which had Baker's 45" storm on 27 Nov ask 26°+ of Coleman Pinnacle under 5-7" of new, where it
+  // skied as "nice light pow" on its 17-27°)
+  const tr = r.trees ?? 0, depth = n24 + 0.25 * Math.max(0, nst - n24), loading = n24 >= 6 || nst >= 12;
   if (r.sa) {
     const lo = Math.min(31, 20 + Math.max(0, depth - 6) / 3), dg = dgu ?? 0;
     const hi = !rated || (dg <= 1 && !loading) ? 90 : [35, 40, 35, 31, 27, 22][dg] - (loading ? 2 : 0); // (unrated: no top)
@@ -3785,8 +3788,10 @@ function approachOf(r) {
   APPROACH.set(t, 'pending');
   const P = Array.from({ length: t.pts.length / 2 }, (_, k) => [t.pts[2 * k], t.pts[2 * k + 1]]), S = [P[0]], Ls = [0];
   // The depth each stretch needs, by the ground under most of it (the track's gnd, tools/skintracks.mjs): 24" in the
-  // trees, 30" in brush, 36" on rock, and never under 20" (skinned up and skied back out).
-  const needOfG = (g) => Math.max(SKIABLE_IN, NEED_IN[g] ?? SKIABLE_IN), Nd = [needOfG(t.gnd?.[0])];
+  // trees, 30" in brush, 36" on rock as a run - a skin track packed in needs three quarters of that, never under 14"
+  // (18" in the trees, 22" brush, 27" rock: Baker 27 Nov 2026 skinned in fine from Heather Meadows on 13-20" where the
+  // run's own depths called Barometer Bowl's approach 70% bare).
+  const needOfG = (g) => Math.max(14, 0.75 * (NEED_IN[g] ?? SKIABLE_IN)), Nd = [needOfG(t.gnd?.[0])];
   for (let k = 1, acc = 0, k0 = 1; k < P.length; k++) {
     acc += kmBetween(P[k - 1][1], P[k - 1][0], P[k][1], P[k][0]);
     if (acc >= 0.25 || k === P.length - 1) {
