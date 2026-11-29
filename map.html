@@ -3739,7 +3739,10 @@ function warmDays() {
 // forecast). Descents only.
 const RC_MODES = ['off', 'snow', 'score', 'vis', 'avy'], RC_TAG = { off: 'RC', snow: 'RS', score: 'RQ', vis: 'RV', avy: 'RA' };
 const RC_NAME = { off: 'RUN COLOURS OFF', snow: 'RUNS BY SNOW QUALITY', score: 'RUNS BY SCORE', vis: 'RUNS BY VISIBILITY', avy: 'RUNS BY AVALANCHE DANGER (NWAC, HIGHEST BAND THE RUN CROSSES)' };
-let RUN_COL = (() => { try { const v = localStorage.getItem('ski-run-col'); return RC_MODES.includes(v) ? v : 'off'; } catch { return 'off'; } })();
+let RUN_COL = (() => { try {
+  // (once: a saved "by snow quality" moves to "by score", the Ski Quality view's own now)
+  if (!localStorage.getItem('ski-run-col-v2')) { localStorage.setItem('ski-run-col-v2', '1'); if (localStorage.getItem('ski-run-col') === 'snow') localStorage.setItem('ski-run-col', 'score'); }
+  const v = localStorage.getItem('ski-run-col'); return RC_MODES.includes(v) ? v : 'off'; } catch { return 'off'; } })();
 // (Each day's snow colours are kept while the forecast is the same (GEN): a day picked again reuses them. rcLast: the
 // colour each run was last given, so only a change is sent to MapLibre, which redoes a run's paint in every tile on
 // each call. If the 'routes' source is ever re-created or the style reloaded, clear rcSet and rcLast and set rcDone to
@@ -5044,7 +5047,8 @@ const LAYERS = [ // key, label, on, set
 ];
 const VIEWS = {
   // (The 3D cloud sea is Scenic's; the other views have the flat low-cloud layer - VISIBILITY's - and turn the sea off.)
-  ski: { label: 'SKI QUALITY', rc: 'snow', set: { scenic: false, cloudsea: false, routes: true, roads: true, stations: true, grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
+  // (Ski quality: runs by their score - was by the snow-type label, which drew Baker amber where it scored 55-65: the user's call)
+  ski: { label: 'SKI QUALITY', rc: 'score', set: { scenic: false, cloudsea: false, routes: true, roads: true, stations: true, grades: true, snow: true, cloud: false, avy: false, slope: false, windload: false, wind: false } },
   vis: { label: 'VISIBILITY', rc: 'vis', set: { scenic: false, cloudsea: false, routes: true, roads: true, stations: true, grades: false, snow: true, cloud: true, avy: false, slope: false, windload: false, wind: false } },
   avy: { label: 'AVALANCHE', rc: 'avy', set: { scenic: false, cloudsea: false, routes: true, roads: true, stations: true, grades: false, snow: false, cloud: false, avy: true, slope: false, windload: true, wind: true } },
   // (Scenic hides the working layers - routes, roads, stations - and shows the aerial photo below the snow line; the
